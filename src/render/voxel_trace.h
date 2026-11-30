@@ -94,8 +94,12 @@ VRT_HD inline VoxelHit traceVoxels(const SceneView& s, const Ray& r, float maxDi
         step[i] = dir[i] > 0.0f ? 1 : -1;
         tDelta[i] = fabsf(1.0f / dir[i]);
         const float boundary = static_cast<float>(cell[i] + (step[i] > 0 ? 1 : 0));
-        const float t = (boundary - pos[i]) / dir[i];
-        tNext[i] = t > 0.0f ? t : 0.0f;
+        // tNext is an absolute distance from the ray origin, not from the grid
+        // entry point: every later `t = tNext[axis]` feeds hit.t / hit.point,
+        // which must be a world-space distance. (Omitting tEnter here made
+        // hit.point drift along the view ray and shadows swing with the camera.)
+        const float tFromEntry = (boundary - pos[i]) / dir[i];
+        tNext[i] = tEnter + (tFromEntry > 0.0f ? tFromEntry : 0.0f);
     }
 
     float t = tEnter;

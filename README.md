@@ -94,6 +94,8 @@ CUDA↔Vulkan UUID match, so "my environment is ready" is a command, not a claim
 
 `ctest --preset dev` runs:
 * `render.cpu_golden` — determinism + golden-image tolerance vs `tests/golden/cpu_96x54.ppm`
+* `render.dda_regression` — DDA vs brute-force traversal, aimed-ray hit-point accuracy, and
+  camera-independent shadow anchoring
 * `cli.self_test` — environment checks with `--skip-gpu` (CI-safe)
 * `cli.headless` — end-to-end headless render
 
