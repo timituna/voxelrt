@@ -1,0 +1,50 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-and-test:
+    name: build + CPU tests (CUDA 13.0 floor)
+    runs-on: ubuntu-latest
+    container: ubuntu:24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build + platform deps
+        env:
+          SUDO: ""
+        run: ./scripts/install-deps-ubuntu.sh
+      - name: Install CUDA toolkit 13.0 (compiler only, no GPU needed)
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends wget gnupg ca-certificates
+          wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+          dpkg -i cuda-keyring_1.1-1_all.deb
+          apt-get update
+          apt-get install -y --no-install-recommends cuda-toolkit-13-0
+          echo "/usr/local/cuda-13.0/bin" >> "$GITHUB_PATH"
+      - name: Configure (ci preset)
+        run: cmake --preset ci
+      - name: Build
+        run: cmake --build --preset ci -j"$(nproc)"
+      - name: Test (skip GPU checks)
+        run: ctest --preset ci --output-on-failure
+      - name: Self-test (CPU + loader only)
+        run: ./build/ci/bin/voxelrt --self-test --skip-gpu
+
+  gpu-smoke:
+    name: GPU self-test (self-hosted)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, linux, gpu-nvidia]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake --preset dev
+      - name: Build
+        run: cmake --build --preset dev -j"$(nproc)"
+      - name: Self-test (requires CUDA + NVIDIA Vulkan interop)
+        run: ./build/dev/bin/voxelrt --self-test
+      - name: Tests
+        run: ctest --preset dev --output-on-failure
