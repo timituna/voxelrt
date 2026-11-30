@@ -59,6 +59,26 @@ Interactive rendering happens at `--render-size` (default: window width capped a
 960) and is upscaled by the presenter, so the CPU path stays usable. CUDA/Vulkan
 take the same frame through the same contracts from M2 on.
 
+## Cube engine (`--world cube`)
+
+The engine module (`include/vxe/`, `src/engine/`) builds everything from unit
+cubes. A cube owns its position and a material; the grid only records which
+cells are occupied. All materials share one parameter set, so matte, metal or
+glowing are just different values. Design: `docs/adr/0002-cube-engine.md`.
+
+Two scenes so far: `--world cube` (one unit cube in empty space, to inspect a
+material) and `--world house` (green ground, a house, a brushed-metal sphere and a
+pool of semi-transparent water; sky fades from blue to black overhead).
+
+```bash
+./build/dev/bin/voxelrt --world house                        # the house scene
+./build/dev/bin/voxelrt --world cube                         # one unit cube, CUDA if available
+./build/dev/bin/voxelrt --world cube --material gold         # presets: matte plastic metal gold copper mirror water glass emissive
+./build/dev/bin/voxelrt --world cube --color 0.2,0.5,0.9 --metallic 0 --roughness 0.05
+./build/dev/bin/voxelrt --world cube --material plastic --opacity 0.3   # any material can be see-through
+./build/dev/bin/voxelrt --world cube --headless --size 640x360 --out out/cube.ppm
+```
+
 ## Architecture
 
 Four modules, three seams, one composition root:

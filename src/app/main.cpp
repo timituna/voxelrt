@@ -1,3 +1,4 @@
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -22,6 +23,20 @@ void printUsage() {
         "options:\n"
         "  --renderer <auto|cpu|cuda>   renderer backend (default auto)\n"
         "  --presenter <sdl|vulkan>     window presenter (vulkan is an M2 stub)\n"
+        "  --world <demo|cube|house>    demo = voxel demo scene (default), cube = one unit cube,\n"
+        "                               house = ground, house, metal sphere and water\n"
+        "\n"
+        "cube engine material (--world cube): a preset, then optional overrides\n"
+        "  --material <name>            matte|plastic|metal|gold|copper|mirror|water|glass|\n"
+        "                               emissive"
+        " (default plastic)\n"
+        "  --color <R,G,B>              base color, linear 0..1\n"
+        "  --metallic <0..1>            0 = dielectric, 1 = metal\n"
+        "  --roughness <0..1>           0 = mirror-smooth, 1 = matte\n"
+        "  --specular <0..1>            dielectric reflectance (0.5 = F0 0.04)\n"
+        "  --emissive <strength>        glow in the base color\n"
+        "  --opacity <0..1>             1 = solid, 0 = clear (light through it is tinted)\n"
+        "\n"
         "  --size <WxH>                 window size (headless: render size)\n"
         "  --render-size <WxH>          internal render resolution (upscaled on present)\n"
         "  --frames <N>                 headless frames (default 1)\n"
@@ -40,6 +55,16 @@ bool parseSize(const char* value, uint32_t& width, uint32_t& height) {
     width = w;
     height = h;
     return true;
+}
+
+bool parseFloat(const char* value, float& out) {
+    char* end = nullptr;
+    out = std::strtof(value, &end);
+    return end != value && *end == '\0';
+}
+
+bool parseColor(const char* value, std::array<float, 3>& out) {
+    return std::sscanf(value, "%f,%f,%f", &out[0], &out[1], &out[2]) == 3;
 }
 
 }  // namespace
@@ -73,6 +98,30 @@ int main(int argc, char** argv) {
             config.renderer = next(arg);
         } else if (std::strcmp(arg, "--presenter") == 0) {
             config.presenter = next(arg);
+        } else if (std::strcmp(arg, "--world") == 0) {
+            config.world = next(arg);
+        } else if (std::strcmp(arg, "--material") == 0) {
+            config.material = next(arg);
+        } else if (std::strcmp(arg, "--color") == 0) {
+            std::array<float, 3> color{};
+            if (!parseColor(next(arg), color)) {
+                std::fprintf(stderr, "error: --color expects R,G,B\n");
+                return 2;
+            }
+            config.color = color;
+        } else if (std::strcmp(arg, "--metallic") == 0 || std::strcmp(arg, "--roughness") == 0 ||
+                   std::strcmp(arg, "--specular") == 0 || std::strcmp(arg, "--emissive") == 0 ||
+                   std::strcmp(arg, "--opacity") == 0) {
+            float value = 0.0f;
+            if (!parseFloat(next(arg), value)) {
+                std::fprintf(stderr, "error: %s expects a number\n", arg);
+                return 2;
+            }
+            if (std::strcmp(arg, "--metallic") == 0) config.metallic = value;
+            if (std::strcmp(arg, "--roughness") == 0) config.roughness = value;
+            if (std::strcmp(arg, "--specular") == 0) config.specular = value;
+            if (std::strcmp(arg, "--emissive") == 0) config.emissive = value;
+            if (std::strcmp(arg, "--opacity") == 0) config.opacity = value;
         } else if (std::strcmp(arg, "--size") == 0) {
             if (!parseSize(next(arg), config.windowWidth, config.windowHeight)) {
                 std::fprintf(stderr, "error: --size expects WxH\n");

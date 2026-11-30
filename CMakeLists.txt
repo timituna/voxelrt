@@ -48,6 +48,7 @@ add_subdirectory(src/platform)
 add_subdirectory(src/render)
 add_subdirectory(src/present)
 add_subdirectory(src/interop)
+add_subdirectory(src/engine)
 add_subdirectory(src/app)
 
 enable_testing()

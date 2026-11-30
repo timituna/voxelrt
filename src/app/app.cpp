@@ -11,6 +11,9 @@
 #include "present/vk/present_vk.h"
 #include "render/cpu_voxel_renderer.h"
 #include "render/cuda/cuda_voxel_renderer.h"
+#include "engine/cube_renderer.h"
+#include "engine/scenes.h"
+#include "vxe/world.h"
 #include "util/log.h"
 #include "util/ppm.h"
 #include "util/timer.h"
@@ -49,6 +52,8 @@ struct Framebuffer {
 };
 
 struct FlyCameraController {
+    float moveSpeed = kMoveSpeed;
+
     void update(vrt::Camera& camera, const vrt::InputState& input, float dt) const {
         if (input.lookActive) {
             camera.yaw += input.mouseDelta.x * kMouseSensitivity;
@@ -65,7 +70,7 @@ struct FlyCameraController {
         if (input.up) movement.y += 1.0f;
         if (input.down) movement.y -= 1.0f;
         if (vrt::length(movement) > 0.0f) {
-            const float speed = kMoveSpeed * (input.boost ? 3.0f : 1.0f);
+            const float speed = moveSpeed * (input.boost ? 3.0f : 1.0f);
             camera.position += vrt::normalize(movement) * (speed * dt);
         }
     }
@@ -101,6 +106,95 @@ std::unique_ptr<vrt::IRenderer> createRenderer(const std::string& kind, const vr
     return std::make_unique<render::CpuVoxelRenderer>(scene);
 }
 
+vxe::Material cubeMaterial(const AppConfig& config) {
+    vxe::Material material;
+    if (!vxe::materialPreset(config.material, material)) {
+        throw std::runtime_error("unknown material preset '" + config.material + "'");
+    }
+    if (config.color) {
+        const auto& c = *config.color;
+        material.baseColor = {c[0], c[1], c[2]};
+    }
+    if (config.metallic) material.metallic = *config.metallic;
+    if (config.roughness) material.roughness = *config.roughness;
+    if (config.specular) material.specular = *config.specular;
+    if (config.opacity) material.opacity = *config.opacity;
+    if (config.emissive) {
+        material.emissiveColor = material.baseColor;
+        material.emissiveStrength = *config.emissive;
+    }
+    return material;
+}
+
+std::unique_ptr<vrt::IRenderer> createCubeRenderer(const std::string& kind,
+                                                   const vxe::World& world) {
+    if (kind == "cpu") {
+        std::fprintf(stderr, "[info] renderer: cube-cpu\n");
+        return vxe::makeCpuCubeRenderer(world);
+    }
+    std::string error;
+    if (kind == "cuda") {
+        auto renderer = vxe::makeCudaCubeRenderer(world, error);
+        if (!renderer) throw std::runtime_error("CUDA renderer unavailable: " + error);
+        std::fprintf(stderr, "[info] renderer: cube-cuda\n");
+        return renderer;
+    }
+    if (kind != "auto") throw std::runtime_error("unknown renderer '" + kind + "'");
+    if (auto renderer = vxe::makeCudaCubeRenderer(world, error)) {
+        std::fprintf(stderr, "[info] renderer: cube-cuda\n");
+        return renderer;
+    }
+    std::fprintf(stderr, "[warn] CUDA renderer unavailable (%s); falling back to cube-cpu\n",
+                 error.c_str());
+    return vxe::makeCpuCubeRenderer(world);
+}
+
+// Everything that differs between the original demo and the cube engine.
+struct SceneSetup {
+    std::unique_ptr<vxe::World> world;  // cube engine only; must outlive renderer
+    std::unique_ptr<vrt::IRenderer> renderer;
+    vrt::Camera camera{};
+    float moveSpeed = kMoveSpeed;
+};
+
+SceneSetup createScene(const AppConfig& config, bool headless) {
+    SceneSetup setup;
+    if (config.world == "cube") {
+        const vxe::Material material = cubeMaterial(config);
+        setup.world = std::make_unique<vxe::World>(vxe::makeFirstCubeWorld(material));
+        setup.renderer = createCubeRenderer(config.renderer, *setup.world);
+        vrt::cameraLookAt(setup.camera, vrt::Vec3{2.2f, 1.4f, 2.8f}, vrt::Vec3{0.5f, 0.5f, 0.5f});
+        setup.camera.fovY = 0.9f;
+        setup.moveSpeed = 2.5f;
+        std::fprintf(stderr,
+                     "[info] world: cube | material '%s' color=(%.2f %.2f %.2f) metallic=%.2f "
+                     "roughness=%.2f specular=%.2f emissive=%.2f\n",
+                     config.material.c_str(), material.baseColor.x, material.baseColor.y,
+                     material.baseColor.z, material.metallic, material.roughness,
+                     material.specular, material.emissiveStrength);
+        return setup;
+    }
+    if (config.world == "house") {
+        setup.world = std::make_unique<vxe::World>(vxe::makeHouseWorld());
+        setup.renderer = createCubeRenderer(config.renderer, *setup.world);
+        const float* eye = vxe::kHouseEye;
+        const float* at = vxe::kHouseTarget;
+        vrt::cameraLookAt(setup.camera, vrt::Vec3{eye[0], eye[1], eye[2]},
+                          vrt::Vec3{at[0], at[1], at[2]});
+        setup.camera.fovY = 0.9f;
+        setup.moveSpeed = 8.0f;
+        std::fprintf(stderr, "[info] world: house | %u cubes, %u materials\n",
+                     setup.world->cubeCount(), setup.world->materialCount());
+        return setup;
+    }
+    if (config.world != "demo") throw std::runtime_error("unknown world '" + config.world + "'");
+    const vrt::Scene scene = vrt::makeDemoScene();
+    setup.renderer = createRenderer(config.renderer, scene);
+    setup.camera = initialCamera();
+    if (headless) setup.camera.fovY = 1.04719755f;
+    return setup;
+}
+
 uint32_t renderTargetHeight(const AppConfig& config, uint32_t renderWidth, uint32_t winWidth,
                             uint32_t winHeight) {
     if (config.renderWidth != 0 && config.renderHeight != 0) return config.renderHeight;
@@ -110,8 +204,8 @@ uint32_t renderTargetHeight(const AppConfig& config, uint32_t renderWidth, uint3
 }
 
 int runHeadless(const AppConfig& config) {
-    const vrt::Scene scene = vrt::makeDemoScene();
-    auto renderer = createRenderer(config.renderer, scene);
+    SceneSetup setup = createScene(config, true);
+    auto& renderer = setup.renderer;
 
     uint32_t width = config.renderWidth != 0 ? config.renderWidth : config.windowWidth;
     uint32_t height = config.renderHeight != 0 ? config.renderHeight : config.windowHeight;
@@ -122,8 +216,7 @@ int runHeadless(const AppConfig& config) {
     renderer->resize(width, height);
 
     vrt::FrameParams params;
-    params.camera = initialCamera();
-    params.camera.fovY = 1.04719755f;
+    params.camera = setup.camera;
 
     const auto start = util::Clock::now();
     for (int i = 0; i < config.frames; ++i) {
@@ -144,7 +237,6 @@ int runHeadless(const AppConfig& config) {
 }
 
 int runInteractive(const AppConfig& config) {
-    vrt::Scene scene = vrt::makeDemoScene();
     auto platform = platform::makeSdlPlatform();
     vrt::PlatformConfig platformConfig;
     platformConfig.title = "voxelrt";
@@ -162,7 +254,8 @@ int runInteractive(const AppConfig& config) {
     renderWidth = std::max(renderWidth, 64u);
     uint32_t renderHeight = renderTargetHeight(config, renderWidth, winWidth, winHeight);
 
-    auto renderer = createRenderer(config.renderer, scene);
+    SceneSetup setup = createScene(config, false);
+    auto& renderer = setup.renderer;
     renderer->resize(renderWidth, renderHeight);
 
     std::unique_ptr<vrt::IPresenter> presenter =
@@ -188,8 +281,9 @@ int runInteractive(const AppConfig& config) {
     fb.resize(renderWidth, renderHeight);
 
     vrt::FrameParams params;
-    params.camera = initialCamera();
+    params.camera = setup.camera;
     FlyCameraController controller;
+    controller.moveSpeed = setup.moveSpeed;
     uint32_t frameIndex = 0;
     double titleTimer = 0.0;
     int titleFrames = 0;
