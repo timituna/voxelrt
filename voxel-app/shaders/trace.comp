@@ -1,0 +1,56 @@
+#version 460
+// The renderer's only pipeline: one thread per pixel traces a jittered camera
+// ray, adds the sample to the accumulation image (running average), and writes
+// the tone-mapped result to sceneImage, which ImGui shows in the Viewport.
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_GOOGLE_include_directive : require
+
+#include "core/gpu_shared.h"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+// --reflections (design §6.5): one glossy reflection ray per sample.
+layout(constant_id = 0) const bool REFLECTIONS = false;
+
+layout(set = 0, binding = 0, rgba8) uniform writeonly image2D sceneImage;
+layout(set = 0, binding = 1, rgba32f) uniform image2D accumImage;
+layout(set = 0, binding = 2, scalar) uniform SceneBlock { Scene scene; };
+layout(set = 0, binding = 3, scalar) readonly buffer ModelBlock { ModelInstance models[]; };
+layout(set = 0, binding = 4, scalar) readonly buffer MaterialBlock { Material materials[]; };
+layout(set = 0, binding = 5, scalar) readonly buffer OccupancyBlock { uint occupancy[]; };
+layout(set = 0, binding = 6, scalar) readonly buffer BrickBlock { uint brickCounts[]; };
+layout(set = 0, binding = 7, scalar) readonly buffer KeyBlock { uint tableKeys[]; };
+layout(set = 0, binding = 8, scalar) readonly buffer ValueBlock { uint tableMaterials[]; };
+layout(set = 0, binding = 9, scalar) readonly buffer LightBlock { PointLight pointLights[]; };
+layout(push_constant, scalar) uniform FrameBlock { Frame frame; };
+
+#include "include/common.glsl"
+#include "include/rng.glsl"
+#include "include/sky.glsl"
+#include "include/dda.glsl"
+#include "include/brdf.glsl"
+#include "include/integrator.glsl"
+#include "include/tonemap.glsl"
+
+void main() {
+    ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(sceneImage);
+    if (px.x >= size.x || px.y >= size.y) return;
+
+    uint rng = pcgHash(uint(px.x) + uint(px.y) * uint(size.x) + frame.sampleIndex * 0x9e3779b9u);
+
+    vec2 uv = (vec2(px) + 0.5 + frame.jitter) / vec2(size);
+    vec2 ndc = vec2((2.0 * uv.x - 1.0) * frame.aspect, 1.0 - 2.0 * uv.y) * frame.tanHalfFovY;
+    Ray ray = Ray(frame.camPos,
+                  normalize(frame.camForward + frame.camRight * ndc.x + frame.camUp * ndc.y));
+
+    vec3 color = min(sampleRadiance(ray, rng), vec3(64.0));  // clamp rare fireflies
+
+    vec3 accum = color;
+    if (frame.resetAccum == 0u) {
+        vec3 previous = imageLoad(accumImage, px).rgb;
+        accum = (previous * float(frame.sampleIndex) + color) / float(frame.sampleIndex + 1u);
+    }
+    imageStore(accumImage, px, vec4(accum, 1.0));
+    imageStore(sceneImage, px, vec4(agx(accum), 1.0));
+}
