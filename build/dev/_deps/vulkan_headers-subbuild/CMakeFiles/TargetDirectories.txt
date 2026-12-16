@@ -1,0 +1,3 @@
+/home/berkan/voxel-app/build/dev/_deps/vulkan_headers-subbuild/CMakeFiles/vulkan_headers-populate.dir
+/home/berkan/voxel-app/build/dev/_deps/vulkan_headers-subbuild/CMakeFiles/edit_cache.dir
+/home/berkan/voxel-app/build/dev/_deps/vulkan_headers-subbuild/CMakeFiles/rebuild_cache.dir

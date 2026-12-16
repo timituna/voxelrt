@@ -1,0 +1,14 @@
+# Target labels
+ vk_bootstrap-populate
+# Source files and their labels
+/home/berkan/voxel-app/build/dev/_deps/vk_bootstrap-subbuild/CMakeFiles/vk_bootstrap-populate
+/home/berkan/voxel-app/build/dev/_deps/vk_bootstrap-subbuild/CMakeFiles/vk_bootstrap-populate.rule
+/home/berkan/voxel-app/build/dev/_deps/vk_bootstrap-subbuild/CMakeFiles/vk_bootstrap-populate-complete.rule
+/home/berkan/voxel-app/build/dev/_deps/vk_bootstrap-subbuild/vk_bootstrap-populate-prefix/src/vk_bootstrap-populate-stamp/vk_bootstrap-populate-build.rule
+/home/berkan/voxel-app/build/dev/_deps/vk_bootstrap-subbuild/vk_bootstrap-populate-prefix/src/vk_bootstrap-populate-stamp/vk_bootstrap-populate-configure.rule
+/home/berkan/voxel-app/build/dev/_deps/vk_bootstrap-subbuild/vk_bootstrap-populate-prefix/src/vk_bootstrap-populate-stamp/vk_bootstrap-populate-download.rule
+/home/berkan/voxel-app/build/dev/_deps/vk_bootstrap-subbuild/vk_bootstrap-populate-prefix/src/vk_bootstrap-populate-stamp/vk_bootstrap-populate-install.rule
+/home/berkan/voxel-app/build/dev/_deps/vk_bootstrap-subbuild/vk_bootstrap-populate-prefix/src/vk_bootstrap-populate-stamp/vk_bootstrap-populate-mkdir.rule
+/home/berkan/voxel-app/build/dev/_deps/vk_bootstrap-subbuild/vk_bootstrap-populate-prefix/src/vk_bootstrap-populate-stamp/vk_bootstrap-populate-patch.rule
+/home/berkan/voxel-app/build/dev/_deps/vk_bootstrap-subbuild/vk_bootstrap-populate-prefix/src/vk_bootstrap-populate-stamp/vk_bootstrap-populate-test.rule
+/home/berkan/voxel-app/build/dev/_deps/vk_bootstrap-subbuild/vk_bootstrap-populate-prefix/src/vk_bootstrap-populate-stamp/vk_bootstrap-populate-update.rule

@@ -1,0 +1,3 @@
+/home/berkan/voxel-app/build/dev/_deps/sdl3-subbuild/CMakeFiles/sdl3-populate.dir
+/home/berkan/voxel-app/build/dev/_deps/sdl3-subbuild/CMakeFiles/edit_cache.dir
+/home/berkan/voxel-app/build/dev/_deps/sdl3-subbuild/CMakeFiles/rebuild_cache.dir

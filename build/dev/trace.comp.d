@@ -1,0 +1,1 @@
+/home/berkan/voxel-app/build/dev/shaders/trace.comp.spv: /home/berkan/voxel-app/shaders/trace.comp /home/berkan/voxel-app/shaders/include/tonemap.glsl /home/berkan/voxel-app/shaders/include/dda.glsl /home/berkan/voxel-app/src/core/gpu_shared.h /home/berkan/voxel-app/shaders/include/common.glsl

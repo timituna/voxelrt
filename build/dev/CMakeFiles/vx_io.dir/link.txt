@@ -1,0 +1,2 @@
+/usr/bin/ar qc libvx_io.a CMakeFiles/vx_io.dir/src/io/png_writer.cpp.o
+/usr/bin/ranlib libvx_io.a

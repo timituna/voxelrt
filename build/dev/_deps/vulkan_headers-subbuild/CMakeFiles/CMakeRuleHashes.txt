@@ -1,0 +1,11 @@
+# Hashes of file build rules.
+90c896322b58655ad809fa414d7072e3 CMakeFiles/vulkan_headers-populate
+cb73c6b0c2e3f77475d8e9c9c94af220 CMakeFiles/vulkan_headers-populate-complete
+98b7d7bcd97249a5fb434f249eeb4841 vulkan_headers-populate-prefix/src/vulkan_headers-populate-stamp/vulkan_headers-populate-build
+ff242bf9135ba014d6c1f0dc0ff9278f vulkan_headers-populate-prefix/src/vulkan_headers-populate-stamp/vulkan_headers-populate-configure
+16bf7cf3a3dd845e4312d37b998055fb vulkan_headers-populate-prefix/src/vulkan_headers-populate-stamp/vulkan_headers-populate-download
+35a9044bee42a597b049ae531c13a555 vulkan_headers-populate-prefix/src/vulkan_headers-populate-stamp/vulkan_headers-populate-install
+b5ae67733fb57b36e41f83782b5bf196 vulkan_headers-populate-prefix/src/vulkan_headers-populate-stamp/vulkan_headers-populate-mkdir
+3527d7b07ea9e8bcfd2cc1b5c645046f vulkan_headers-populate-prefix/src/vulkan_headers-populate-stamp/vulkan_headers-populate-patch
+ba9031e65ec42020976a67c436c56ad8 vulkan_headers-populate-prefix/src/vulkan_headers-populate-stamp/vulkan_headers-populate-test
+bd4a9b3976dc56a6d0ea5d750fca2498 vulkan_headers-populate-prefix/src/vulkan_headers-populate-stamp/vulkan_headers-populate-update

@@ -1,0 +1,14 @@
+# Target labels
+ vma-populate
+# Source files and their labels
+/home/berkan/voxel-app/build/dev/_deps/vma-subbuild/CMakeFiles/vma-populate
+/home/berkan/voxel-app/build/dev/_deps/vma-subbuild/CMakeFiles/vma-populate.rule
+/home/berkan/voxel-app/build/dev/_deps/vma-subbuild/CMakeFiles/vma-populate-complete.rule
+/home/berkan/voxel-app/build/dev/_deps/vma-subbuild/vma-populate-prefix/src/vma-populate-stamp/vma-populate-build.rule
+/home/berkan/voxel-app/build/dev/_deps/vma-subbuild/vma-populate-prefix/src/vma-populate-stamp/vma-populate-configure.rule
+/home/berkan/voxel-app/build/dev/_deps/vma-subbuild/vma-populate-prefix/src/vma-populate-stamp/vma-populate-download.rule
+/home/berkan/voxel-app/build/dev/_deps/vma-subbuild/vma-populate-prefix/src/vma-populate-stamp/vma-populate-install.rule
+/home/berkan/voxel-app/build/dev/_deps/vma-subbuild/vma-populate-prefix/src/vma-populate-stamp/vma-populate-mkdir.rule
+/home/berkan/voxel-app/build/dev/_deps/vma-subbuild/vma-populate-prefix/src/vma-populate-stamp/vma-populate-patch.rule
+/home/berkan/voxel-app/build/dev/_deps/vma-subbuild/vma-populate-prefix/src/vma-populate-stamp/vma-populate-test.rule
+/home/berkan/voxel-app/build/dev/_deps/vma-subbuild/vma-populate-prefix/src/vma-populate-stamp/vma-populate-update.rule

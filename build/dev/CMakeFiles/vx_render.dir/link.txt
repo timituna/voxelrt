@@ -1,0 +1,2 @@
+/usr/bin/ar qc libvx_render.a CMakeFiles/vx_render.dir/src/render/extract.cpp.o CMakeFiles/vx_render.dir/src/render/renderer.cpp.o
+/usr/bin/ranlib libvx_render.a

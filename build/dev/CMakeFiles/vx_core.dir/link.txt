@@ -1,0 +1,2 @@
+/usr/bin/ar qc libvx_core.a CMakeFiles/vx_core.dir/src/core/world.cpp.o CMakeFiles/vx_core.dir/src/core/transforms.cpp.o
+/usr/bin/ranlib libvx_core.a

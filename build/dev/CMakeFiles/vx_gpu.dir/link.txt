@@ -1,0 +1,2 @@
+/usr/bin/ar qc libvx_gpu.a CMakeFiles/vx_gpu.dir/src/gpu/context.cpp.o
+/usr/bin/ranlib libvx_gpu.a

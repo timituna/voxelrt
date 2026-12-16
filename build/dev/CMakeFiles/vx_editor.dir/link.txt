@@ -1,0 +1,2 @@
+/usr/bin/ar qc libvx_editor.a CMakeFiles/vx_editor.dir/src/editor/editor.cpp.o
+/usr/bin/ranlib libvx_editor.a

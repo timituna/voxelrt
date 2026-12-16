@@ -1,0 +1,2 @@
+/usr/bin/ar qc libvx_present.a CMakeFiles/vx_present.dir/src/present/display.cpp.o
+/usr/bin/ranlib libvx_present.a
