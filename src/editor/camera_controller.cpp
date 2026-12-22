@@ -33,8 +33,6 @@ void updateFlyCamera(const PanelContext& c, bool imageHovered, bool viewportFocu
 
     if (imageHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) control.looking = true;
     if (!ImGui::IsMouseDown(ImGuiMouseButton_Right)) control.looking = false;
-    if (imageHovered && io.MouseWheel != 0.0f)
-        control.speed = std::clamp(control.speed * std::pow(1.15f, io.MouseWheel), 0.5f, 5000.0f);
 
     const bool mayMove = (viewportFocused || control.looking) && !io.WantTextInput && !io.KeyCtrl && !io.KeyAlt;
     glm::vec3 move = mayMove ? moveInput() : glm::vec3(0.0f);

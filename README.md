@@ -135,7 +135,8 @@ Xvfb for the window tests. CI uses the same script on both distributions.
 | Do this | How |
 |---|---|
 | Look around | Hold the right mouse button on the image and drag |
-| Move | `W` `A` `S` `D`, `Q` / `E` for down / up, `Shift` for faster, mouse wheel to change the speed |
+| Move | `W` `A` `S` `D`, `Q` / `E` for down / up, `Shift` for four times the speed |
+| Change the speed | Drag the *speed* field above the image, or double-click it to type |
 | Select an entity | Click it in the **Scene** panel |
 | Add an entity | **Add** in the Scene panel, or right-click an entity to add a child |
 | Rename, delete | `F2`, `Delete`, or the right-click menu |

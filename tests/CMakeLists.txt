@@ -4,6 +4,10 @@ target_compile_definitions(vx_tests PRIVATE
     VX_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
     VX_SHADER_DIR="${VX_BIN_DIR}/shaders"
     VX_TEST_OUTPUT_DIR="${CMAKE_BINARY_DIR}/test_output")
+if(VX_ENABLE_EDITOR)
+    target_sources(vx_tests PRIVATE editor_test.cpp)
+    target_link_libraries(vx_tests PRIVATE vx_editor)
+endif()
 add_dependencies(vx_tests vx_shaders)
 vx_set_warnings(vx_tests)
 
@@ -15,6 +19,9 @@ endfunction()
 vx_add_test_group(core)
 vx_add_test_group(app)
 vx_add_test_group(rules)
+if(VX_ENABLE_EDITOR)
+    vx_add_test_group(editor)
+endif()
 # These use all cores on lavapipe.
 vx_add_test_group(gpu LABELS gpu)
 vx_add_test_group(render LABELS gpu PROCESSORS 4)

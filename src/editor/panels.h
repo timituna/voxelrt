@@ -31,7 +31,7 @@ struct VoxelTool {
 };
 
 struct CameraControl {
-    float speed = 60.0f; // world units per second
+    float speed = 60.0f; // world units per second. Changed only by the toolbar, where it is visible
     bool looking = false;
 };
 

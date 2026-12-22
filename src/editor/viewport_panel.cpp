@@ -38,10 +38,15 @@ void drawToolbar(const PanelContext& c) {
     bool vsync = c.frame.vsync;
     if (ImGui::Checkbox("VSync", &vsync)) c.out.vsync = vsync;
     ImGui::SameLine();
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10.0f);
+    float& speed = c.state.camera.speed;
+    ImGui::DragFloat("##speed", &speed, std::max(0.1f, speed * 0.01f), 1.0f, 1000.0f, "speed %.0f", ImGuiSliderFlags_AlwaysClamp);
+    ImGui::SetItemTooltip("Camera speed in units per second. Drag to change it, double-click to type.\nHold Shift to move four times as fast.");
+    ImGui::SameLine();
     ImGui::TextDisabled("%u x %u, %u samples", c.frame.renderSize.x, c.frame.renderSize.y, c.frame.samples);
     helpTooltip("The image refines while nothing changes: each frame adds one sample per pixel.\n\n"
                 "Hold the right mouse button on the image and drag to look around.\n"
-                "W A S D: move, Q / E: down / up, Shift: faster, mouse wheel: change speed.");
+                "W A S D: move, Q / E: down / up, Shift: faster.");
 }
 
 // Messages over the lower left corner of the image.
