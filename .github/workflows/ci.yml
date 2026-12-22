@@ -1,0 +1,61 @@
+# Builds and tests on both supported distributions. Rendering runs on lavapipe (software Vulkan) with
+# synchronization validation, and dev builds also with GPU-assisted validation.
+name: CI
+
+on:
+  push:
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.image }} ${{ matrix.compiler }} ${{ matrix.preset }}
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: "ubuntu:24.04", compiler: gcc, preset: dev }
+          - { image: "ubuntu:24.04", compiler: clang, preset: dev }
+          - { image: "fedora:45", compiler: gcc, preset: dev }
+          - { image: "fedora:45", compiler: gcc, preset: release }
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      CC: ${{ matrix.compiler }}
+      CXX: ${{ matrix.compiler == 'gcc' && 'g++' || 'clang++' }}
+      VX_REQUIRE_GPU: 1 # fail instead of skip when Vulkan or the validation layer is missing
+    steps:
+      - name: Install git (needed for the checkout)
+        run: if command -v dnf; then dnf install -y git; else apt-get update && apt-get install -y git ca-certificates; fi
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: ./scripts/install-deps.sh
+      - name: Versions
+        run: |
+          $CXX --version | head -1
+          cmake --version | head -1
+          glslc --version | head -1
+      - name: Configure
+        run: cmake --preset ${{ matrix.preset }} -DVX_WARNINGS_AS_ERRORS=ON
+      - name: Build
+        run: cmake --build --preset ${{ matrix.preset }}
+      - name: Self-test
+        run: ./build/${{ matrix.preset }}/bin/voxel-app --self-test --validation sync
+      - name: Test
+        run: ctest --preset ${{ matrix.preset }}
+      - name: Upload images of failed golden tests
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-output-${{ matrix.compiler }}-${{ matrix.preset }}-${{ strategy.job-index }}
+          path: build/${{ matrix.preset }}/test_output
+          if-no-files-found: ignore
