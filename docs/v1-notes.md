@@ -56,8 +56,8 @@ untested. To add the test to CTest, configure with `-DVX_TEST_GPU_ASSISTED=ON`.
 
 ## Requirements
 
-"Automatic" means that a test in CTest covers it. Everything here was checked on Mesa's lavapipe, a CPU
-implementation of Vulkan.
+"Automatic" means that a test in CTest covers it. Everything except F10 was checked on Mesa's lavapipe, a
+CPU implementation of Vulkan.
 
 | ID | Requirement | How it was checked |
 |---|---|---|
@@ -65,10 +65,10 @@ implementation of Vulkan.
 | F2 | Entity tree and inspector | By hand in the GUI; the commands behind it: `core` |
 | F3 | 512³ model, resizable | Automatic: `app`, `core`, `render` |
 | F4 | Voxel editing by fields | By hand in the GUI; automatic: `core`, `gui.session` |
-| F5 | Fly camera | By hand in the GUI |
+| F5 | Fly camera | By hand in the GUI; the speed: `editor` |
 | F6 | Ray-traced view | Automatic: `golden`, `render.is_deterministic` |
 | F7, F8, F9 | Display, resolution, window resize | Automatic: `gui.session`, `render.resolution_changes` |
-| F10 | 30 fps at 1080p on the RTX 4080 laptop | **Not measured yet**: see [perf.md](perf.md) |
+| F10 | 30 fps at 1080p on the RTX 4080 laptop | Measured on that laptop: 3.5 ms per frame, see [perf.md](perf.md) |
 | F11 | Headless mode | Automatic: `golden`, `cli.self_test` |
 | F12 | lavapipe | Everything above |
 | F13 | All edits are invertible commands | Automatic: `core`; the editor only gets a `const World&` |
