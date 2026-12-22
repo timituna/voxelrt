@@ -250,7 +250,7 @@ private:
     }
 
     // Something that ends the current session. Unsaved changes are never dropped without asking (E4).
-    void leave(std::string before, std::function<void()> then) {
+    void leave([[maybe_unused]] std::string before, std::function<void()> then) {
         const auto action = [this, then = std::move(then)] {
             if (session_) session_->discardRecovery();
             then();
@@ -263,6 +263,8 @@ private:
         if (leaveAction_) return; // already asking
         leaveAction_ = action;
         editor_.askAboutUnsavedChanges(std::move(before));
+#else
+        atFrameStart_ = action; // nothing here can change the project
 #endif
     }
     void quit() {

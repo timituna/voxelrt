@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "name": "Sample",
+  "voxelSize": 0.05000000074505806,
+  "models": [
+    {
+      "id": "5a3b1e00-0000-4000-8000-00000000000a",
+      "name": "Box"
+    },
+    {
+      "id": "5a3b1e00-0000-4000-8000-00000000000b",
+      "name": "Empty"
+    }
+  ],
+  "scenes": [
+    "scenes/main.vxscene"
+  ]
+}

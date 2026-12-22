@@ -43,9 +43,12 @@ set_tests_properties(cli.bad_flag PROPERTIES WILL_FAIL ON)
 find_program(XVFB_RUN xvfb-run)
 if(VX_ENABLE_PRESENT AND XVFB_RUN)
     set(window_command "${XVFB_RUN}" -a -s "-screen 0 1920x1080x24" $<TARGET_FILE:vx_app> --size 640x360 --validation sync)
+    # With preferences of their own, never the user's.
+    set(preferences --preferences "${CMAKE_BINARY_DIR}/test_output/preferences")
     add_test(NAME gui.session COMMAND ${window_command} --gui-test)
-    add_test(NAME gui.default_scene COMMAND ${window_command} --frames 8)
-    set_tests_properties(gui.session gui.default_scene PROPERTIES
+    add_test(NAME gui.default_scene COMMAND ${window_command} ${preferences} --scene default --frames 8)
+    add_test(NAME gui.launcher COMMAND ${window_command} ${preferences} --frames 8)
+    set_tests_properties(gui.session gui.default_scene gui.launcher PROPERTIES
         LABELS "gpu;gui" PROCESSORS 4 TIMEOUT 300 ENVIRONMENT "SDL_VIDEODRIVER=x11")
 endif()
 add_test(NAME cli.self_test COMMAND vx_app --self-test --validation sync)

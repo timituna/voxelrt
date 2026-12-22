@@ -327,6 +327,56 @@ VX_TEST("project.changing_the_voxel_size_changes_one_number") { // design v2 4.4
     CHECK(app::Session::open(session->folder())->world().voxelSize() == 0.25f);
 }
 
+// One small project per version of the format stays in the repository, so that old projects are always
+// tested (design v2 11). When the version goes up: add a folder, and never change the ones that are there.
+//
+// VX_WRITE_SAMPLE_PROJECT=1 creates the folder of the current version.
+namespace {
+void buildSampleProject(World& world) {
+    const auto apply = [&](const Command& command) { CHECK_MSG(world.apply(command).ok, "{}", world.apply(command).error); };
+    const auto id = [](uint64_t n) { return Uuid{0x5a3b1e0000004000ull, 0x8000000000000000ull + n}; };
+    apply(SetVoxelSize{0.05f});
+    apply(CreateMaterial{id(1), "Rot \u00e4 \"1\"", {.albedo = {0.8f, 0.1f, 0.05f}, .roughness = 0.4f}});
+    apply(CreateMaterial{id(2), "Glass", {.albedo = {0.7f, 0.9f, 0.8f}, .roughness = 0.05f, .transmission = 0.9f, .tintDistance = 12.5f}});
+    apply(CreateMaterial{id(3), "Lamp", {.albedo = {1.0f, 0.8f, 0.4f}, .metallic = 0.25f, .emission = 6.0f}});
+    VoxelModel box = makeVoxelModel({40, 12, 33}); // more than one chunk
+    box.pivot = {20, 0, 16};
+    box.palette[1] = id(1);
+    box.palette[2] = id(2);
+    box.palette[9] = id(3); // with a gap, and slot 3 without a material
+    for (uint32_t z = 0; z < 33; ++z)
+        for (uint32_t x = 0; x < 40; ++x)
+            for (uint32_t y = 0; y < (x < 2 || z > 30 ? 12u : 2u); ++y) box.cells[cellIndex(box, x, y, z)] = uint8_t(y > 6 ? 2 : (x + z) % 7 == 0 ? 3 : 1);
+    box.cells[cellIndex(box, 39, 2, 0)] = 9;
+    rebuildDerived(box);
+    apply(CreateModel{id(10), "Box", encodeModel(box)});
+    apply(CreateModel{id(11), "Empty", encodeModel(makeVoxelModel({16, 16, 16}))});
+    apply(CreateEntity{id(20), {Name{"Settings"}, Environment{{0.2f, 0.4f, 0.8f}, {0.7f, 0.8f, 0.8f}, 0.7f}}});
+    apply(CreateEntity{id(21), {Name{"Camera"}, Transform{{0, 40, 60}, {0.9659258f, -0.2588190f, 0, 0}}, Camera{0.9f, 500.0f}, ActiveCamera{}}});
+    apply(CreateEntity{id(22), {Name{"Sun"}, Transform{{0, 50, 0}, {0.8660254f, -0.5f, 0, 0}}, SunLight{{1.0f, 0.95f, 0.9f}, 2.5f}}});
+    apply(CreateEntity{id(23), {Name{"Group"}, Hierarchy{{}, 5}, Transform{{3, 0, 0}, {1, 0, 0, 0}}}});
+    apply(CreateEntity{id(24), {Name{"Box"}, Hierarchy{id(23), 0}, Transform{}, VoxelModelRef{id(10)}}});
+    apply(CreateEntity{id(25), {Name{"Hidden"}, Hierarchy{id(23), 1}, Transform{{0, 20, 0}, {1, 0, 0, 0}}, VoxelModelRef{id(11)}, Disabled{}}});
+    apply(CreateEntity{id(26), {Name{"Lamp"}, Transform{{10, 9, 5}, {1, 0, 0, 0}}, PointLight{{1.0f, 0.7f, 0.3f}, 5.0f, 45.0f}}});
+}
+} // namespace
+
+VX_TEST("project.projects_of_every_version_open") {
+    const fs::path samples = fs::path(VX_SOURCE_DIR) / "tests/projects";
+    World expected;
+    buildSampleProject(expected);
+    if (const char* write = std::getenv("VX_WRITE_SAMPLE_PROJECT"); write && *write == '1') {
+        io::SavedModels saved;
+        io::Storage storage;
+        io::saveProject(samples / std::format("v{}", io::kProjectFormatVersion), expected, "Sample", saved, storage);
+    }
+    for (int version = 1; version <= io::kProjectFormatVersion; ++version) {
+        const io::LoadedProject project = io::loadProject(samples / std::format("v{}", version));
+        CHECK_MSG(project.warnings.empty(), "{}", project.warnings.front());
+        CHECK(project.name == "Sample" && capture(*project.world) == capture(expected));
+    }
+}
+
 VX_TEST("project.autosave_and_recovery") { // E13
     using Session = app::Session;
     const TempDir dir;

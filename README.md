@@ -1,17 +1,19 @@
 # voxel-app
 
-A voxel ray tracer and editor for Linux. A Vulkan 1.3 compute shader traces a voxel volume of up to
-1024³ cells, an entity–component world (EnTT) describes the scene, and a docked Dear ImGui interface
-edits it live.
+A voxel scene editor for Linux with a ray-traced view. You build scenes from voxel models with the mouse,
+give them materials such as metal, light or glass, and save them as projects. The image is traced by a
+Vulkan 1.3 compute shader while you work.
 
-![The editor with the default 512³ scene](docs/screenshot.jpg)
+![A village in the editor: two houses, trees and a pool](docs/screenshot.jpg)
 
-This is **v1** of [the design document](docs/design.md): the renderer and editing by fields. Saving
-scenes, undo and mouse picking come in v2. Choices the design left open, and known limits, are in
-[docs/v1-notes.md](docs/v1-notes.md).
+- **Projects** in ordinary folders, with undo for every change, automatic copies, and recovery after a crash
+- **Tools** to place, erase and paint voxels, to fill boxes, and to move models on the voxel grid
+- **Materials** shared by all models: colour, roughness, metal, emission and tinted glass that casts
+  coloured shadows
+- **Up to 32 visible models** of up to 512³ voxels each, and import of MagicaVoxel `.vox` files
 
 - [Install and build](#install-and-build): [Fedora 45](#fedora-45), [Ubuntu 24.04](#ubuntu-2404)
-- [Using it](#using-it)
+- [Using it](#using-it): [first steps](#first-steps), [tools](#tools-in-the-viewport), [projects](#projects), [command line](#command-line)
 - [Developing](#developing)
 - [Troubleshooting](#troubleshooting)
 
@@ -108,7 +110,22 @@ expected one. The last line should be `Self-test passed`.
 ```
 
 There is nothing to install system-wide. To move the app, copy the whole `build/release/bin` folder: the
-program loads its shader from the `shaders` folder next to it. To uninstall, delete the clone.
+program loads its shader from the `shaders` folder next to it. To uninstall, delete the clone, and
+`~/.local/share/voxel-app` with your settings. Your projects are wherever you created them.
+
+**Updating later.** In the `voxelrt` folder, get the new source and compile it again:
+
+```bash
+git pull
+```
+
+```bash
+cmake --preset release
+```
+
+```bash
+cmake --build --preset release
+```
 
 <details>
 <summary>What the packages are for</summary>
@@ -131,33 +148,96 @@ Xvfb for the window tests. CI uses the same script on both distributions.
 
 ## Using it
 
-| Do this | How |
+### First steps
+
+1. Start the app. The launcher opens. Enter a name under **New project** and choose **Create project**.
+   You get a piece of ground, a sun, a camera and some materials.
+2. **Look around:** hold the right mouse button on the image and move the mouse. **Fly** with `W` `A` `S`
+   `D`, and `Q` / `E` for down / up.
+3. **Draw:** click the ground to select it. Choose **Erase** above the image and drag over the ground.
+4. **Add a model:** in the **Models** panel choose **New model...**. It appears on the ground, selected and
+   empty. Choose a material in the **Materials** panel, then **Place**, and click inside its box.
+5. **Move it:** choose **Select** and drag the arrows.
+6. Save with `Ctrl+S`.
+
+### Tools in the viewport
+
+Buttons above the image, or the number keys. Except for Select and Pick, they change **only the selected
+model**, so nothing is edited by accident.
+
+| Key | Tool | What it does |
+|---|---|---|
+| `1` | Select | Click an entity to select it. Drag the arrows to move it; models move by whole voxels. Lights and cameras have icons to click |
+| `2` | Place | Adds voxels of the active material. A drag stays in one layer |
+| `3` | Erase | Removes voxels, also one layer per drag |
+| `4` | Paint | Changes the material of voxels and follows the surface |
+| `5` | Pick | Makes the material of the clicked voxel the active one |
+| `6` | Box fill | Drag out a box. Hold `Shift` during the drag to set its height |
+| `7` | Box erase | The same, but removes everything in the box |
+
+### Shortcuts
+
+| Keys | Action |
 |---|---|
-| Look around | Hold the right mouse button on the image and drag |
-| Move | `W` `A` `S` `D`, `Q` / `E` for down / up, `Shift` for four times the speed |
-| Change the speed | Drag the *speed* field above the image, or double-click it to type |
-| Select an entity | Click it in the **Scene** panel |
-| Add an entity | **Add** in the Scene panel, or right-click an entity to add a child |
-| Rename, delete | `F2`, `Delete`, or the right-click menu |
-| Change the parent | Drag an entity onto another one |
-| Hide an entity | Clear its checkbox |
-| Edit components | **Inspector**: drag a number, or double-click it to type |
-| Edit voxels | **Voxel Editor**: enter x, y, z, choose a material, then **Place** or **Delete** |
-| Resize the voxel model | **Voxel Editor**, *Model size* |
-| Change the render resolution | The list above the image: 720p, 1080p or *Match viewport* |
-| Restore the panels | **View → Reset layout** |
-| Quit | `Esc`, or close the window |
+| Right mouse button | Look around; `W` `A` `S` `D` `Q` `E` to fly, `Shift` for four times the speed |
+| `Ctrl+Z`, `Ctrl+Shift+Z` or `Ctrl+Y` | Undo, redo |
+| `Ctrl+S` | Save |
+| `Ctrl+D`, `Delete`, `F2` | Duplicate, delete, rename the selected entity |
+| `Esc` | Give up a box, go back to Select, then deselect |
+| `Ctrl+Q` | Quit |
 
-The image refines while nothing changes: each frame adds one sample per pixel.
+### Panels
 
-Without a window, for example on a server:
+- **Scene:** all entities. Drag one onto another to make it a child; clear the checkbox to hide it.
+- **Inspector:** the components of the selected entity. Drag a number, or double-click it to type.
+- **Models:** the voxel models of the project. Several entities can show the same model, and an edit
+  changes all of them. *Make model unique* in the **Voxel Editor** panel gives an entity a copy of its own.
+- **Materials:** shared too. Editing one changes every voxel that uses it. *Make unique* copies it for this
+  model, or for the clicked voxel only. For glass, raise *Transmission*; *Tint distance* is the thickness,
+  in voxels, at which the glass has its full colour.
+- **Settings:** render resolution, reflections and other graphics options. They belong to you, not to the
+  project, and are remembered.
+- **Stats:** frame rate, GPU times and memory.
+
+**View → Reset layout** puts the panels back.
+
+Everything is measured in voxels. How large one voxel is in metres is a single number per project, in
+**File → Project settings...**; it can be changed at any time without changing the scene.
+
+### Projects
+
+A project is a folder. Copy, rename or move the folder as a whole; use **Locate...** in the launcher if a
+project in the list has moved.
+
+- **Unsaved work is safe.** Every three minutes the app writes a copy to `.recovery/` inside the project. If
+  the program or the computer stops, the launcher offers that copy the next time you open the project. If a
+  save fails, for example because the disk is full, the previous save is untouched.
+- **MagicaVoxel:** **File → Import .vox...** adds a scene to the open project, as one undo step. Each object
+  becomes an entity. There is no export.
+- **At most 32 models are drawn**, the nearest ones. The Stats panel tells you when some are left out.
+- With git, put `.recovery/` into the project's `.gitignore`.
+
+### Command line
 
 ```bash
-./build/release/bin/voxel-app --headless image.png --size 1080p --samples 64
+./build/release/bin/voxel-app --project ~/voxels/village
 ```
 
-`--help` lists all options. The most useful are `--size 720p|1080p|WxH|viewport`,
-`--device <number or name>`, `--vsync off` and `--reflections`.
+| Option | Effect |
+|---|---|
+| `--project FOLDER` | Opens this project instead of the launcher |
+| `--scene NAME` | A built-in scene to try things: `default` (a 512³ landscape), `test`, `models` (20 models) or `glass` |
+| `--headless FILE.png` | Renders an image without a window, for example on a server |
+| `--size 720p`, `1080p`, `WxH` or `viewport` | Render resolution, for this run only |
+| `--samples N` | Headless: how many samples per pixel |
+| `--reflections` | Glossy reflections, for this run only |
+| `--device N` or `NAME` | Chooses a GPU. `--self-test` lists them |
+
+`--help` lists the rest. For example, a finished picture of a project:
+
+```bash
+./build/release/bin/voxel-app --project ~/voxels/village --headless village.png --size 1080p --samples 64 --reflections
+```
 
 ## Developing
 
@@ -209,17 +289,19 @@ design 4.2 and checked by the `rules` test.
 
 | Folder | Contents |
 |---|---|
-| `src/core` | World, components, commands, voxel models, systems. No Vulkan, no GUI |
+| `src/core` | World, components, assets, commands, undo, systems. No Vulkan, no GUI |
 | `src/gpu` | Vulkan device, memory, frames in flight, swapchain, timers |
-| `src/render` | Extracts the scene from the world, uploads it and dispatches the tracer |
-| `src/present` | Window and drawing the GUI to it (SDL3, ImGui backends) |
-| `src/editor` | Panels. They read the world and return commands, and never change it themselves |
-| `src/io` | PNG files |
-| `src/app` | `main.cpp` with the frame loop, options, headless mode, built-in scenes |
+| `src/render` | Extracts the scene from the world, uploads it, dispatches the tracer and answers what is under a pixel |
+| `src/present` | Window, file dialogs and drawing the GUI (SDL3, ImGui backends) |
+| `src/editor` | Launcher, panels and tools. They read the world and return commands, and never change it themselves |
+| `src/io` | Project, settings and image files, `.vox` import |
+| `src/app` | The frame loop, the open project, options, headless mode, built-in scenes |
 | `shaders` | `trace.comp` and what it includes |
-| `tests` | Test program and golden images |
+| `tests` | Test program, golden images, and a sample project of every file version |
 
-More: [design document](docs/design.md), [v1 notes](docs/v1-notes.md), [performance](docs/perf.md).
+More: the design in two parts, [the renderer](docs/design.md) and [the scene editor](docs/design-v2.md), which
+wins where they differ; the choices they left open, [v1 notes](docs/v1-notes.md) and
+[v2 notes](docs/v2-notes.md); [decision records](docs/adr); [performance](docs/perf.md).
 
 ## Troubleshooting
 
@@ -241,5 +323,14 @@ them with a number; choose one with `--device 1` or `--device nvidia`.
 
 **`VK_LAYER_KHRONOS_validation is not installed`.** Install `vulkan-validation-layers` (Fedora) or
 `vulkan-validationlayers` (Ubuntu). The app works without it but does not check itself.
+
+**"This desktop offers no file dialog" after *Browse...*.** Type the path instead. Usual desktops have a
+dialog; in a minimal one, install `zenity`.
+
+**A project opens with a list of problems.** Files were missing or damaged. The rest of the project is there,
+and saving leaves the damaged files as they are. Restore them from a backup and open the project again.
+
+**The picture is slow with glass or reflections.** Both cost extra rays. In the **Settings** panel, choose
+720p, turn reflections off, or lower *Max transparent surfaces*.
 
 **`no display available`.** There is no desktop session, for example over SSH. Use `--headless`.
