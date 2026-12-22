@@ -2,6 +2,7 @@
 add_library(vx_core STATIC
     log.cpp
     model_codec.cpp
+    raycast.cpp
     systems.cpp
     undo.cpp
     uuid.cpp

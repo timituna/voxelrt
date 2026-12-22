@@ -3,6 +3,7 @@
 #include "editor/panels.h"
 #include "editor/widgets.h"
 
+#include <ImGuizmo.h>
 #include <imgui_internal.h> // DockBuilder: the default layout
 
 namespace vx::editor {
@@ -18,6 +19,8 @@ void buildDefaultLayout(ImGuiID dockspace) {
     ImGui::DockBuilderSplitNode(left, ImGuiDir_Down, 0.55f, &leftBottom, &left);
     ImGui::DockBuilderSplitNode(right, ImGuiDir_Down, 0.36f, &rightBottom, &right);
     ImGui::DockBuilderDockWindow(kSceneWindow, left);
+    ImGui::DockBuilderDockWindow(kMaterialsWindow, leftBottom);
+    ImGui::DockBuilderDockWindow(kModelsWindow, leftBottom);
     ImGui::DockBuilderDockWindow(kVoxelWindow, leftBottom);
     ImGui::DockBuilderDockWindow(kInspectorWindow, right);
     ImGui::DockBuilderDockWindow(kSettingsWindow, right);
@@ -49,6 +52,7 @@ Output Editor::draw(const World& world, const FrameInfo& frame) {
     const PanelContext context{world, frame, *state_, out};
     currentGesture(*state_); // notices that a widget was released since the last frame
 
+    ImGuizmo::BeginFrame();
     drawMenuBar(context);
 
     const ImGuiID dockspace = ImGui::GetID("dockspace");
@@ -59,6 +63,8 @@ Output Editor::draw(const World& world, const FrameInfo& frame) {
     ImGui::DockSpaceOverViewport(dockspace);
 
     drawScenePanel(context);
+    drawMaterialsPanel(context);
+    drawModelsPanel(context);
     drawVoxelPanel(context);
     drawInspectorPanel(context);
     drawSettingsPanel(context);
@@ -75,8 +81,7 @@ void Editor::reset() {
 }
 
 void Editor::showMessage(std::string message) {
-    state_->message = std::move(message);
-    state_->messageTime = ImGui::GetTime();
+    state_->notice = {.text = std::move(message), .time = ImGui::GetTime()};
 }
 
 void Editor::showProblems(std::string title, std::vector<std::string> lines) {
@@ -99,8 +104,11 @@ void Editor::onEntityDestroyed(const EntityDestroyed& event) {
     if (state_->renaming == event.id) state_->renaming = {};
 }
 
+bool isBusy(const Editor::State& state) {
+    return ImGui::IsAnyItemActive() || state.tools.stroke || state.tools.click || state.tools.usingGizmo;
+}
 bool Editor::isBusy() const {
-    return ImGui::IsAnyItemActive();
+    return editor::isBusy(*state_);
 }
 
 glm::uvec2 Editor::viewportPixels() const {

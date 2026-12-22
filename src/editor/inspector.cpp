@@ -35,11 +35,14 @@ void drawNotes(const PanelContext& c, Entity entity, std::size_t type) {
     if (needsPose && !registry.all_of<Transform>(entity)) warningText("Has no effect without a Transform.");
 }
 
-// Voxel models do not rotate, so their Transform shows no rotation (design v2 4.1).
-void visitVisibleFields(const entt::registry& registry, Entity entity, AnyComponent& component, FieldEditor& fields) {
-    Transform* transform = std::get_if<Transform>(&component);
-    if (transform && registry.all_of<VoxelModelRef>(entity)) fields("position", transform->position);
-    else std::visit([&](auto& value) { visit(value, fields); }, component);
+// Voxel models do not rotate and stand on whole voxels, so their Transform is three whole numbers
+// (design v2 4.1, 6.5).
+void modelPosition(const World& world, Uuid id, Transform& transform, FieldEditor& fields) {
+    rowLabel("Position");
+    if (!ImGui::DragFloat3("##position", &transform.position.x, 0.1f, 0.0f, 0.0f, "%.0f")) return;
+    const glm::mat4 parent = parentMatrix(world.registry(), world.find(id));
+    transform = movedTo(world, id, glm::vec3(parent * glm::vec4(transform.position, 1.0f)));
+    fields.changed = true;
 }
 
 void drawComponent(const PanelContext& c, Entity entity, Uuid id, std::size_t type) {
@@ -52,7 +55,9 @@ void drawComponent(const PanelContext& c, Entity entity, Uuid id, std::size_t ty
     const bool open = ImGui::CollapsingHeader(title.c_str(), removable ? &keep : nullptr, ImGuiTreeNodeFlags_DefaultOpen);
     if (open) {
         FieldEditor visitor(c.world, id, c.state.euler);
-        visitVisibleFields(c.world.registry(), entity, *component, visitor);
+        Transform* transform = std::get_if<Transform>(&*component);
+        if (transform && c.world.registry().all_of<VoxelModelRef>(entity)) modelPosition(c.world, id, *transform, visitor);
+        else std::visit([&](auto& value) { visit(value, visitor); }, *component);
         if (visitor.changed) c.change("Change " + lowerFirst(title), {SetComponent{id, *component}});
         drawNotes(c, entity, type);
         if (type == componentIndex<ActiveCamera>()) ImGui::TextDisabled("The scene is seen through this camera.");
@@ -81,7 +86,9 @@ void drawInspectorPanel(const PanelContext& c) {
         const Uuid id = c.state.selection;
         const Entity entity = c.world.find(id);
         if (entity == entt::null) {
-            ImGui::TextDisabled("Select an entity in the Scene panel.");
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextDisabled("Select an entity: click it in the image or in the Scene panel.");
+            ImGui::PopTextWrapPos();
         } else {
             ImGui::PushID(static_cast<int>(entt::to_integral(entity)));
             for (std::size_t type = 0; type < kComponentTypeCount; ++type) drawComponent(c, entity, id, type);

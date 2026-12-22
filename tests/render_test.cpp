@@ -8,6 +8,7 @@
 #include "app/headless.h"
 #include "app/scenes.h"
 #include "app/self_test.h"
+#include "core/raycast.h"
 #include "core/systems.h"
 #include "core/voxel_ops.h"
 #include "gpu/barrier.h"
@@ -399,6 +400,39 @@ VX_TEST("render.pick_names_entity_voxel_and_face") {
         const Uuid below = stage.place(stage.box({8, 8, 40}, stage.materials[2]), {0, -10, 0});
         pick = session.pick(stage.world, {100, 117});
         CHECK(pick.entity == below && pick.voxel.y == 7 && pick.normal == glm::ivec3(0, 1, 0));
+    });
+}
+
+// The editor continues a stroke with its own rays: they have to agree with the image.
+VX_TEST("render.cpu_rays_agree_with_the_image") {
+    withGpu([](gpu::Context& context) {
+        World world;
+        app::buildScene(world, app::SceneKind::Test);
+        Session session(context, {161, 90}); // an odd width, on purpose
+        const VoxelModel& model = *world.assets().models.get(findModel(world));
+        propagateTransforms(world);
+        glm::mat4 camera(1.0f);
+        float fovY = 0.0f;
+        for (const auto [entity, c, pose] : world.registry().view<const Camera, const WorldTransform>().each()) {
+            camera = pose.worldFromLocal;
+            fovY = c.fovY;
+        }
+        int hits = 0, differences = 0, count = 0;
+        for (uint32_t y = 3; y < 90; y += 12) {
+            for (uint32_t x = 2; x < 161; x += 13) {
+                const render::Pick pick = session.pick(world, {x, y});
+                Ray ray = cameraRay(camera, fovY, 161.0f / 90.0f, {(float(x) + 0.5f) / 161.0f, (float(y) + 0.5f) / 90.0f});
+                ray.origin += glm::vec3(model.pivot); // the model stands at the origin
+                const std::optional<VoxelHit> hit = raycast(model, ray);
+                ++count;
+                hits += hit.has_value();
+                // The image is jittered within a pixel, so the neighbouring voxel or the other side of an edge is fine.
+                const bool agrees = hit.has_value() != pick.entity.isNull() &&
+                                    (!hit || glm::all(glm::lessThanEqual(glm::abs(hit->cell - pick.voxel), glm::ivec3(1))));
+                differences += !agrees;
+            }
+        }
+        CHECK_MSG(hits > 30 && differences * 20 < count, "{} of {} rays differ, {} hits", differences, count, hits);
     });
 }
 

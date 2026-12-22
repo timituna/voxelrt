@@ -1,21 +1,14 @@
-// Voxel editing by typing coordinates (design F4). Picking and brushes arrive in v2.
-#include "core/systems.h"
+// The model of the selected entity: who shares it, its size, its palette, and editing by coordinates.
 #include "core/voxel_ops.h"
 #include "editor/panels.h"
 #include "editor/widgets.h"
 
+#include <algorithm>
 #include <format>
 #include <string>
 
 namespace vx::editor {
 namespace {
-
-// The model of the selected entity.
-Uuid modelToEdit(const PanelContext& c) {
-    const Entity entity = c.world.find(c.state.selection);
-    const VoxelModelRef* ref = entity == entt::null ? nullptr : c.world.registry().try_get<VoxelModelRef>(entity);
-    return ref ? ref->model : Uuid{};
-}
 
 const MaterialAsset& materialIn(const PanelContext& c, const VoxelModel& model, int slot) {
     const AssetTable<MaterialAsset>& materials = c.world.assets().materials;
@@ -23,127 +16,95 @@ const MaterialAsset& materialIn(const PanelContext& c, const VoxelModel& model, 
     return material ? *material : *materials.get(kDefaultMaterial);
 }
 
-void swatchTooltip(int index, const MaterialAsset& m) {
-    if (!ImGui::BeginItemTooltip()) return;
-    ImGui::Text("Material %d", index);
-    ImGui::TextDisabled("roughness %.2f, metallic %.0f%%, emission %.1f", m.roughness, m.metallic * 100.0f, m.emission);
-    ImGui::EndTooltip();
+std::string materialName(const PanelContext& c, const VoxelModel& model, int slot) {
+    const AssetInfo* info = c.world.assets().materials.info(model.palette[std::size_t(slot)]);
+    return info ? info->name : c.world.assets().materials.info(kDefaultMaterial)->name;
 }
 
-void drawPalette(const PanelContext& c, const VoxelModel& model, int& material) {
-    const float size = ImGui::GetFrameHeight() * 1.15f;
+void drawSharing(const PanelContext& c, Uuid model) {
+    const std::size_t users = entitiesUsing(c.world, model).size();
+    if (users < 2) return;
+    warningText(std::format("{} entities share this model: an edit changes all of them.", users).c_str());
+    if (ImGui::Button("Make model unique", {-FLT_MIN, 0})) c.act("Make model unique", makeModelUnique(c.world, c.state.selection).commands);
+    ImGui::SetItemTooltip("Gives the selected entity a copy of the model.");
+}
+
+void drawPalette(const PanelContext& c, Uuid id, const VoxelModel& model) {
+    int assigned = 0, unused = 0;
+    for (std::size_t slot = 1; slot < gpu::kPaletteSize; ++slot) {
+        if (model.palette[slot].isNull() && model.usage[slot] == 0) continue;
+        ++assigned;
+        unused += model.usage[slot] == 0;
+    }
+    ImGui::SeparatorText("Palette");
+    ImGui::TextDisabled("%d of 255 slots, %d without voxels", assigned, unused);
+    const float size = ImGui::GetFrameHeight();
     const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
-    for (int i = 1; i < int(gpu::kPaletteSize); ++i) {
-        if (model.palette[std::size_t(i)].isNull()) continue;
-        ImGui::PushID(i);
-        const bool selected = i == material;
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, selected ? 2.0f : 0.0f);
-        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1, 1, 1, 1));
-        if (ImGui::ColorButton("##swatch", toImGui(materialIn(c, model, i).albedo),
-                               ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoDragDrop, ImVec2(size, size)))
-            material = i;
-        ImGui::PopStyleColor();
-        ImGui::PopStyleVar();
-        swatchTooltip(i, materialIn(c, model, i));
+    bool first = true;
+    for (int slot = 1; slot < int(gpu::kPaletteSize); ++slot) {
+        if (model.palette[std::size_t(slot)].isNull() && model.usage[std::size_t(slot)] == 0) continue;
+        if (!std::exchange(first, false) && ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + size < right) ImGui::SameLine();
+        ImGui::PushID(slot);
+        if (ImGui::ColorButton("##slot", toImGui(materialIn(c, model, slot).albedo), ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoDragDrop, {size, size}))
+            c.state.tools.material = model.palette[std::size_t(slot)].isNull() ? kDefaultMaterial : model.palette[std::size_t(slot)];
+        ImGui::SetItemTooltip("%s, %u voxels", materialName(c, model, slot).c_str(), model.usage[std::size_t(slot)]);
         ImGui::PopID();
-        const float next = ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + size;
-        if (next < right && i + 1 < int(gpu::kPaletteSize)) ImGui::SameLine();
     }
+    ImGui::BeginDisabled(unused == 0);
+    if (ImGui::Button("Remove unused slots", {-FLT_MIN, 0})) c.act("Remove unused slots", removeUnusedSlots(c.world, id));
+    ImGui::EndDisabled();
 }
 
-void drawEditing(const PanelContext& c, Uuid id, const VoxelModel& model) {
-    VoxelTool& tool = c.state.voxel;
-    ImGui::SeparatorText("Voxel");
+void drawCoordinates(const PanelContext& c, Uuid id, const VoxelModel& model) {
+    if (!ImGui::CollapsingHeader("Edit by coordinates")) return;
+    glm::ivec3& cell = c.state.typedCell;
     rowLabel("x, y, z");
-    ImGui::InputInt3("##position", &tool.position.x);
-    tool.position = glm::clamp(tool.position, glm::ivec3(0), glm::ivec3(model.dims) - 1);
-    const glm::uvec3 p(tool.position);
+    ImGui::InputInt3("##position", &cell.x);
+    cell = glm::clamp(cell, glm::ivec3(0), glm::ivec3(model.dims) - 1);
+    const glm::uvec3 p(cell);
     const uint8_t current = cellAt(model, p.x, p.y, p.z);
-
-    rowLabel("contains");
+    rowLabel("Contains");
     if (current == 0) ImGui::TextDisabled("nothing");
-    else {
-        const float size = ImGui::GetTextLineHeight();
-        ImGui::ColorButton("##current", toImGui(materialIn(c, model, current).albedo), ImGuiColorEditFlags_NoTooltip, ImVec2(size, size));
-        ImGui::SameLine();
-        ImGui::Text("material %d", int(current));
-    }
+    else ImGui::TextUnformatted(materialName(c, model, current).c_str());
 
-    rowLabel("material");
-    ImGui::Text("%d", tool.material);
-    drawPalette(c, model, tool.material);
-
-    const auto edit = [&](uint8_t material) {
-        c.act(material ? "Place voxel" : "Erase voxel", {SetVoxels{id, {{uint16_t(p.x), uint16_t(p.y), uint16_t(p.z), material}}}});
+    const auto edit = [&](uint8_t slot, std::vector<Command> commands) {
+        commands.push_back(SetVoxels{id, {{uint16_t(p.x), uint16_t(p.y), uint16_t(p.z), slot}}});
+        c.act(slot ? "Place voxel" : "Erase voxel", std::move(commands));
     };
     const float half = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
-    ImGui::BeginDisabled(current == tool.material);
-    if (ImGui::Button("Place", ImVec2(half, 0))) edit(uint8_t(tool.material));
-    ImGui::EndDisabled();
+    if (ImGui::Button("Place", ImVec2(half, 0))) {
+        std::vector<Command> commands;
+        if (const auto slot = slotFor(c.world, id, c.state.tools.material, commands)) edit(*slot, std::move(commands));
+        else c.notify("The palette of this model is full: it already uses 255 materials.", Notice::Fix::RemoveUnusedSlots, id);
+    }
+    ImGui::SetItemTooltip("With the active material");
     ImGui::SameLine();
     ImGui::BeginDisabled(current == 0);
-    if (ImGui::Button("Delete", ImVec2(half, 0))) edit(0);
+    if (ImGui::Button("Erase", ImVec2(half, 0))) edit(0, {});
     ImGui::EndDisabled();
-}
-
-void drawResize(const PanelContext& c, Uuid id, const VoxelModel& model) {
-    VoxelTool& tool = c.state.voxel;
-    if (tool.dimsOf != id || tool.dimsSeen != model.dims) {
-        tool.dimsOf = id;
-        tool.dimsSeen = model.dims;
-        tool.newDims = glm::ivec3(model.dims);
-    }
-    ImGui::SeparatorText("Model size");
-    rowLabel("size");
-    ImGui::InputInt3("##dims", &tool.newDims.x);
-    tool.newDims = glm::clamp(tool.newDims, glm::ivec3(1), glm::ivec3(int(kMaxModelDim)));
-    const glm::uvec3 wanted(tool.newDims);
-    const glm::uvec3 capacity = capacityFor(wanted);
-    const auto mebibytes = [](glm::uvec3 v) { return static_cast<double>(std::size_t(v.x) * v.y * v.z) / (1024.0 * 1024.0); };
-    ImGui::TextDisabled("allocated %u x %u x %u, %.2f MiB", model.capacity.x, model.capacity.y, model.capacity.z,
-                        mebibytes(model.capacity));
-
-    const bool shrinks = glm::any(glm::lessThan(wanted, model.dims));
-    const bool grows = capacity != model.capacity;
-    ImGui::BeginDisabled(wanted == model.dims);
-    if (ImGui::Button("Resize", ImVec2(-FLT_MIN, 0))) {
-        // Losing voxels or reallocating is always an explicit decision (design 5.7).
-        if (shrinks || grows) ImGui::OpenPopup("Resize model");
-        else c.act("Resize model", {ResizeModel{.model = id, .dims = wanted}});
-    }
-    ImGui::EndDisabled();
-
-    if (ImGui::BeginPopupModal("Resize model", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::Text("Resize to %u x %u x %u?", wanted.x, wanted.y, wanted.z);
-        if (shrinks) ImGui::BulletText("Voxels outside the new size are deleted.");
-        if (grows) ImGui::BulletText("The model is reallocated: %.0f MiB of CPU and GPU memory.", mebibytes(capacity));
-        ImGui::Spacing();
-        if (ImGui::Button("Resize")) {
-            c.act("Resize model", {ResizeModel{.model = id, .dims = wanted}});
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
-        ImGui::EndPopup();
-    }
 }
 
 } // namespace
 
 void drawVoxelPanel(const PanelContext& c) {
-    if (ImGui::Begin(kVoxelWindow)) {
-        const Uuid id = modelToEdit(c);
-        const VoxelModel* model = c.world.assets().models.get(id);
-        if (!model) {
-            ImGui::TextDisabled("Select an entity with a voxel model.");
-        } else {
-            ImGui::TextUnformatted(c.world.assets().models.info(id)->name.c_str());
-            ImGui::SameLine();
-            ImGui::TextDisabled("%u x %u x %u", model->dims.x, model->dims.y, model->dims.z);
-            drawEditing(c, id, *model);
-            drawResize(c, id, *model);
-        }
+    if (!ImGui::Begin(kVoxelWindow)) return ImGui::End();
+    const std::optional<PlacedModel> selected = placedModel(c.world, c.state.selection);
+    if (!selected) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextDisabled("Select an entity with a voxel model. Then place, erase and paint voxels with the tools above the image.");
+        ImGui::PopTextWrapPos();
+        return ImGui::End();
     }
+    const VoxelModel& model = *selected->model;
+    ImGui::TextUnformatted(c.world.assets().models.info(selected->id)->name.c_str());
+    drawSharing(c, selected->id);
+    ImGui::SeparatorText("Size");
+    const glm::vec3 metres = glm::vec3(model.dims) * c.world.voxelSize();
+    ImGui::Text("%u x %u x %u voxels", model.dims.x, model.dims.y, model.dims.z);
+    ImGui::TextDisabled("%s x %s x %s", metresText(metres.x).c_str(), metresText(metres.y).c_str(), metresText(metres.z).c_str());
+    if (ImGui::Button("Resize...", {-FLT_MIN, 0})) openResizeDialog(c, selected->id);
+    drawPalette(c, selected->id, model);
+    drawCoordinates(c, selected->id, model);
     ImGui::End();
 }
 

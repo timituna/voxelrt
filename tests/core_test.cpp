@@ -1,6 +1,7 @@
 // The world model: commands and their inverses, reflection, assets, hierarchy (design 5).
 #include "world_state.h"
 
+#include "core/raycast.h"
 #include "core/reflect.h"
 #include "core/systems.h"
 
@@ -242,6 +243,40 @@ VX_TEST("core.resize_model_round_trip") {
                     }
         }
     }
+}
+
+VX_TEST("core.raycast_finds_the_first_voxel") {
+    VoxelModel model = makeVoxelModel({40, 33, 50});
+    std::mt19937 rng(5);
+    std::vector<VoxelRun> runs;
+    for (int i = 0; i < 300; ++i) runs.push_back({uint16_t(rng() % 40), uint16_t(rng() % 33), uint16_t(rng() % 50), 1});
+    applySetVoxels(model, runs);
+    const auto uniform = [&](float lo, float hi) { return lo + (hi - lo) * float(rng() % 10000) / 10000.0f; };
+    int hits = 0;
+    for (int i = 0; i < 500; ++i) {
+        const glm::vec3 origin(uniform(-30, 70), uniform(-30, 60), uniform(-30, 80)), target(uniform(0, 40), uniform(0, 33), uniform(0, 50));
+        const Ray ray{origin, glm::normalize(target - origin)};
+        std::optional<glm::ivec3> expected; // by brute force: march in tiny steps
+        for (float t = 0.0f; t < 130.0f && !expected; t += 0.01f) {
+            const glm::ivec3 cell(glm::floor(ray.origin + ray.direction * t));
+            if (isInside(model, cell) && cellAt(model, uint32_t(cell.x), uint32_t(cell.y), uint32_t(cell.z))) expected = cell;
+        }
+        const std::optional<VoxelHit> hit = raycast(model, ray);
+        if (!hit && !expected) continue;
+        if (!expected || !hit || hit->cell != *expected) { // tiny steps may jump over a corner
+            CHECK(hit);
+            const glm::vec3 inside = ray.origin + ray.direction * (hit->distance + 0.004f);
+            CHECK(!expected || glm::ivec3(glm::floor(inside)) == hit->cell || glm::distance(inside, glm::vec3(hit->cell) + 0.5f) < 0.9f);
+        }
+        ++hits;
+        const glm::vec3 surface = ray.origin + ray.direction * hit->distance;
+        CHECK(glm::all(glm::greaterThan(surface, glm::vec3(hit->cell) - 1e-3f)) && glm::all(glm::lessThan(surface, glm::vec3(hit->cell) + 1.001f)));
+        CHECK(glm::dot(glm::vec3(hit->normal), ray.direction) <= 0.0f);
+    }
+    CHECK(hits > 100);
+    CHECK(!raycast(model, {{-5, -5, -5}, {-1, 0, 0}}));
+    CHECK(!raycast(makeVoxelModel({4, 4, 4}), {{-5, 2, 2}, {1, 0, 0}}));
+    CHECK(!raycast(model, {{100, 5, 5}, {0, 1, 0}})); // parallel to the box, beside it
 }
 
 // ---- assets ----------------------------------------------------------------------------------------

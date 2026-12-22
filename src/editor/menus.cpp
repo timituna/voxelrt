@@ -26,11 +26,15 @@ void editMenu(const PanelContext& c) {
     const std::string redo = project.redo ? "Redo " + *project.redo : "Redo";
     if (ImGui::MenuItem((undo + "###undo").c_str(), "Ctrl+Z", false, project.undo.has_value())) c.request(Request::Undo);
     if (ImGui::MenuItem((redo + "###redo").c_str(), "Ctrl+Shift+Z", false, project.redo.has_value())) c.request(Request::Redo);
+    ImGui::Separator();
+    const bool selected = c.world.find(c.state.selection) != entt::null;
+    if (ImGui::MenuItem("Duplicate entity", "Ctrl+D", false, selected)) duplicateSelection(c);
+    if (ImGui::MenuItem("Delete entity", "Del", false, selected)) deleteSelection(c);
 }
 
 void shortcuts(const PanelContext& c) {
     // Not in the middle of a drag, and not while typing: a text field has an undo of its own.
-    if (ImGui::IsAnyItemActive() || ImGui::GetIO().WantTextInput || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) return;
+    if (isBusy(c.state) || ImGui::GetIO().WantTextInput || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) return;
     constexpr ImGuiInputFlags kGlobal = ImGuiInputFlags_RouteGlobal;
     constexpr ImGuiInputFlags kRepeat = kGlobal | ImGuiInputFlags_Repeat;
     const ProjectInfo& project = c.frame.project;
@@ -40,13 +44,12 @@ void shortcuts(const PanelContext& c) {
         c.request(Request::Redo);
     if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_S, kGlobal) && !project.path.empty()) c.request(Request::Save);
     if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Q, kGlobal)) c.request(Request::Quit);
-}
-
-// Opens the popup when its flag was set, and starts drawing it. Call EndPopup() if it returns true.
-bool beginDialog(const char* title, bool& open) {
-    if (std::exchange(open, false)) ImGui::OpenPopup(title);
-    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    return ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings);
+    if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_D, kGlobal)) duplicateSelection(c);
+    if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) deleteSelection(c);
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) { // back to the start, one step at a time
+        if (c.state.tools.active != Tool::Select) c.state.tools.active = Tool::Select;
+        else c.state.selection = {};
+    }
 }
 
 void projectSettingsDialog(const PanelContext& c) {
@@ -65,7 +68,7 @@ void projectSettingsDialog(const PanelContext& c) {
                         metresText(float(kDefaultModelDim) * c.world.voxelSize()).c_str());
     ImGui::PopTextWrapPos();
     ImGui::Spacing();
-    if (ImGui::Button("Close") || (ImGui::IsKeyPressed(ImGuiKey_Escape) && !ImGui::IsAnyItemActive())) ImGui::CloseCurrentPopup();
+    if (ImGui::Button("Close") || escapePressed()) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
 
@@ -84,7 +87,7 @@ void openProjectDialog(const PanelContext& c) {
     }
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button("Cancel") || (ImGui::IsKeyPressed(ImGuiKey_Escape) && !ImGui::IsAnyItemActive())) ImGui::CloseCurrentPopup();
+    if (ImGui::Button("Cancel") || escapePressed()) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
 
@@ -102,7 +105,7 @@ void unsavedDialog(const PanelContext& c) {
     ImGui::SameLine();
     if (ImGui::Button("Discard")) answer(UnsavedAnswer::Discard);
     ImGui::SameLine();
-    if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) answer(UnsavedAnswer::Cancel);
+    if (ImGui::Button("Cancel") || escapePressed()) answer(UnsavedAnswer::Cancel);
     ImGui::EndPopup();
 }
 
@@ -116,7 +119,7 @@ void problemsDialog(const PanelContext& c) {
         ImGui::PopTextWrapPos();
     }
     ImGui::EndChild();
-    if (ImGui::Button("Close") || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+    if (ImGui::Button("Close") || escapePressed()) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
 
@@ -149,6 +152,7 @@ void drawDialogs(const PanelContext& c) {
     openProjectDialog(c);
     unsavedDialog(c);
     problemsDialog(c);
+    drawAssetDialogs(c);
 }
 
 } // namespace vx::editor

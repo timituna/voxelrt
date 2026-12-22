@@ -5,6 +5,7 @@
 #include <cmath>
 #include <format>
 #include <string>
+#include <utility>
 
 namespace vx::editor {
 
@@ -42,6 +43,16 @@ bool voxelSizeInput(const char* id, float& metres) {
 std::string metresText(float metres) {
     if (std::abs(metres) < 0.995f) return std::format("{:.3g} cm", metres * 100.0f);
     return std::format("{:.3g} m", metres);
+}
+
+bool beginDialog(const char* title, bool& open) {
+    if (std::exchange(open, false)) ImGui::OpenPopup(title);
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    return ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings);
+}
+
+bool escapePressed() {
+    return ImGui::IsKeyPressed(ImGuiKey_Escape) && !ImGui::IsAnyItemActive();
 }
 
 ImVec4 toImGui(const glm::vec3& c) {

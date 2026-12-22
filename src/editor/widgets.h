@@ -22,6 +22,10 @@ void helpTooltip(const char* text); // for the previous item
 bool voxelSizeInput(const char* id, float& metres);
 std::string metresText(float metres); // "6.4 m", "12 cm"
 
+// Opens the modal popup when `open` was set, and starts drawing it. Call ImGui::EndPopup() if it returns true.
+bool beginDialog(const char* title, bool& open);
+bool escapePressed(); // and it is not needed to cancel typing
+
 ImVec4 toImGui(const glm::vec3& linearColor); // sRGB-encoded for display
 
 // Combo boxes for references. Return true when `id` was changed.

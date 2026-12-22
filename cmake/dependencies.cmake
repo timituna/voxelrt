@@ -88,6 +88,19 @@ if(VX_ENABLE_PRESENT)
     target_include_directories(vx_imgui SYSTEM PUBLIC "${imgui_SOURCE_DIR}" "${imgui_SOURCE_DIR}/misc/cpp")
     target_compile_definitions(vx_imgui PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS)
 
+    if(VX_ENABLE_EDITOR)
+        # The move gizmo. Its releases lag behind Dear ImGui, so this is a commit that matches the version above.
+        FetchContent_Declare(imguizmo
+            GIT_REPOSITORY https://github.com/CedricGuillemet/ImGuizmo.git
+            GIT_TAG 5b473bc30438dc128520b90b688745bca85c4a91
+            SOURCE_SUBDIR do-not-add-its-own-build
+            SYSTEM)
+        FetchContent_MakeAvailable(imguizmo)
+        add_library(vx_imguizmo STATIC "${imguizmo_SOURCE_DIR}/src/ImGuizmo.cpp")
+        target_include_directories(vx_imguizmo SYSTEM PUBLIC "${imguizmo_SOURCE_DIR}/src")
+        target_link_libraries(vx_imguizmo PUBLIC vx_imgui)
+    endif()
+
     add_library(vx_imgui_backends STATIC
         "${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp"
         "${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp")

@@ -1,6 +1,8 @@
 #include "editor/panels.h"
 #include "editor/widgets.h"
 
+#include <format>
+
 namespace vx::editor {
 
 void drawStatsPanel(const PanelContext& c) {
@@ -34,6 +36,11 @@ void drawStatsPanel(const PanelContext& c) {
         ImGui::PopTextWrapPos();
         constexpr double kMiB = 1024.0 * 1024.0;
         ImGui::Text("VRAM %.0f of %.0f MiB", static_cast<double>(f.memoryUsed) / kMiB, static_cast<double>(f.memoryBudget) / kMiB);
+        std::size_t modelBytes = 0;
+        c.world.assets().models.forEach([&](AssetHandle<VoxelModel>, const AssetInfo&, const VoxelModel& m) { modelBytes += m.cells.size() + m.occupancy.size(); });
+        ImGui::Text("Models %.1f MiB, undo %.1f MiB", static_cast<double>(modelBytes) / kMiB, static_cast<double>(f.project.undoBytes) / kMiB);
+        if (f.instancesLeftOut > 0)
+            warningText(std::format("{} models are not shown: only the {} nearest to the camera are.", f.instancesLeftOut, gpu::kMaxModels).c_str());
         ImGui::Text("Render %u x %u, %u samples", f.renderSize.x, f.renderSize.y, f.samples);
         if (!f.deviceWarning.empty()) warningText(f.deviceWarning.c_str());
 
