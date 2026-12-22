@@ -57,7 +57,7 @@ untested. To add the test to CTest, configure with `-DVX_TEST_GPU_ASSISTED=ON`.
 ## Requirements
 
 "Automatic" means that a test in CTest covers it. Everything except F10 was checked on Mesa's lavapipe, a
-CPU implementation of Vulkan.
+CPU implementation of Vulkan. `--self-test` also passes on the RTX 4080 laptop (Fedora 45, NVIDIA 620.73.04).
 
 | ID | Requirement | How it was checked |
 |---|---|---|
@@ -73,11 +73,11 @@ CPU implementation of Vulkan.
 | F12 | lavapipe | Everything above |
 | F13 | All edits are invertible commands | Automatic: `core`; the editor only gets a `const World&` |
 
-Still open from the milestones:
+M1 and M3 ask that NVIDIA and lavapipe agree within the tolerance. They do for the test scene: `--self-test`
+on the RTX 4080 compares its image with one from lavapipe. The other two golden images, the default scene
+and `--reflections`, have not been compared on NVIDIA. `ctest --preset dev` on the laptop does that.
 
-- M1 and M3 ask for a comparison between NVIDIA and lavapipe. `--self-test` does it, because the golden
-  images come from lavapipe. Nobody has run it on an NVIDIA GPU yet.
-- M5 asks for a demonstration on the dev laptop.
+Still open: M5 asks for a demonstration of F1 to F13 on the dev laptop.
 
 ## Not in v1
 
