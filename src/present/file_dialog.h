@@ -1,4 +1,5 @@
-// The desktop's own "choose a folder" dialog (design v2 8.1). It may be missing: then the user types a path.
+// The desktop's own dialogs for choosing a folder or a file (design v2 8.1). They may be missing: then the
+// user types a path.
 #pragma once
 
 #include <memory>
@@ -9,12 +10,14 @@ struct SDL_Window;
 
 namespace vx::present {
 
-class FolderDialog {
+class FileDialog {
 public:
-    FolderDialog();
-    ~FolderDialog();
+    FileDialog();
+    ~FileDialog();
 
-    void open(SDL_Window* parent, const std::string& startAt); // returns at once; ignored while one is open
+    // Both return at once; false = a dialog is open already.
+    bool chooseFolder(SDL_Window* parent);
+    bool chooseFile(SDL_Window* parent, const char* description, const char* extension); // string literals: SDL keeps them
 
     struct Result {
         std::string path;  // empty: cancelled
@@ -24,6 +27,7 @@ public:
 
 private:
     struct Shared; // outlives this object if the dialog does
+    bool begin();
     std::shared_ptr<Shared> shared_;
 };
 

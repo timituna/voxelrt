@@ -17,13 +17,13 @@ struct Rule {
 };
 
 const std::map<std::string, Rule> kRules{
-    {"core", {{"core"}, {"vulkan", "SDL3", "imgui", "vk_mem_alloc", "VkBootstrap", "stb", "nlohmann", "Jolt"}}},
-    {"gpu", {{"gpu", "core"}, {"SDL3", "imgui", "entt", "stb"}}},
-    {"render", {{"render", "gpu", "core"}, {"SDL3", "imgui", "entt", "stb", "vk_mem_alloc", "VkBootstrap"}}},
-    {"present", {{"present", "gpu", "core"}, {"entt", "vk_mem_alloc", "VkBootstrap", "stb"}}},
-    {"editor", {{"editor", "core"}, {"vulkan", "SDL3", "imgui_impl", "vk_mem_alloc", "VkBootstrap", "stb"}}},
+    {"core", {{"core"}, {"vulkan", "SDL3", "imgui", "vk_mem_alloc", "VkBootstrap", "stb", "nlohmann", "ogt_vox", "Jolt"}}},
+    {"gpu", {{"gpu", "core"}, {"SDL3", "imgui", "entt", "stb", "ogt_vox"}}},
+    {"render", {{"render", "gpu", "core"}, {"SDL3", "imgui", "entt", "stb", "vk_mem_alloc", "VkBootstrap", "ogt_vox"}}},
+    {"present", {{"present", "gpu", "core"}, {"entt", "vk_mem_alloc", "VkBootstrap", "stb", "ogt_vox"}}},
+    {"editor", {{"editor", "core"}, {"vulkan", "SDL3", "imgui_impl", "vk_mem_alloc", "VkBootstrap", "stb", "ogt_vox"}}},
     {"io", {{"io", "core"}, {"vulkan", "SDL3", "imgui", "entt", "vk_mem_alloc", "VkBootstrap"}}},
-    {"app", {{"app", "editor", "render", "present", "io", "gpu", "core"}, {"vk_mem_alloc", "VkBootstrap", "stb"}}},
+    {"app", {{"app", "editor", "render", "present", "io", "gpu", "core"}, {"vk_mem_alloc", "VkBootstrap", "stb", "ogt_vox"}}},
 };
 const std::set<std::string> kEcsHeaders{"core/world.h", "core/systems.h", "core/components.h", "core/commands.h", "core/reflect.h"};
 

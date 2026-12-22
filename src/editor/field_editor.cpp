@@ -62,7 +62,11 @@ void FieldEditor::operator()(const char* name, glm::vec3& value) {
 
 void FieldEditor::operator()(const char* name, glm::vec3& value, Color) {
     const char* id = begin(name);
-    end(ImGui::ColorEdit3(id, &value.x, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR));
+    // Shown the way a screen shows it, like the colours in the lists; stored linear.
+    glm::vec3 shown = glm::pow(glm::max(value, 0.0f), glm::vec3(1.0f / 2.2f));
+    const bool edited = ImGui::ColorEdit3(id, &shown.x, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
+    if (edited) value = glm::pow(glm::max(shown, 0.0f), glm::vec3(2.2f));
+    end(edited);
     value = glm::max(value, glm::vec3(0.0f));
 }
 

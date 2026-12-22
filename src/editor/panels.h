@@ -116,11 +116,11 @@ struct Editor::State {
 
     glm::uvec2 viewportPixels{0};
     Notice notice;
-    bool resetLayout = false;
+    bool resetLayout = false, layoutChecked = false;
 
     // dialogs
-    bool openProjectSettings = false, openOpenProject = false, openUnsaved = false, openProblems = false;
-    std::string openPath, unsavedBefore, problemsTitle;
+    bool openProjectSettings = false, openOpenProject = false, openImport = false, openUnsaved = false, openProblems = false;
+    std::string openPath, importPath, unsavedBefore, problemsTitle;
     std::vector<std::string> problems;
     NewModelDialog newModel;
     ResizeDialog resize;

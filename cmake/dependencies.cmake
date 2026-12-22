@@ -44,7 +44,14 @@ FetchContent_Declare(json
     URL_HASH SHA256=42f6e95cad6ec532fd372391373363b62a14af6d771056dbfc86160e6dfff7aa
     SYSTEM)
 
-FetchContent_MakeAvailable(glm entt vulkan_headers json)
+# One header out of a repository of many megabytes. It has no releases, so it is pinned by commit.
+FetchContent_Declare(ogt_vox
+    URL https://raw.githubusercontent.com/jpaver/opengametools/17b41f906392dba8636a70554f0b21d3739ca514/src/ogt_vox.h
+    URL_HASH SHA256=933a9251a0241333280f30a89bb09a7c726c93c622696334c7d081ccf8a18b74
+    DOWNLOAD_NO_EXTRACT ON
+    SYSTEM)
+
+FetchContent_MakeAvailable(glm entt vulkan_headers json ogt_vox)
 
 # vk-bootstrap looks for Vulkan::Headers itself and uses the pinned ones made available above.
 set(VK_BOOTSTRAP_TEST OFF CACHE BOOL "" FORCE)
@@ -53,6 +60,9 @@ FetchContent_MakeAvailable(vk_bootstrap vma stb)
 
 add_library(vx_stb INTERFACE)
 target_include_directories(vx_stb SYSTEM INTERFACE "${stb_SOURCE_DIR}")
+
+add_library(vx_ogt_vox INTERFACE)
+target_include_directories(vx_ogt_vox SYSTEM INTERFACE "${ogt_vox_SOURCE_DIR}")
 
 add_library(vx_vulkan INTERFACE)
 target_link_libraries(vx_vulkan INTERFACE Vulkan::Headers "${VX_VULKAN_LOADER}")

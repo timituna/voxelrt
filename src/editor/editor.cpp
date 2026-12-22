@@ -29,6 +29,13 @@ void buildDefaultLayout(ImGuiID dockspace) {
     ImGui::DockBuilderFinish(dockspace);
 }
 
+// A layout that was stored before a panel existed would leave that panel floating over the others.
+bool isLayoutComplete() {
+    for (const char* name : {kSceneWindow, kMaterialsWindow, kModelsWindow, kVoxelWindow, kInspectorWindow, kSettingsWindow, kStatsWindow, kViewportWindow})
+        if (!ImGui::FindWindowSettingsByID(ImHashStr(name))) return false;
+    return true;
+}
+
 } // namespace
 
 uint64_t currentGesture(Editor::State& state) {
@@ -56,10 +63,11 @@ Output Editor::draw(const World& world, const FrameInfo& frame) {
     drawMenuBar(context);
 
     const ImGuiID dockspace = ImGui::GetID("dockspace");
-    if (state_->resetLayout || !ImGui::DockBuilderGetNode(dockspace)) {
+    if (state_->resetLayout || !ImGui::DockBuilderGetNode(dockspace) || (!state_->layoutChecked && !isLayoutComplete())) {
         buildDefaultLayout(dockspace);
         state_->resetLayout = false;
     }
+    state_->layoutChecked = true;
     ImGui::DockSpaceOverViewport(dockspace);
 
     drawScenePanel(context);
@@ -97,6 +105,10 @@ void Editor::askAboutUnsavedChanges(std::string before) {
 
 void Editor::onFolderChosen(std::string path) {
     state_->openPath = std::move(path);
+}
+
+void Editor::onVoxFileChosen(std::string path) {
+    state_->importPath = std::move(path);
 }
 
 void Editor::onEntityDestroyed(const EntityDestroyed& event) {

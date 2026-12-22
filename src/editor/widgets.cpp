@@ -12,7 +12,7 @@ namespace vx::editor {
 void rowLabel(const char* label) {
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(label);
-    ImGui::SameLine(ImGui::GetFontSize() * 7.0f);
+    ImGui::SameLine(ImGui::GetFontSize() * 7.8f);
     ImGui::SetNextItemWidth(-FLT_MIN);
 }
 

@@ -9,19 +9,22 @@
 #include "core/log.h"
 #include "core/systems.h"
 #include "io/recent_projects.h"
+#include "io/vox_import.h"
 #include "present/display.h"
-#include "present/folder_dialog.h"
+#include "present/file_dialog.h"
 #include "present/window.h"
 #include "render/extract.h"
 #include "render/renderer.h"
 
 #if VX_HAS_EDITOR
+#include "editor/actions.h"
 #include "editor/editor.h"
 #include "editor/launcher.h"
 #endif
 
 #include <chrono>
 #include <ctime>
+#include <format>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -289,7 +292,7 @@ private:
 #if VX_HAS_EDITOR
         if (session_) editorUi(edits, pick);
         else launcherUi();
-        pollFolderDialog();
+        pollFileDialog();
 #else
         viewport_ = drawPlainView();
 #endif
@@ -394,6 +397,7 @@ private:
         if (ui.resolutionPicked) settings_.dropCustomSize();
         for (const editor::Request request : ui.requests) handle(request);
         if (ui.openProject) leave("opening another project", [this, path = *ui.openProject] { tryToOpen(path); });
+        if (ui.importVox) importVox(*ui.importVox);
         if (ui.unsavedAnswer) {
             const auto action = std::exchange(leaveAction_, nullptr);
             if (*ui.unsavedAnswer == editor::UnsavedAnswer::Discard || (*ui.unsavedAnswer == editor::UnsavedAnswer::Save && save()))
@@ -413,9 +417,31 @@ private:
             break;
         case editor::Request::Quit: quit(); break;
         case editor::Request::BrowseForProject:
-            folderPurpose_.reset();
-            folderDialog_.open(window_.handle(), {});
+            if (fileDialog_.chooseFolder(window_.handle()))
+                dialogAnswer_ = [this](const std::string& path) { if (session_) editor_.onFolderChosen(path); };
             break;
+        case editor::Request::BrowseForVoxFile:
+            if (fileDialog_.chooseFile(window_.handle(), "MagicaVoxel scenes", "vox"))
+                dialogAnswer_ = [this](const std::string& path) { if (session_) editor_.onVoxFileChosen(path); };
+            break;
+        }
+    }
+
+    void importVox(const std::string& path) {
+        const std::string name = fs::path(path).filename().string();
+        try {
+            World& world = session_->world();
+            const io::VoxImport import = io::importVox(path, editor::nextOrder(world, {}));
+            const std::string error = session_->history().perform(world, {"Import " + name, import.commands, 0, true});
+            if (!error.empty()) throw std::runtime_error(error);
+            editor_.select(import.root);
+            if (import.objects > gpu::kMaxModels)
+                editor_.showProblems(name + " was imported.", {std::format("It has {} objects, and only the {} models nearest to the camera are drawn.",
+                                                                           import.objects, gpu::kMaxModels)});
+            else editor_.showMessage(std::format("Imported {}: {}.", name, import.objects == 1 ? "1 object" : std::format("{} objects", import.objects)));
+        } catch (const std::exception& error) {
+            log::warn("{}", error.what());
+            editor_.showProblems("Nothing was imported.", {error.what()});
         }
     }
 
@@ -450,9 +476,12 @@ private:
             std::erase_if(recent_, [&](const io::RecentProject& p) { return p.path.string() == *ui.forget; });
             storeRecentList();
         }
-        if (ui.browse) {
-            folderPurpose_ = ui.browse;
-            folderDialog_.open(window_.handle(), {});
+        if (ui.browse && fileDialog_.chooseFolder(window_.handle())) {
+            dialogAnswer_ = [this, purpose = *ui.browse](const std::string& path) {
+                if (session_) return; // opened in the meantime
+                launcher_->onFolderChosen(purpose, path);
+                if (purpose != editor::FolderPurpose::NewProjectLocation) atFrameStart_ = [this, path] { tryToOpen(path); };
+            };
         }
     }
 
@@ -462,20 +491,15 @@ private:
             recentList_.push_back({project.name, project.path.string(), dateAndTime(project.lastOpened), !io::isProjectFolder(project.path)});
     }
 
-    void pollFolderDialog() {
-        const auto result = folderDialog_.poll();
+    void pollFileDialog() {
+        const auto result = fileDialog_.poll();
         if (!result) return;
         if (!result->error.empty()) {
-            const std::string text = "This desktop offers no folder dialog (" + result->error + "). Type the path instead.";
+            const std::string text = "This desktop offers no file dialog (" + result->error + "). Type the path instead.";
             if (session_) editor_.showProblems("Browse", {text});
             else launcher_->showError(text);
         } else if (!result->path.empty()) {
-            if (session_) editor_.onFolderChosen(result->path);
-            else if (folderPurpose_) {
-                launcher_->onFolderChosen(*folderPurpose_, result->path);
-                if (*folderPurpose_ != editor::FolderPurpose::NewProjectLocation)
-                    atFrameStart_ = [this, path = result->path] { tryToOpen(path); };
-            }
+            dialogAnswer_(result->path);
         }
     }
 #else
@@ -512,9 +536,9 @@ private:
     std::unique_ptr<editor::Launcher> launcher_;
     std::vector<editor::LauncherProject> recentList_;
     editor::FrameInfo frameInfo_;
-    present::FolderDialog folderDialog_;
+    present::FileDialog fileDialog_;
     fs::path recoveryOf_;                                // the project that askAboutRecovery() asks about
-    std::optional<editor::FolderPurpose> folderPurpose_; // of the open dialog; empty = the editor asked
+    std::function<void(const std::string&)> dialogAnswer_; // what to do with the path from the dialog
 #endif
     std::unique_ptr<Session> session_;
     std::unique_ptr<render::Renderer> renderer_; // exists exactly while a session does

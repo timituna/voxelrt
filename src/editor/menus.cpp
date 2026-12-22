@@ -14,6 +14,8 @@ void fileMenu(const PanelContext& c) {
     if (ImGui::MenuItem("Save", "Ctrl+S", false, !project.path.empty())) c.request(Request::Save);
     if (project.path.empty()) ImGui::SetItemTooltip("This is a built-in scene without a project folder.");
     if (ImGui::MenuItem("Open project...")) c.state.openOpenProject = true;
+    if (ImGui::MenuItem("Import .vox...")) c.state.openImport = true;
+    ImGui::SetItemTooltip("Adds a scene made with MagicaVoxel to this project.");
     if (ImGui::MenuItem("Project settings...")) c.state.openProjectSettings = true;
     ImGui::Separator();
     if (ImGui::MenuItem("Close project")) c.request(Request::CloseProject);
@@ -72,23 +74,31 @@ void projectSettingsDialog(const PanelContext& c) {
     ImGui::EndPopup();
 }
 
-void openProjectDialog(const PanelContext& c) {
-    if (!beginDialog("Open project", c.state.openOpenProject)) return;
-    ImGui::TextUnformatted("Folder of the project:");
+// A path to type or to browse for. Returns it when the user confirms.
+std::optional<std::string> pathDialog(const PanelContext& c, const char* label, std::string& path, Request browse, const char* confirm) {
+    ImGui::TextUnformatted(label);
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 28.0f);
-    const bool entered = ImGui::InputText("##path", &c.state.openPath, ImGuiInputTextFlags_EnterReturnsTrue);
+    const bool entered = ImGui::InputText("##path", &path, ImGuiInputTextFlags_EnterReturnsTrue);
     ImGui::SameLine();
-    if (ImGui::Button("Browse...")) c.request(Request::BrowseForProject);
+    if (ImGui::Button("Browse...")) c.request(browse);
     ImGui::Spacing();
-    ImGui::BeginDisabled(c.state.openPath.empty());
-    if (ImGui::Button("Open") || (entered && !c.state.openPath.empty())) {
-        c.out.openProject = c.state.openPath;
-        ImGui::CloseCurrentPopup();
-    }
+    ImGui::BeginDisabled(path.empty());
+    const bool confirmed = ImGui::Button(confirm) || (entered && !path.empty());
     ImGui::EndDisabled();
     ImGui::SameLine();
-    if (ImGui::Button("Cancel") || escapePressed()) ImGui::CloseCurrentPopup();
+    if (ImGui::Button("Cancel") || escapePressed() || confirmed) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
+    return confirmed ? std::optional(path) : std::nullopt;
+}
+
+void openProjectDialog(const PanelContext& c) {
+    if (beginDialog("Open project", c.state.openOpenProject))
+        c.out.openProject = pathDialog(c, "Folder of the project:", c.state.openPath, Request::BrowseForProject, "Open");
+}
+
+void importDialog(const PanelContext& c) {
+    if (beginDialog("Import .vox", c.state.openImport))
+        c.out.importVox = pathDialog(c, "MagicaVoxel file:", c.state.importPath, Request::BrowseForVoxFile, "Import");
 }
 
 void unsavedDialog(const PanelContext& c) {
@@ -150,6 +160,7 @@ void drawMenuBar(const PanelContext& c) {
 void drawDialogs(const PanelContext& c) {
     projectSettingsDialog(c);
     openProjectDialog(c);
+    importDialog(c);
     unsavedDialog(c);
     problemsDialog(c);
     drawAssetDialogs(c);
