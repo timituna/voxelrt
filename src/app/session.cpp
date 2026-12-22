@@ -15,6 +15,8 @@ namespace {
 
 namespace fs = std::filesystem;
 
+constexpr const char* kRecoveryFolder = ".recovery";
+
 fs::path newProjectFolder(const fs::path& location, const std::string& name) {
     if (name.empty() || name == "." || name == ".." || name.find_first_of("/\\:*?\"<>|") != std::string::npos)
         throw std::runtime_error(std::format("\"{}\" cannot be the name of a folder", name));
@@ -54,14 +56,20 @@ std::unique_ptr<Session> Session::create(const fs::path& location, const std::st
     return session;
 }
 
-std::unique_ptr<Session> Session::open(const fs::path& folder) {
+std::unique_ptr<Session> Session::open(const fs::path& folder, bool useRecovery) {
     std::unique_ptr<Session> session(new Session);
     std::error_code error;
     session->folder_ = fs::absolute(folder, error).lexically_normal();
     if (!session->folder_.has_filename()) session->folder_ = session->folder_.parent_path(); // "project/"
     if (!io::isProjectFolder(session->folder_))
         throw std::runtime_error(std::format("{} is not a project: it contains no {}", session->folder_.string(), io::kProjectFileName));
-    session->project_ = io::loadProject(session->folder_);
+    if (!useRecovery) {
+        session->project_ = io::loadProject(session->folder_);
+        return session;
+    }
+    session->project_ = io::loadProject(session->folder_ / kRecoveryFolder);
+    session->project_.saved.clear(); // that was about the copy: the next save writes every model
+    session->history_.markUnsaved();
     return session;
 }
 
@@ -69,6 +77,36 @@ void Session::save(io::Storage& storage) {
     if (folder_.empty()) throw std::runtime_error("a built-in scene cannot be saved");
     io::saveProject(folder_, world(), project_.name, project_.saved, storage);
     history_.markSaved();
+    discardRecovery();
+}
+
+std::optional<Session::Recovery> Session::newerRecovery(const fs::path& folder) {
+    std::error_code error;
+    if (!io::isProjectFolder(folder / kRecoveryFolder)) return {};
+    const fs::file_time_type recovered = fs::last_write_time(folder / kRecoveryFolder / io::kProjectFileName, error);
+    if (error) return {};
+    const fs::file_time_type saved = fs::last_write_time(folder / io::kProjectFileName, error);
+    if (error || recovered <= saved) return {};
+    return Recovery{saved, recovered};
+}
+
+bool Session::autosaveIfDue(std::chrono::steady_clock::time_point now, io::Storage& storage) {
+    if (!hasUnsavedChanges() || recoveredState_ == history_.state() || now - lastAutosave_ < kAutosaveInterval) return false;
+    lastAutosave_ = now;
+    autosave(storage);
+    return true;
+}
+
+void Session::autosave(io::Storage& storage) {
+    io::saveProject(folder_ / kRecoveryFolder, world(), project_.name, recovered_, storage);
+    recoveredState_ = history_.state();
+}
+
+void Session::discardRecovery() {
+    recovered_.clear();
+    recoveredState_.reset();
+    std::error_code error; // best effort: a copy that is older than the save is ignored anyway
+    if (!folder_.empty()) fs::remove_all(folder_ / kRecoveryFolder, error);
 }
 
 void DiskStorage::write(const fs::path& file, std::span<const std::byte> bytes) {

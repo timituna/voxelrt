@@ -327,6 +327,71 @@ VX_TEST("project.changing_the_voxel_size_changes_one_number") { // design v2 4.4
     CHECK(app::Session::open(session->folder())->world().voxelSize() == 0.25f);
 }
 
+VX_TEST("project.autosave_and_recovery") { // E13
+    using Session = app::Session;
+    const TempDir dir;
+    io::Storage storage;
+    auto session = Session::create(dir.path(), "p", 0.1f, storage);
+    const fs::path folder = session->folder(), copy = folder / ".recovery";
+    const auto edit = [&](Session& s, Command command) { CHECK(s.history().perform(s.world(), {"Edit", {std::move(command)}, 0, true}).empty()); };
+    auto now = std::chrono::steady_clock::now();
+    const auto later = [&](std::chrono::seconds time) { return now += time; };
+
+    CHECK(!session->autosaveIfDue(later(std::chrono::hours(1)), storage)); // nothing to save
+    const Uuid model = generateUuid();
+    VoxelModel voxels = makeVoxelModel({16, 16, 16});
+    voxels.cells[5] = 3;
+    rebuildDerived(voxels);
+    edit(*session, CreateModel{model, "new", encodeModel(voxels)});
+    CHECK(session->autosaveIfDue(now, storage) && fs::exists(copy));
+    CHECK(session->hasUnsavedChanges()); // the project itself is as before
+    CHECK(!Session::open(folder)->world().assets().models.get(model));
+    CHECK(!session->autosaveIfDue(later(std::chrono::hours(1)), storage)); // the copy is up to date
+    edit(*session, SetVoxelSize{0.7f});
+    CHECK(session->autosaveIfDue(now, storage));
+    edit(*session, SetVoxelSize{0.8f});
+    CHECK(!session->autosaveIfDue(later(Session::kAutosaveInterval - std::chrono::seconds(1)), storage)); // too early
+    CHECK(session->autosaveIfDue(later(std::chrono::seconds(1)), storage));
+    const auto unsaved = capture(session->world());
+
+    session.reset(); // like a crash: nobody asked to discard the copy
+    CHECK(Session::newerRecovery(folder).has_value());
+    session = Session::open(folder, true);
+    CHECK(session->warnings().empty() && session->hasUnsavedChanges() && capture(session->world()) == unsaved);
+    CHECK(!Session::open(folder)->world().assets().models.get(model)); // still untouched
+    session->save(storage);
+    CHECK(!fs::exists(copy) && !Session::newerRecovery(folder) && capture(Session::open(folder)->world()) == unsaved);
+
+    edit(*session, SetVoxelSize{0.9f}); // leaving without saving
+    session->autosave(storage);
+    session->discardRecovery();
+    CHECK(!fs::exists(copy) && !Session::newerRecovery(folder));
+    CHECK(session->autosaveIfDue(later(std::chrono::hours(1)), storage)); // but the project stayed open after all
+
+    fs::last_write_time(folder / "project.vxproj", fs::last_write_time(copy / "project.vxproj") + std::chrono::seconds(5));
+    CHECK(!Session::newerRecovery(folder)); // older than the save: not offered
+}
+
+VX_TEST("project.a_failed_autosave_is_tried_again") {
+    const TempDir dir;
+    io::Storage storage;
+    const auto session = app::Session::create(dir.path(), "p", 0.1f, storage);
+    const auto before = filesIn(session->folder());
+    CHECK(session->history().perform(session->world(), {"Edit", {SetVoxelSize{0.5f}}, 0, true}).empty());
+    auto now = std::chrono::steady_clock::now() + std::chrono::hours(1);
+    FailingStorage fullDisk(1);
+    bool failed = false;
+    try {
+        session->autosaveIfDue(now, fullDisk);
+    } catch (const std::runtime_error&) { failed = true; }
+    CHECK(failed);
+    for (const auto& [name, bytes] : before) CHECK(filesIn(session->folder()).at(name) == bytes);
+    CHECK(!app::Session::newerRecovery(session->folder()));
+    CHECK(!session->autosaveIfDue(now + std::chrono::seconds(1), storage)); // no message on every frame
+    CHECK(session->autosaveIfDue(now + app::Session::kAutosaveInterval, storage));
+    CHECK(app::Session::open(session->folder(), true)->world().voxelSize() == 0.5f);
+}
+
 VX_TEST("project.recent_list") {
     const TempDir dir;
     const fs::path file = dir.path() / "recent.json";

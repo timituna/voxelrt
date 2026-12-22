@@ -26,12 +26,29 @@ ToolText textOf(Tool tool) {
     case Tool::Erase: return {"Erase", "Click or drag to remove voxels from the selected model."};
     case Tool::Paint: return {"Paint", "Click or drag to give voxels of the selected model the active material."};
     case Tool::PickMaterial: return {"Pick", "Click a voxel to make its material the active one."};
+    case Tool::BoxFill: return {"Box fill", "Drag out a box in the selected model, with Shift for its height. All of it becomes the active material."};
+    case Tool::BoxErase: return {"Box erase", "Drag out a box in the selected model, with Shift for its depth. All of it is removed."};
     }
     return {"", ""};
 }
 
 const char* undoName(Tool tool) {
-    return tool == Tool::Place ? "Place voxels" : tool == Tool::Erase ? "Erase voxels" : "Paint voxels";
+    switch (tool) {
+    case Tool::Place: return "Place voxels";
+    case Tool::Paint: return "Paint voxels";
+    case Tool::BoxFill: return "Fill box";
+    case Tool::BoxErase: return "Erase box";
+    default: return "Erase voxels";
+    }
+}
+bool isBox(Tool tool) {
+    return tool == Tool::BoxFill || tool == Tool::BoxErase;
+}
+bool addsVoxels(Tool tool) { // starts next to the clicked voxel, not in it
+    return tool == Tool::Place || tool == Tool::BoxFill;
+}
+bool removesVoxels(Tool tool) {
+    return tool == Tool::Erase || tool == Tool::BoxErase;
 }
 
 struct CellLess {
@@ -58,6 +75,15 @@ std::optional<glm::ivec3> cellOnPlane(const Ray& ray, int axis, float plane, int
     return cell;
 }
 
+// How far along `axis` from `start` the point is that is nearest to the ray.
+std::optional<float> distanceAlongAxis(const Ray& ray, int axis, glm::vec3 start) {
+    const float along = ray.direction[axis];
+    const float across = 1.0f - along * along; // of the unit vectors; 0 = the ray runs along the axis
+    if (across < 1e-4f) return std::nullopt;
+    const glm::vec3 offset = start - ray.origin;
+    return (glm::dot(offset, ray.direction) * along - offset[axis]) / across;
+}
+
 class Tools {
 public:
     Tools(const PanelContext& c, const ViewportImage& image) : c_(c), image_(image), tools_(c.state.tools) {}
@@ -81,8 +107,11 @@ public:
             }
         }
         if (tools_.stroke) {
-            continueStroke(mouse);
-            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) tools_.stroke.reset();
+            const bool isReleased = !ImGui::IsMouseDown(ImGuiMouseButton_Left);
+            if (!isBox(tools_.stroke->tool)) continueStroke(mouse);
+            else if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) tools_.stroke.reset();
+            else continueBox(mouse, isReleased);
+            if (isReleased) tools_.stroke.reset();
         }
 
         // Keep asking until the answer to a click is there: a frame may be dropped on the way.
@@ -147,11 +176,11 @@ private:
             for (int i = 0; i < 3; ++i)
                 if (answer->normal[i] != 0) stroke.axis = i;
             const int side = answer->normal[stroke.axis];
-            stroke.lastCell = stroke.tool == Tool::Place ? answer->voxel + answer->normal : answer->voxel;
+            stroke.lastCell = addsVoxels(stroke.tool) ? answer->voxel + answer->normal : answer->voxel;
             stroke.plane = float(answer->voxel[stroke.axis] + (side > 0 ? 1 : 0));
-            if (stroke.tool == Tool::Place && !isInside(*target->model, stroke.lastCell))
+            if (addsVoxels(stroke.tool) && !isInside(*target->model, stroke.lastCell))
                 return c_.notify("The model ends here.", Notice::Fix::ResizeModel, target->id, answer->normal);
-        } else if (stroke.tool == Tool::Place && (isEmpty || !answer)) {
+        } else if (addsVoxels(stroke.tool) && (isEmpty || !answer)) {
             // Nothing of the model to click on: start on the floor of its box.
             const std::optional<glm::ivec3> cell = cellOnPlane(inModel(image_.rayAt(mouse), *target), 1, 0.0f, 0);
             if (!cell || !isInside(*target->model, *cell)) return c_.notify("Click inside the box of the selected model.");
@@ -160,16 +189,58 @@ private:
             return c_.notify(std::format("That is {}. The tools change only the selected entity, {}.", nameText(answer->entity), nameText(c_.state.selection)));
         } else return;
         stroke.layer = stroke.lastCell[stroke.axis];
+        stroke.firstCell = stroke.lastCell;
 
         std::vector<Command> commands;
-        if (stroke.tool != Tool::Erase) {
+        if (!removesVoxels(stroke.tool)) {
             const std::optional<uint8_t> slot = slotFor(c_.world, target->id, tools_.material, commands);
             if (!slot)
                 return c_.notify("The palette of this model is full: it already uses 255 materials.", Notice::Fix::RemoveUnusedSlots, target->id);
             stroke.slot = *slot;
         }
-        apply(stroke, *target, {stroke.lastCell}, std::move(commands));
+        if (!isBox(stroke.tool)) apply(stroke, *target, {stroke.lastCell}, std::move(commands));
         tools_.stroke = stroke;
+    }
+
+    // Shows the box while it is dragged out and changes the model when the button is released.
+    void continueBox(ImVec2 mouse, bool isReleased) {
+        Stroke& stroke = *tools_.stroke;
+        const std::optional<PlacedModel> target = placedModel(c_.world, stroke.entity);
+        if (!target) return tools_.stroke.reset();
+        if (mouse.x != stroke.lastMouse.x || mouse.y != stroke.lastMouse.y) {
+            stroke.lastMouse = mouse;
+            const Ray ray = inModel(image_.rayAt(mouse), *target);
+            const glm::ivec3 last(target->model->dims - 1u);
+            if (ImGui::GetIO().KeyShift) { // the mouse moves the end of the box along the third axis
+                glm::vec3 start = glm::vec3(stroke.lastCell) + 0.5f;
+                start[stroke.axis] = stroke.plane;
+                if (const auto distance = distanceAlongAxis(ray, stroke.axis, start)) {
+                    const int moved = std::clamp(stroke.layer + int(std::lround(*distance)), 0, last[stroke.axis]) - stroke.layer;
+                    stroke.lastCell[stroke.axis] = stroke.layer + moved;
+                }
+            } else {
+                // At the height of that end, so that it stays under the mouse when Shift is released.
+                const int layer = stroke.lastCell[stroke.axis];
+                if (const auto cell = cellOnPlane(ray, stroke.axis, stroke.plane + float(layer - stroke.layer), layer))
+                    stroke.lastCell = glm::clamp(*cell, glm::ivec3(0), last);
+            }
+        }
+        if (!isReleased) return;
+
+        std::vector<Command> commands;
+        uint8_t slot = 0;
+        if (addsVoxels(stroke.tool)) {
+            const std::optional<uint8_t> found = slotFor(c_.world, target->id, tools_.material, commands);
+            if (!found) return;
+            slot = *found;
+        }
+        const glm::ivec3 lo = glm::min(stroke.firstCell, stroke.lastCell), hi = glm::max(stroke.firstCell, stroke.lastCell);
+        SetVoxels edit{target->id, {}};
+        for (int z = lo.z; z <= hi.z; ++z)
+            for (int y = lo.y; y <= hi.y; ++y)
+                edit.runs.push_back({uint16_t(lo.x), uint16_t(y), uint16_t(z), slot, uint16_t(hi.x - lo.x + 1)});
+        commands.push_back(std::move(edit));
+        c_.out.edits.push_back({undoName(stroke.tool), std::move(commands), stroke.gesture, true});
     }
 
     void continueStroke(ImVec2 mouse) {
@@ -234,8 +305,17 @@ public:
             return;
         }
         // The voxel that a click would change.
-        const bool erases = tools_.active == Tool::Erase;
-        const ImU32 color = erases ? IM_COL32(255, 90, 80, 255) : IM_COL32(255, 255, 255, 255);
+        const ImU32 color = removesVoxels(tools_.active) ? IM_COL32(255, 90, 80, 255) : IM_COL32(255, 255, 255, 255);
+        if (tools_.stroke && isBox(tools_.stroke->tool)) {
+            if (!selected) return;
+            const glm::ivec3 lo = glm::min(tools_.stroke->firstCell, tools_.stroke->lastCell);
+            const glm::ivec3 size = glm::max(tools_.stroke->firstCell, tools_.stroke->lastCell) - lo + 1;
+            const glm::vec3 from = selected->origin + glm::vec3(lo) - 0.03f, to = from + glm::vec3(size) + 0.06f;
+            image_.box(list, from, to, IM_COL32(0, 0, 0, 160), 3.5f);
+            image_.box(list, from, to, color, 1.5f);
+            drawLabel(list, std::format("{} x {} x {}   Shift: {}", size.x, size.y, size.z, addsVoxels(tools_.stroke->tool) ? "height" : "depth"));
+            return;
+        }
         if (tools_.stroke) {
             if (selected && tools_.stroke->tool != Tool::Paint) outline(*selected, tools_.stroke->lastCell, color);
             return;
@@ -243,15 +323,22 @@ public:
         if (!image_.hovered) return;
         const std::optional<PlacedModel> under = tools_.hover ? placedModel(c_.world, tools_.hover->entity) : std::nullopt;
         if (under && (tools_.active == Tool::PickMaterial || tools_.hover->entity == c_.state.selection)) {
-            const glm::ivec3 cell = tools_.hover->voxel + (tools_.active == Tool::Place ? tools_.hover->normal : glm::ivec3(0));
+            const glm::ivec3 cell = tools_.hover->voxel + (addsVoxels(tools_.active) ? tools_.hover->normal : glm::ivec3(0));
             if (isInside(*under->model, cell)) outline(*under, cell, color);
-        } else if (selected && tools_.active == Tool::Place && (!under || countSolidCells(*selected->model) == 0)) {
+        } else if (selected && addsVoxels(tools_.active) && (!under || countSolidCells(*selected->model) == 0)) {
             const auto cell = cellOnPlane(inModel(image_.rayAt(ImGui::GetIO().MousePos), *selected), 1, 0.0f, 0);
             if (cell && isInside(*selected->model, *cell)) outline(*selected, *cell, color);
         }
     }
 
 private:
+    static void drawLabel(ImDrawList& list, const std::string& text) { // next to the mouse
+        const float em = ImGui::GetFontSize();
+        const ImVec2 mouse = ImGui::GetIO().MousePos, size = ImGui::CalcTextSize(text.c_str());
+        const ImVec2 at(mouse.x + em, mouse.y + em);
+        list.AddRectFilled({at.x - em * 0.35f, at.y - em * 0.2f}, {at.x + size.x + em * 0.35f, at.y + size.y + em * 0.2f}, IM_COL32(20, 20, 24, 210), 3.0f);
+        list.AddText(at, IM_COL32(235, 235, 235, 255), text.c_str());
+    }
     void drawIcon(ImDrawList& list, ImVec2 at, Entity entity, bool selected) const {
         const entt::registry& registry = c_.world.registry();
         const float r = ImGui::GetFontSize() * 0.34f;

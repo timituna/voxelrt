@@ -61,6 +61,13 @@ int64_t secondsSince1970() {
     return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
+[[maybe_unused]] std::string dateAndTime(int64_t since1970) {
+    char text[32] = "";
+    const auto time = static_cast<std::time_t>(since1970);
+    if (const std::tm* local = std::localtime(&time)) std::strftime(text, sizeof(text), "%Y-%m-%d %H:%M", local);
+    return text;
+}
+
 class WindowedApp {
 public:
     explicit WindowedApp(const Options& options)
@@ -81,7 +88,9 @@ public:
         launcher_ = std::make_unique<editor::Launcher>(home ? home : fs::current_path().string());
         refreshRecentList();
 #endif
-        if (!options.project.empty()) setSession(openProject(options.project));
+        if (!options.project.empty()) {
+            if (!askAboutRecovery(options.project)) setSession(openProject(options.project, false));
+        }
         else if (options.scene || !kHasEditor) setSession(Session::builtIn(options.scene.value_or(SceneKind::Default)));
     }
     ~WindowedApp() {
@@ -91,7 +100,12 @@ public:
 
     // Returns the number of failed checks of a scripted run.
     std::size_t run() {
-        for (uint32_t frame = 0; running_ && (options_.frames == 0 || frame < options_.frames); ++frame) runFrame();
+        try {
+            for (uint32_t frame = 0; running_ && (options_.frames == 0 || frame < options_.frames); ++frame) runFrame();
+        } catch (...) {
+            rescue();
+            throw;
+        }
         if (!guiTest_) return 0;
         return guiTest_->failures().size() + (guiTestDone_ ? 0 : 1); // not done = cut short
     }
@@ -128,8 +142,8 @@ private:
 
     // ---- the open project -------------------------------------------------------------------
 
-    std::unique_ptr<Session> openProject(const fs::path& folder) {
-        std::unique_ptr<Session> session = Session::open(folder);
+    std::unique_ptr<Session> openProject(const fs::path& folder, bool useRecovery) {
+        std::unique_ptr<Session> session = Session::open(folder, useRecovery);
         for (const std::string& warning : session->warnings()) log::warn("{}", warning);
         return session;
     }
@@ -164,6 +178,48 @@ private:
         rememberSession();
     }
 
+    // True if the user has to choose first; the answer arrives in launcherUi().
+    bool askAboutRecovery([[maybe_unused]] const fs::path& folder) {
+        const std::optional<Session::Recovery> found = Session::newerRecovery(folder);
+        if (!found) return false;
+#if VX_HAS_EDITOR
+        const auto text = [](fs::file_time_type time) {
+            const auto system = std::chrono::time_point_cast<std::chrono::seconds>(std::chrono::file_clock::to_sys(time));
+            return dateAndTime(system.time_since_epoch().count());
+        };
+        setSession(nullptr);
+        recoveryOf_ = folder;
+        const fs::path name = folder.has_filename() ? folder.filename() : folder.parent_path().filename(); // "project/"
+        launcher_->askAboutRecovery(name.string(), text(found->savedAt), text(found->recoveredAt));
+        return true;
+#else
+        log::warn("there is an automatic copy that is newer than the last save; open the project with the editor to use it");
+        return false;
+#endif
+    }
+
+    void autosaveIfDue() {
+#if VX_HAS_EDITOR
+        if (!session_ || editor_.isBusy()) return;
+        try {
+            if (session_->autosaveIfDue(std::chrono::steady_clock::now(), storage_)) log::info("automatic copy written");
+        } catch (const std::runtime_error& error) {
+            log::error("automatic copy: {}", error.what());
+            editor_.showMessage(std::string("The automatic copy could not be written: ") + error.what());
+        }
+#endif
+    }
+    // The GPU is lost or something else ends the program in the middle of the work.
+    void rescue() noexcept {
+        try {
+            if (!session_ || !session_->hasUnsavedChanges()) return;
+            session_->autosave(storage_);
+            log::info("wrote a copy with the unsaved changes; it is offered the next time the project is opened");
+        } catch (const std::exception& error) {
+            log::error("the unsaved changes are lost: {}", error.what());
+        }
+    }
+
     void rememberSession() {
         if (session_->folder().empty()) return;
         io::rememberProject(recent_, {session_->name(), session_->folder(), secondsSince1970()});
@@ -191,14 +247,18 @@ private:
     }
 
     // Something that ends the current session. Unsaved changes are never dropped without asking (E4).
-    void leave(std::string before, std::function<void()> action) {
+    void leave(std::string before, std::function<void()> then) {
+        const auto action = [this, then = std::move(then)] {
+            if (session_) session_->discardRecovery();
+            then();
+        };
         if (!session_ || !session_->hasUnsavedChanges()) {
-            atFrameStart_ = std::move(action);
+            atFrameStart_ = action;
             return;
         }
 #if VX_HAS_EDITOR
         if (leaveAction_) return; // already asking
-        leaveAction_ = std::move(action);
+        leaveAction_ = action;
         editor_.askAboutUnsavedChanges(std::move(before));
 #endif
     }
@@ -255,6 +315,7 @@ private:
 #endif
             }
             session_->world().events().update();
+            autosaveIfDue();
         }
 
         // ---- 4. scripts, 5. simulation: later stages insert themselves here ----------------------
@@ -358,9 +419,9 @@ private:
         }
     }
 
-    void tryToOpen(const std::string& path) {
+    void tryToOpen(const std::string& path, std::optional<bool> useRecovery = {}) {
         try {
-            setSession(openProject(path));
+            if (useRecovery || !askAboutRecovery(path)) setSession(openProject(path, useRecovery.value_or(false)));
         } catch (const std::runtime_error& error) {
             reportOpenError(error.what());
         }
@@ -375,6 +436,7 @@ private:
         const editor::LauncherOutput ui = launcher_->draw(recentList_);
         if (ui.quit) running_ = false;
         if (ui.open) atFrameStart_ = [this, path = *ui.open] { tryToOpen(path); };
+        if (ui.useRecovery) atFrameStart_ = [this, use = *ui.useRecovery] { tryToOpen(recoveryOf_.string(), use); };
         if (ui.create) {
             atFrameStart_ = [this, wanted = *ui.create] {
                 try {
@@ -396,12 +458,8 @@ private:
 
     void refreshRecentList() {
         recentList_.clear();
-        for (const io::RecentProject& project : recent_) {
-            char text[32] = "";
-            const auto time = static_cast<std::time_t>(project.lastOpened);
-            if (const std::tm* local = std::localtime(&time)) std::strftime(text, sizeof(text), "%Y-%m-%d %H:%M", local);
-            recentList_.push_back({project.name, project.path.string(), text, !io::isProjectFolder(project.path)});
-        }
+        for (const io::RecentProject& project : recent_)
+            recentList_.push_back({project.name, project.path.string(), dateAndTime(project.lastOpened), !io::isProjectFolder(project.path)});
     }
 
     void pollFolderDialog() {
@@ -455,6 +513,7 @@ private:
     std::vector<editor::LauncherProject> recentList_;
     editor::FrameInfo frameInfo_;
     present::FolderDialog folderDialog_;
+    fs::path recoveryOf_;                                // the project that askAboutRecovery() asks about
     std::optional<editor::FolderPurpose> folderPurpose_; // of the open dialog; empty = the editor asked
 #endif
     std::unique_ptr<Session> session_;

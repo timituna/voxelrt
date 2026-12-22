@@ -410,6 +410,61 @@ VX_TEST("editor.brushes") {
     CHECK(now == s.session);
 }
 
+VX_TEST("editor.box_tools") { // E14
+    ToolSession s;
+    const Uuid red = addMaterial(s.world, "Red", {.albedo = {1, 0, 0}});
+    const WorldState before = capture(s.world);
+    s.editor.select(s.entity);
+    ImGuiIO& io = ImGui::GetIO();
+    // Drags from one cell to another; with Shift the mouse then goes up or down from there.
+    const auto drag = [&](glm::vec3 from, glm::vec3 to, float up) {
+        s.moveTo(s.screen(from));
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        s.frames(4);
+        s.moveTo(s.screen(to));
+        io.AddKeyEvent(ImGuiMod_Shift, true);
+        s.frame();
+        to.y += up;
+        s.moveTo(s.screen(to));
+        io.AddKeyEvent(ImGuiMod_Shift, false);
+        s.frame();
+    };
+    const auto release = [&] {
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        s.frames(4);
+    };
+    const std::size_t solid = countSolidCells(s.plate());
+
+    s.press(ImGuiKey_6);
+    drag(onPlate(15, 12), onPlate(10, 20), 3.0f); // backwards is fine, too
+    CHECK(capture(s.world) == before);            // nothing happens until the button is released
+    release();
+    CHECK_MSG(countSolidCells(s.plate()) == solid + 6 * 9 * 4, "{} new voxels", countSolidCells(s.plate()) - solid);
+    CHECK(cellAt(s.plate(), 10, 4, 12) != 0 && cellAt(s.plate(), 15, 7, 20) != 0);
+    CHECK(s.history.stepCount() == 1 && s.history.undoName() == "Fill box");
+
+    s.press(ImGuiKey_7);
+    drag(onPlate(30, 30), onPlate(35, 31), -2.0f);
+    release();
+    CHECK(countSolidCells(s.plate()) == solid + 6 * 9 * 4 - 6 * 2 * 3);
+    CHECK(cellAt(s.plate(), 30, 1, 30) == 0 && cellAt(s.plate(), 30, 0, 30) != 0);
+    CHECK(s.history.stepCount() == 2 && s.history.undoName() == "Erase box");
+
+    const WorldState now = capture(s.world);
+    drag(onPlate(2, 2), onPlate(8, 8), 0.0f); // Esc gives up
+    s.press(ImGuiKey_Escape);
+    release();
+    CHECK(capture(s.world) == now);
+
+    s.press(ImGuiKey_6);
+    drag(onPlate(35, 5), {200, -4, 5}, 0.0f); // ends at the edge of the model
+    release();
+    CHECK(cellAt(s.plate(), 39, 4, 5) != 0);
+    for (int i = 0; i < 3; ++i) s.press(ImGuiKey_Z, ImGuiMod_Ctrl);
+    CHECK(capture(s.world) == before);
+    static_cast<void>(red);
+}
+
 VX_TEST("editor.brushes_change_only_the_selected_entity") {
     ToolSession s;
     VoxelModel cube = makeVoxelModel({6, 6, 6});

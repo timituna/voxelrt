@@ -28,10 +28,10 @@ struct CameraControl {
 };
 
 // ---- tools (design v2 6.4) ------------------------------------------------------------------------
-enum class Tool { Select, Place, Erase, Paint, PickMaterial };
-inline constexpr std::array kTools{Tool::Select, Tool::Place, Tool::Erase, Tool::Paint, Tool::PickMaterial};
+enum class Tool { Select, Place, Erase, Paint, PickMaterial, BoxFill, BoxErase };
+inline constexpr std::array kTools{Tool::Select, Tool::Place, Tool::Erase, Tool::Paint, Tool::PickMaterial, Tool::BoxFill, Tool::BoxErase};
 
-struct Stroke { // a drag with one of the brushes
+struct Stroke { // a drag with one of the brushes or box tools
     Tool tool = Tool::Place;
     Uuid entity;
     uint64_t gesture = 0; // all of it is one undo step
@@ -40,6 +40,7 @@ struct Stroke { // a drag with one of the brushes
     int layer = 0;
     float plane = 0.0f;   // ... and follow the mouse on the clicked face
     glm::ivec3 lastCell{0};
+    glm::ivec3 firstCell{0}; // the box goes from here to lastCell
     ImVec2 lastMouse;
 };
 

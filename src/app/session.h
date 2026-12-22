@@ -7,8 +7,10 @@
 #include "core/world.h"
 #include "io/project_file.h"
 
+#include <chrono>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -20,7 +22,7 @@ public:
     static std::unique_ptr<Session> builtIn(SceneKind kind);                    // cannot be saved
     static std::unique_ptr<Session> create(const std::filesystem::path& location, const std::string& name, float voxelSize,
                                            io::Storage& storage);               // location/name must be new or empty
-    static std::unique_ptr<Session> open(const std::filesystem::path& folder);
+    static std::unique_ptr<Session> open(const std::filesystem::path& folder, bool useRecovery = false);
 
     World& world() { return *project_.world; }
     UndoStack& history() { return history_; }
@@ -31,12 +33,31 @@ public:
     bool hasUnsavedChanges() const { return !folder_.empty() && history_.hasUnsavedChanges(); }
     void save(io::Storage& storage); // throws std::runtime_error; the previous save is then still there
 
+    // ---- autosave (design v2 8.5): a complete copy of the project in <folder>/.recovery -------------
+    static constexpr std::chrono::minutes kAutosaveInterval{3};
+
+    struct Recovery {
+        std::filesystem::file_time_type savedAt, recoveredAt;
+    };
+    // The copy that a crash left behind, if it is newer than the last save.
+    static std::optional<Recovery> newerRecovery(const std::filesystem::path& folder);
+
+    // Writes the copy if there is something new in it and the last one is old enough. Returns whether it
+    // did; throws std::runtime_error, and then tries again after the next interval.
+    bool autosaveIfDue(std::chrono::steady_clock::time_point now, io::Storage& storage);
+    void autosave(io::Storage& storage);
+    void discardRecovery(); // when the project is left on purpose
+
 private:
     Session() = default;
 
     io::LoadedProject project_;
     std::filesystem::path folder_;
     UndoStack history_;
+
+    io::SavedModels recovered_;                  // what the recovery copy contains
+    std::optional<uint64_t> recoveredState_;     // of the history; empty = there is no copy of this session
+    std::chrono::steady_clock::time_point lastAutosave_ = std::chrono::steady_clock::now();
 };
 
 // Storage that also waits until the data has reached the disk, so that a power cut cannot undo a save.

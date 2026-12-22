@@ -38,6 +38,7 @@ public:
     void markSaved() { saved_ = current_; }
     void markUnsaved() { saved_ = ~uint64_t{0}; } // e.g. after loading a recovery copy
     bool hasUnsavedChanges() const { return saved_ != current_; }
+    uint64_t state() const { return current_; } // two equal numbers mean the same content
 
     std::size_t stepCount() const { return steps_.size(); }
     std::size_t memoryUsed() const { return memoryUsed_; }
