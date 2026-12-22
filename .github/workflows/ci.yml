@@ -1,61 +1,28 @@
-# Builds and tests on both supported distributions. Rendering runs on lavapipe (software Vulkan) with
-# synchronization validation, and dev builds also with GPU-assisted validation.
-name: CI
-
-on:
-  push:
-    paths-ignore: ["**.md", "docs/**"]
-  workflow_dispatch:
-
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
-
-permissions:
-  contents: read
-
+name: CI experiment
+on: push
+permissions: { contents: read }
 jobs:
-  build:
-    name: ${{ matrix.image }} ${{ matrix.compiler }} ${{ matrix.preset }}
+  segfault:
     runs-on: ubuntu-latest
-    container: ${{ matrix.image }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { image: "ubuntu:24.04", compiler: gcc, preset: dev }
-          - { image: "ubuntu:24.04", compiler: clang, preset: dev }
-          - { image: "fedora:45", compiler: gcc, preset: dev }
-          - { image: "fedora:45", compiler: gcc, preset: release }
-    env:
-      DEBIAN_FRONTEND: noninteractive
-      CC: ${{ matrix.compiler }}
-      CXX: ${{ matrix.compiler == 'gcc' && 'g++' || 'clang++' }}
-      VX_REQUIRE_GPU: 1 # fail instead of skip when Vulkan or the validation layer is missing
+    container: "fedora:45"
+    timeout-minutes: 25
+    env: { VX_REQUIRE_GPU: 1 }
     steps:
-      - name: Install git (needed for the checkout)
-        run: if command -v dnf; then dnf install -y git; else apt-get update && apt-get install -y git ca-certificates; fi
+      - run: dnf install -y git
       - uses: actions/checkout@v4
-      - name: Install dependencies
-        run: ./scripts/install-deps.sh
-      - name: Versions
+      - run: ./scripts/install-deps.sh && dnf install -y gdb
+      - run: ls /usr/share/vulkan/icd.d; rpm -q mesa-vulkan-drivers vulkan-validation-layers
+      - run: cmake --preset dev -DVX_ENABLE_PRESENT=OFF && cmake --build --preset dev
+      - run: cmake --preset release -DVX_ENABLE_PRESENT=OFF -DVX_BUILD_TESTS=OFF && cmake --build --preset release
+      - name: variants
         run: |
-          $CXX --version | head -1
-          cmake --version | head -1
-          glslc --version | head -1
-      - name: Configure
-        run: cmake --preset ${{ matrix.preset }} -DVX_WARNINGS_AS_ERRORS=ON
-      - name: Build
-        run: cmake --build --preset ${{ matrix.preset }}
-      - name: Self-test
-        run: ./build/${{ matrix.preset }}/bin/voxel-app --self-test --validation sync
-      - name: Test
-        run: ctest --preset ${{ matrix.preset }}
-      - name: Upload images of failed golden tests
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-output-${{ matrix.compiler }}-${{ matrix.preset }}-${{ strategy.job-index }}
-          path: build/${{ matrix.preset }}/test_output
-          if-no-files-found: ignore
+          t() { echo "=== $*"; timeout 100 "$@" 2>&1 | tail -4 | cut -c1-300; echo "exit ${PIPESTATUS[0]}"; }
+          A="--headless o.png --scene test --size 64x36 --samples 1 --validation gpu"
+          t ./build/dev/bin/voxel-app $A
+          t ./build/release/bin/voxel-app $A
+          t ./build/dev/bin/voxel-app $A --reflections
+          (ulimit -s unlimited; echo "unlimited stack"; t ./build/dev/bin/voxel-app $A)
+      - name: backtrace
+        run: |
+          export DEBUGINFOD_URLS=
+          timeout 200 gdb -batch -ex "set pagination off" -ex run -ex "bt 40" -ex "info registers rsp rip" -ex "thread apply all bt 6" --args ./build/dev/tests/vx_tests gpu_assisted. 2>&1 | cut -c1-260 | tail -150

@@ -25,8 +25,10 @@ VKAPI_ATTR VkBool32 VKAPI_CALL onDebugMessage(VkDebugUtilsMessageSeverityFlagBit
     }
     if (severity < VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT) return VK_FALSE;
     ++static_cast<ValidationStats*>(user)->messages;
-    if (severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) log::error("[validation] {}", data->pMessage);
-    else log::warn("[validation] {}", data->pMessage);
+    // Old layers repeat the id in the text, new ones do not.
+    const std::string prefix = std::strstr(data->pMessage, id) ? "" : std::string(id) + ": ";
+    if (severity >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) log::error("[validation] {}{}", prefix, data->pMessage);
+    else log::warn("[validation] {}{}", prefix, data->pMessage);
     return VK_FALSE;
 }
 
