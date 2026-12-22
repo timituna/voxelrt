@@ -13,7 +13,7 @@
 namespace vx::app {
 
 enum class Mode { Windowed, Headless, SelfTest, Help, Version };
-enum class SceneKind { Default, Test, Models }; // built-in, for development and tests
+enum class SceneKind { Default, Test, Models, Glass }; // built-in, for development and tests
 
 struct Options {
     Mode mode = Mode::Windowed;

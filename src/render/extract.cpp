@@ -118,6 +118,13 @@ void extractModels(World& world, SceneView& view) {
         candidates.resize(gpu::kMaxModels);
     }
     for (const Candidate& candidate : candidates) view.instances.push_back(candidate.instance);
+    for (const InstanceView& instance : view.instances) {
+        const VoxelModel& model = *assets.models.get(view.models[instance.model].asset);
+        for (uint32_t slot = 1; slot < gpu::kPaletteSize; ++slot) {
+            const gpu::Material& m = view.materials[view.models[instance.model].materials[slot]];
+            view.hasTransparency |= model.usage[slot] > 0 && m.transmission > 0.0f && m.metallic < 1.0f;
+        }
+    }
     // A stable order: where two models touch or overlap, the first one wins, also after a reload.
     std::sort(view.instances.begin(), view.instances.end(),
               [](const InstanceView& a, const InstanceView& b) { return a.entity < b.entity; });

@@ -11,6 +11,8 @@ const std::map<std::string, std::string, std::less<>> kHelp{
     {"resolution", "Render resolution. Independent of the window size: the image is scaled to fit."},
     {"reflections", "One glossy reflection ray per pixel. Slower, but metals look right."},
     {"maxSteps", "How many cells a ray may visit before it gives up. Lower is faster, but distant voxels disappear."},
+    {"maxTransparentSurfaces", "How many transparent surfaces a ray passes through. Behind that, glass is drawn as opaque. "
+                               "Only matters in scenes with transparent materials."},
     {"vsync", "Wait for the display before showing a new frame. Off: lower latency, more power."},
 };
 

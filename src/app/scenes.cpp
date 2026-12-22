@@ -41,6 +41,7 @@ const NamedMaterial kMaterials[]{
     {"Red", {{0.60f, 0.05f, 0.05f}, 0.4f, 0.0f, 0.0f}},
     {"Blue", {{0.06f, 0.14f, 0.55f}, 0.4f, 0.0f, 0.0f}},
 };
+const NamedMaterial kGlass{"Glass", {.albedo = {0.75f, 0.9f, 0.85f}, .roughness = 0.05f, .transmission = 0.95f, .tintDistance = 16.0f}};
 
 // ---- shape helpers (write cells directly: the model is not registered yet) ----------------------
 
@@ -221,8 +222,9 @@ public:
         apply(CreateMaterial{id, material.name, material.value});
         return id;
     }
+    void addMaterial(const NamedMaterial& m) { materials_.push_back(material(m)); } // in the next palette slot
     void addAllMaterials() {
-        for (const NamedMaterial& m : kMaterials) materials_.push_back(material(m));
+        for (const NamedMaterial& m : kMaterials) addMaterial(m);
     }
     Uuid model(VoxelModel model, const char* name) { // with material i in slot i + 1
         const Uuid id = nextId();
@@ -345,12 +347,43 @@ void buildModelsScene(World& world) {
     scene.add("Lamp light", {at({-10.0f, 42.0f, 8.0f}), PointLight{{1.0f, 0.7f, 0.4f}, 14.0f, 90.0f}});
 }
 
+// ---- transparent materials: thickness, coloured shadows, glass next to glass (design v2 11) ---------
+
+void buildGlassScene(World& world) {
+    SceneBuilder scene(world);
+    scene.addAllMaterials();
+    enum : uint8_t { kClear = std::size(kMaterials) + 1, kRedGlass, kGreenGlass, kSea };
+    scene.addMaterial({"Clear glass", {.albedo = {0.75f, 0.9f, 0.85f}, .roughness = 0.05f, .transmission = 0.95f, .tintDistance = 24.0f}});
+    scene.addMaterial({"Red glass", {.albedo = {0.9f, 0.08f, 0.06f}, .roughness = 0.1f, .transmission = 0.9f, .tintDistance = 6.0f}});
+    scene.addMaterial({"Green glass", {.albedo = {0.1f, 0.7f, 0.15f}, .roughness = 0.1f, .transmission = 0.9f, .tintDistance = 6.0f}});
+    scene.addMaterial({"Sea", {.albedo = {0.1f, 0.45f, 0.6f}, .roughness = 0.05f, .transmission = 0.9f, .tintDistance = 10.0f}});
+
+    VoxelModel m = makeVoxelModel({96, 40, 72});
+    for (int z = 0; z < 72; ++z)
+        for (int x = 0; x < 96; ++x) box(m, {x, 0, z}, {1, 1, 1}, (x / 6 + z / 6) % 2 ? kWhite : kStone);
+    for (int i = 0; i < 5; ++i) box(m, {4 + i * 9, 1, 50}, {7, 12, 1 << i}, kClear); // 1 to 16 voxels thick
+    box(m, {56, 1, 48}, {3, 26, 20}, kRedGlass);                                     // casts red light
+    box(m, {66, 1, 40}, {8, 8, 8}, kRedGlass);                                       // touches the next one
+    box(m, {74, 1, 40}, {8, 8, 8}, kGreenGlass);
+    box(m, {4, 1, 6}, {40, 12, 30}, kStone);                                         // a pool
+    box(m, {6, 2, 8}, {36, 11, 26}, kSea);
+    for (int i = 0; i < 6; ++i) box(m, {8 + i * 6, 2, 12 + i * 3}, {3, 2 + i * 2, 3}, i % 2 ? kGold : kRed); // some reach out of it
+    m.pivot = {48, 0, 36};
+    rebuildDerived(m);
+    const Uuid model = scene.model(std::move(m), "Glass");
+    scene.add("Scene settings", {Environment{{0.20f, 0.42f, 0.85f}, {0.75f, 0.78f, 0.80f}, 0.8f}});
+    scene.add("Camera", {lookingAt({30.0f, 40.0f, 66.0f}, {2.0f, 2.0f, 0.0f}), Camera{0.8f, 1000.0f}, ActiveCamera{}});
+    scene.add("Sun", {lookingAt({-70.0f, 90.0f, 40.0f}, {0.0f, 0.0f, 0.0f}), SunLight{{1.0f, 0.95f, 0.88f}, 3.0f}});
+    scene.add("Glass", {Transform{}, VoxelModelRef{model}});
+}
+
 } // namespace
 
 void buildScene(World& world, SceneKind kind) {
     switch (kind) {
     case SceneKind::Test: buildTestScene(world); break;
     case SceneKind::Models: buildModelsScene(world); break;
+    case SceneKind::Glass: buildGlassScene(world); break;
     case SceneKind::Default: buildDefaultScene(world); break;
     }
 }
@@ -359,6 +392,7 @@ void buildNewProject(World& world, float voxelSize) {
     if (const ApplyResult result = world.apply(SetVoxelSize{voxelSize}); !result.ok) throw std::invalid_argument(result.error);
     SceneBuilder scene(world, false);
     scene.addAllMaterials();
+    scene.material(kGlass); // to use, but not in the palette of the ground
     const Uuid ground = scene.model(buildGround({128, 8, 128}, kGrass, kDirt), "Ground");
     scene.add("Scene settings", {Environment{{0.20f, 0.42f, 0.85f}, {0.75f, 0.78f, 0.80f}, 0.9f}});
     scene.add("Camera", {lookingAt({88.0f, 72.0f, 138.0f}, {0.0f, 4.0f, 0.0f}), Camera{}, ActiveCamera{}});

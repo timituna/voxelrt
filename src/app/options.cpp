@@ -69,7 +69,8 @@ Options parseOptions(int argc, const char* const* argv) {
             if (name == "default") options.scene = SceneKind::Default;
             else if (name == "test") options.scene = SceneKind::Test;
             else if (name == "models") options.scene = SceneKind::Models;
-            else throw std::invalid_argument(std::format("--scene: '{}' is not default, test or models", name));
+            else if (name == "glass") options.scene = SceneKind::Glass;
+            else throw std::invalid_argument(std::format("--scene: '{}' is not default, test, models or glass", name));
         } else if (flag == "--project") options.project = value();
         else if (flag == "--device") options.device = value();
         else if (flag == "--size") parseSize(options, value());
@@ -101,7 +102,8 @@ std::string usage() {
            "\n"
            "What to open\n"
            "  --project FOLDER      open this project instead of the launcher\n"
-           "  --scene NAME          a built-in scene: default, test or models. Headless uses default\n"
+           "  --scene NAME          a built-in scene: default, test, models or glass.\n"
+           "                        Headless uses default\n"
            "\n"
            "Modes\n"
            "  --headless FILE.png   render without a window and write a PNG; prints GPU times\n"

@@ -129,7 +129,7 @@ Renderer::Renderer(gpu::Context& context, const RendererDesc& desc)
       shaderPath_(desc.shaderDir / (desc.debugPrintf ? "trace.printf.comp.spv" : "trace.comp.spv")),
       extent_(desc.extent), settings_(desc.settings), staging_(context, kUploadBudgetPerFrame) {
     createPipelineLayout();
-    pipeline_ = createPipeline();
+    pipelines_[0] = createPipeline(false);
     shaderTime_ = std::filesystem::last_write_time(shaderPath_);
 
     const auto deviceBuffer = [&](VkDeviceSize size, VkBufferUsageFlags usage, const char* name) {
@@ -217,11 +217,12 @@ void Renderer::createPipelineLayout() {
     context_.setName(VK_OBJECT_TYPE_DESCRIPTOR_SET, set_, "trace set");
 }
 
-gpu::UniquePipeline Renderer::createPipeline() const {
+gpu::UniquePipeline Renderer::createPipeline(bool transparency) const {
     const gpu::UniqueShaderModule module = gpu::loadShaderModule(context_, shaderPath_);
-    const std::array<gpu::SpecConstant, 2> constants{{
-        {0, 0},                      // MAX_BOUNCES: direct lighting only
+    const std::array<gpu::SpecConstant, 3> constants{{
+        {0, 0},                               // MAX_BOUNCES: direct lighting only
         {1, settings_.reflections ? 1u : 0u}, // REFLECTIONS
+        {2, transparency ? 1u : 0u},          // TRANSPARENCY
     }};
     return gpu::createComputePipeline(context_, pipelineLayout_.get(), module.get(), constants, "trace pipeline");
 }
@@ -312,9 +313,8 @@ void Renderer::apply(const RenderSettings& settings) {
     settings_ = settings;
     resetAccumulation_ = true;
     if (!newPipeline) return; // values the shader reads every frame
-    gpu::UniquePipeline fresh = createPipeline();
     context_.waitIdle();
-    pipeline_ = std::move(fresh);
+    pipelines_ = {}; // record() makes the one it needs
 }
 
 void Renderer::uploadWholeVolume(const Volume& volume, const ModelView& model) {
@@ -492,6 +492,7 @@ bool Renderer::recordBufferUpdates(VkCommandBuffer cmd, const SceneView& view) {
     gpu::Scene scene = view.scene;
     scene.modelCount = static_cast<uint32_t>(models.size());
     scene.maxSteps = settings_.maxSteps;
+    scene.maxTransparentSurfaces = settings_.maxTransparentSurfaces;
 
     const bool sceneChanged = !sameBytes(scene, uploadedScene_);
     const bool lightsChanged = !sameBytes(view.pointLights, uploadedLights_);
@@ -533,6 +534,9 @@ std::optional<Pick> Renderer::collectPick(uint32_t frameSlot) {
 
 void Renderer::record(VkCommandBuffer cmd, uint32_t frameSlot, const SceneView& view, gpu::GpuTimer& timer,
                       std::optional<PickRequest> pick) {
+    gpu::UniquePipeline& pipeline = pipelines_[view.hasTransparency ? 1 : 0];
+    if (!pipeline.get()) pipeline = createPipeline(view.hasTransparency);
+
     // a. upload
     const bool chunksChanged = recordUploads(cmd, frameSlot, view);
     const bool buffersChanged = recordBufferUpdates(cmd, view);
@@ -569,7 +573,7 @@ void Renderer::record(VkCommandBuffer cmd, uint32_t frameSlot, const SceneView& 
     gpu::imageBarrier(cmd, accumulation_.handle(), kComputeReadWrite, kComputeReadWrite);
     gpu::memoryBarrier(cmd, kComputeWrite, kComputeWrite); // the pick buffer is shared by the frames in flight
 
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_.get());
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline.get());
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipelineLayout_.get(), 0, 1, &set_, 0, nullptr);
     vkCmdPushConstants(cmd, pipelineLayout_.get(), VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(frame), &frame);
     vkCmdDispatch(cmd, (extent_.width + gpu::kLocalSize - 1) / gpu::kLocalSize,
@@ -593,9 +597,11 @@ bool Renderer::reloadShaderIfChanged() {
     if (error || time == shaderTime_) return false;
     shaderTime_ = time;
     try {
-        gpu::UniquePipeline fresh = createPipeline();
+        std::array<gpu::UniquePipeline, 2> fresh;
+        for (std::size_t i = 0; i < fresh.size(); ++i)
+            if (pipelines_[i].get()) fresh[i] = createPipeline(i == 1);
         context_.waitIdle();
-        pipeline_ = std::move(fresh);
+        pipelines_ = std::move(fresh);
     } catch (const gpu::Error& failure) {
         log::error("shader reload failed, keeping the old one: {}", failure.what());
         return false;

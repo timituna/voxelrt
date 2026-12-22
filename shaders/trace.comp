@@ -12,6 +12,7 @@
 #include "include/dda.glsl"
 #include "include/sky.glsl"
 #include "include/brdf.glsl"
+#include "include/transparency.glsl"
 #include "include/integrator.glsl"
 #include "include/tonemap.glsl"
 

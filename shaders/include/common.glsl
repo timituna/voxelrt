@@ -20,6 +20,12 @@ layout(push_constant, scalar) uniform FrameBlock { Frame frame; };
 layout(constant_id = 0) const uint MAX_BOUNCES = 0u;      // 0 in v1/v2: direct lighting only
 layout(constant_id = 1) const bool REFLECTIONS = false;   // --reflections: one glossy ray per pixel
 
+layout(constant_id = 2) const bool TRANSPARENCY = false;  // set while something transparent is in the scene
+
+// What a ray travels through, besides the index of a transparent material:
+const uint kAir = 0xFFFFFFFFu;
+const uint kIgnoreTransparent = 0xFFFFFFFEu;   // as if transparent voxels were not there
+
 const float PI = 3.14159265358979;
 const float kFar = 1e30;
 
@@ -36,10 +42,19 @@ struct Hit {
     uint model;       // index into models[]
     uint slot;        // palette slot, 1..255
     ivec3 cell;
+    uint medium;      // what is in front of the surface
 };
 
+uint materialIndexOf(Hit hit) {
+    return palettes[models[hit.model].paletteOffset + hit.slot];
+}
 Material materialOf(Hit hit) {
-    return materials[palettes[models[hit.model].paletteOffset + hit.slot]];
+    return materials[materialIndexOf(hit)];
+}
+
+// The share of the light that a surface lets through. Metals let nothing through.
+float transmissionOf(Material m) {
+    return m.transmission * (1.0 - m.metallic);
 }
 
 #endif

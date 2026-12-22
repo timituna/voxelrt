@@ -12,14 +12,16 @@ const std::map<std::string, std::string, std::less<>> kHelp{
     {"albedo", "The colour of the surface."},
     {"roughness", "0 = polished, 1 = matt."},
     {"metallic", "0 = plastic, wood, stone and so on; 1 = metal. Metals look dark while reflections are off."},
+    {"transmission", "0 = opaque, 1 = clear as glass. Light passes straight through and takes the colour of the material."},
+    {"tintDistance", "After how many voxels the light has taken the full colour. Small = deeply coloured, large = almost clear."},
     {"emission", "How strongly the voxels glow. They look bright but light nothing else: add a point light for that."},
 };
 
-struct VisibleFields { // leaves out what the renderer does not support yet
+struct VisibleFields { // the tint only means something for transparent materials
     FieldEditor& editor;
+    bool transparent;
     template <class... Args> void operator()(const char* name, Args&&... args) {
-        const std::string_view field = name;
-        if (field != "transmission" && field != "tintDistance") editor(name, std::forward<Args>(args)...);
+        if (transparent || std::string_view(name) != "tintDistance") editor(name, std::forward<Args>(args)...);
     }
 };
 
@@ -98,7 +100,7 @@ void drawMaterialsPanel(const PanelContext& c) {
     ImGui::TextDisabled("(?)");
     helpTooltip("Click a material to use it with Place and Paint. A change is seen on every voxel that uses the material, "
                 "in all models. Right-click for more.");
-    const float editorHeight = ImGui::GetFrameHeightWithSpacing() * 9.0f;
+    const float editorHeight = ImGui::GetFrameHeightWithSpacing() * 10.5f;
     const float listHeight = std::max(ImGui::GetFrameHeightWithSpacing() * 4.0f, ImGui::GetContentRegionAvail().y - editorHeight);
     if (ImGui::BeginChild("list", {0.0f, listHeight}, ImGuiChildFlags_Borders)) drawList(c);
     ImGui::EndChild();
@@ -110,7 +112,7 @@ void drawMaterialsPanel(const PanelContext& c) {
     ImGui::PushID(toString(id).c_str());
     FieldEditor fields;
     fields.help = &kHelp;
-    VisibleFields visible{fields};
+    VisibleFields visible{fields, material.transmission > 0.0f};
     visit(material, visible);
     if (fields.changed) c.change("Change material " + quoted(name), {SetMaterial{id, material}});
     if (material.metallic > 0.5f && !c.frame.settings.render.reflections)

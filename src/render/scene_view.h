@@ -44,6 +44,7 @@ struct SceneView {
     std::vector<InstanceView> instances;  // at most gpu::kMaxModels, sorted by entity
     uint32_t instancesLeftOut = 0;        // beyond that limit
     std::vector<gpu::Material> materials;
+    bool hasTransparency = false;         // some visible model uses a transparent material
 };
 
 } // namespace vx::render

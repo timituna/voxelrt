@@ -36,7 +36,7 @@ struct Scene {                         // uniform buffer
     vec3 sunColor;     uint  pointLightCount;
     vec3 skyTop;       float ambient;
     vec3 skyBottom;    uint  maxSteps;
-    uint modelCount;   uint  flags;  uint _r0; uint _r1;
+    uint modelCount;   uint  maxTransparentSurfaces; uint _r0; uint _r1;
 };
 
 struct ModelInstance {                 // storage buffer, one per visible entity with a model; 160 B

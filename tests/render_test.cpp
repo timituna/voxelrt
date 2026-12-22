@@ -96,10 +96,12 @@ public:
         CHECK(lastPick_->request.pixel == pixel);
         return *lastPick_;
     }
+    RenderSettings settings;
+
     // Renders the current world until it has accumulated exactly `samples`.
     std::vector<uint8_t> image(World& world, uint32_t samples) {
         renderer_.apply({.maxSteps = 1}); // start again, even if nothing has changed
-        renderer_.apply({});
+        renderer_.apply(settings);
         frame(world);
         for (int i = 0; renderer_.uploadsPending() || renderer_.samples() < samples; ++i) {
             CHECK_MSG(i < 1000, "the image never settles");
@@ -330,7 +332,7 @@ namespace {
 struct Stage { // a camera at (0, 0, 60) looking along -z, a sky, and three materials
     Stage() {
         apply(world, CreateEntity{generateUuid(), {Name{"Camera"}, Transform{{0, 0, 60}, {1, 0, 0, 0}}, Camera{}, ActiveCamera{}}});
-        apply(world, CreateEntity{generateUuid(), {Name{"Sky"}, Environment{{0.2f, 0.4f, 0.9f}, {0.9f, 0.9f, 0.9f}, 0.8f}}});
+        apply(world, CreateEntity{sky, {Name{"Sky"}, Environment{{0.2f, 0.4f, 0.9f}, {0.9f, 0.9f, 0.9f}, 0.8f}}});
         for (const glm::vec3 colour : {glm::vec3(0.8f, 0.1f, 0.1f), {0.1f, 0.8f, 0.1f}, {0.1f, 0.1f, 0.8f}}) {
             materials.push_back(generateUuid());
             apply(world, CreateMaterial{materials.back(), "m", {.albedo = colour}});
@@ -353,7 +355,10 @@ struct Stage { // a camera at (0, 0, 60) looking along -z, a sky, and three mate
         apply(world, CreateEntity{id, {Name{"Box"}, Transform{position, {1, 0, 0, 0}}, VoxelModelRef{model}}});
         return id;
     }
+    void darken() { apply(world, SetComponent{sky, Environment{glm::vec3(0.0f), glm::vec3(0.0f), 0.0f}}); }
+
     World world;
+    Uuid sky = generateUuid();
     std::vector<Uuid> materials;
 };
 } // namespace
@@ -533,11 +538,162 @@ VX_TEST("render.a_reopened_project_looks_the_same") { // E3
     });
 }
 
+// ---- transparency (design v2 7) -------------------------------------------------------------------
+
+VX_TEST("golden.glass_scene") { // thickness, coloured shadows, glass next to glass, a pool
+    checkGolden(app::SceneKind::Glass, "glass_scene.png", {.extent = app::kGoldenExtent, .samples = 4});
+}
+VX_TEST("golden.glass_scene_reflections") {
+    checkGolden(app::SceneKind::Glass, "glass_scene_reflections.png",
+                {.extent = app::kGoldenExtent, .samples = 8, .settings = {.reflections = true}});
+}
+
+namespace {
+constexpr MaterialAsset kRedGlass{.albedo = {0.8f, 0.2f, 0.4f}, .roughness = 0.1f, .transmission = 0.9f, .tintDistance = 10.0f};
+constexpr MaterialAsset kBlueGlass{.albedo = {0.3f, 0.4f, 0.9f}, .roughness = 0.1f, .transmission = 0.7f, .tintDistance = 5.0f};
+constexpr float kNotReflected = 0.96f; // looking straight at glass
+
+glm::vec3 throughGlass(const MaterialAsset& glass, float thickness) {
+    return glm::pow(glass.albedo, glm::vec3(thickness / glass.tintDistance)) * glass.transmission;
+}
+
+// A glowing wall in the dark, with glass in front of it: only light that went through arrives.
+struct DarkStage : Stage {
+    DarkStage() {
+        darken();
+        apply(world, SetMaterial{materials[0], kRedGlass});
+        apply(world, SetMaterial{materials[1], kBlueGlass});
+        setWall(glm::vec3(1.0f));
+        place(box({60, 40, 2}, materials[2]), {0, 0, -20});
+    }
+    void setWall(glm::vec3 colour) { apply(world, SetMaterial{materials[2], {.albedo = colour, .roughness = 1.0f, .emission = 0.8f}}); }
+};
+
+std::array<int, 3> middle(const std::vector<uint8_t>& image) {
+    const uint8_t* pixel = &image[(kSmall.height / 2 * kSmall.width + kSmall.width / 2) * 4];
+    return {pixel[0], pixel[1], pixel[2]};
+}
+bool isClose(const std::array<int, 3>& a, const std::array<int, 3>& b) {
+    return std::abs(a[0] - b[0]) <= 1 && std::abs(a[1] - b[1]) <= 1 && std::abs(a[2] - b[2]) <= 1;
+}
+
+// The middle of the image has to look as if the wall itself had this colour.
+void checkWallSeenAs(gpu::Context& context, World& withGlass, glm::vec3 colour, const char* what) {
+    DarkStage expected;
+    expected.setWall(colour);
+    Session a(context, kSmall), b(context, kSmall);
+    const std::array<int, 3> actual = middle(a.image(withGlass, 2)), wanted = middle(b.image(expected.world, 2));
+    CHECK_MSG(isClose(actual, wanted), "{}: {} {} {} instead of {} {} {}", what, actual[0], actual[1], actual[2], wanted[0], wanted[1], wanted[2]);
+}
+} // namespace
+
+VX_TEST("render.glass_tints_with_its_thickness") {
+    withGpu([](gpu::Context& context) {
+        for (const uint32_t thickness : {1u, 8u, 24u}) {
+            DarkStage stage;
+            stage.place(stage.box({40, 30, thickness}, stage.materials[0]), {0, 0, 0});
+            checkWallSeenAs(context, stage.world, throughGlass(kRedGlass, float(thickness)) * kNotReflected, "one pane");
+        }
+    });
+}
+
+VX_TEST("render.touching_glass") {
+    withGpu([](gpu::Context& context) {
+        const glm::vec3 one = throughGlass(kRedGlass, 8.0f) * kNotReflected;
+        DarkStage models; // the same material in two models that touch
+        const Uuid pane = models.box({40, 30, 4}, models.materials[0]);
+        models.place(pane, {0, 0, 0});
+        models.place(pane, {0, 0, 4});
+        checkWallSeenAs(context, models.world, one, "two models of one material");
+
+        DarkStage slots; // the same material in two palette slots
+        const Uuid model = slots.box({40, 30, 8}, slots.materials[0]);
+        apply(slots.world, SetPaletteSlot{model, 2, slots.materials[0]});
+        SetVoxels half{model, {}};
+        for (int z = 0; z < 4; ++z)
+            for (int y = 0; y < 30; ++y) half.runs.push_back({0, uint16_t(y), uint16_t(z), 2, 40});
+        apply(slots.world, half);
+        slots.place(model, {0, 0, 0});
+        checkWallSeenAs(context, slots.world, one, "two slots of one material");
+
+        const glm::vec3 both = throughGlass(kRedGlass, 4.0f) * throughGlass(kBlueGlass, 4.0f) * kNotReflected * kNotReflected;
+        apply(slots.world, SetPaletteSlot{model, 2, slots.materials[1]});
+        checkWallSeenAs(context, slots.world, both, "two materials in one model");
+
+        DarkStage different;
+        different.place(different.box({40, 30, 4}, different.materials[0]), {0, 0, 4});
+        different.place(different.box({40, 30, 4}, different.materials[1]), {0, 0, 0});
+        checkWallSeenAs(context, different.world, both, "two materials in two models");
+        apply(different.world, SetComponent{different.place(different.box({4, 4, 4}, different.materials[1]), {0, 0, 14}), Disabled{}});
+        checkWallSeenAs(context, different.world, both, "with a hidden pane");
+    });
+}
+
+VX_TEST("render.rays_pass_a_limited_number_of_surfaces") {
+    withGpu([](gpu::Context& context) {
+        DarkStage stage;
+        apply(stage.world, SetMaterial{stage.materials[0], {.albedo = glm::vec3(1.0f), .roughness = 0.1f, .transmission = 1.0f}});
+        const Uuid pane = stage.box({30, 20, 1}, stage.materials[0]);
+        for (int i = 0; i < 4; ++i) stage.place(pane, {0, 0, i * 3});
+        Session session(context, kSmall);
+        session.settings.maxTransparentSurfaces = 4;
+        const std::array<int, 3> visible = middle(session.image(stage.world, 2));
+        session.settings.maxTransparentSurfaces = 3;
+        const std::array<int, 3> hidden = middle(session.image(stage.world, 2));
+        CHECK_MSG(visible[0] > 100 && hidden[0] == 0, "{} and {}", visible[0], hidden[0]);
+    });
+}
+
+VX_TEST("render.glass_colours_the_light_behind_it") {
+    withGpu([](gpu::Context& context) {
+        const auto lit = [&](std::optional<MaterialAsset> glass, glm::vec3 sunColour) {
+            Stage stage;
+            stage.darken();
+            const Transform fromAbove{{0, 100, 0}, glm::angleAxis(glm::radians(-90.0f), glm::vec3(1, 0, 0))};
+            apply(stage.world, CreateEntity{generateUuid(), {Name{"Sun"}, fromAbove, SunLight{sunColour, 3.0f}}});
+            apply(stage.world, SetMaterial{stage.materials[1], {.albedo = glm::vec3(0.8f), .roughness = 1.0f}});
+            stage.place(stage.box({40, 4, 40}, stage.materials[1]), {0, -8, 0});
+            if (glass) {
+                apply(stage.world, SetMaterial{stage.materials[0], *glass});
+                stage.place(stage.box({40, 5, 40}, stage.materials[0]), {0, 40, 0});
+            }
+            Session session(context, kSmall);
+            const std::vector<uint8_t> image = session.image(stage.world, 2);
+            const uint8_t* pixel = &image[(53 * kSmall.width + kSmall.width / 2) * 4];
+            return std::array<int, 3>{pixel[0], pixel[1], pixel[2]};
+        };
+        const std::array<int, 3> actual = lit(kRedGlass, glm::vec3(1.0f)), expected = lit({}, throughGlass(kRedGlass, 5.0f));
+        CHECK_MSG(isClose(actual, expected) && actual[0] > actual[1] + 20, "{} {} {} instead of {} {} {}", actual[0], actual[1], actual[2],
+                  expected[0], expected[1], expected[2]);
+        MaterialAsset opaque = kRedGlass;
+        opaque.transmission = 0.0f;
+        CHECK(lit(opaque, glm::vec3(1.0f))[0] == 0);
+    });
+}
+
+VX_TEST("render.glass_can_be_picked") {
+    withGpu([](gpu::Context& context) {
+        DarkStage stage;
+        const Uuid pane = stage.place(stage.box({40, 30, 1}, stage.materials[0]), {0, 0, 0});
+        Session session(context, kSmall);
+        CHECK(session.pick(stage.world, {kSmall.width / 2, kSmall.height / 2}).entity == pane);
+    });
+}
+
 VX_TEST("gpu_assisted.test_scene") { // slow: checks shader accesses on the GPU as well
     withGpu(
         [](gpu::Context& context) {
             World world;
             app::buildScene(world, app::SceneKind::Test);
+            app::renderHeadless(context, world, {.shaderDir = kShaderDir, .extent = kSmall, .samples = 2, .settings = {.reflections = true}});
+        },
+        gpu::Validation::GpuAssisted);
+}
+VX_TEST("gpu_assisted.glass_scene") {
+    withGpu(
+        [](gpu::Context& context) {
+            World world;
+            app::buildScene(world, app::SceneKind::Glass);
             app::renderHeadless(context, world, {.shaderDir = kShaderDir, .extent = kSmall, .samples = 2, .settings = {.reflections = true}});
         },
         gpu::Validation::GpuAssisted);

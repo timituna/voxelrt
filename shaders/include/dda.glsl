@@ -10,6 +10,20 @@ struct GridHit {
     vec3 normal;   // axis-aligned, in grid space
 };
 
+// Where a ray that starts inside a transparent material leaves it (design v2 7.1).
+struct Leave {
+    float t;
+    vec3 normal;   // outwards, in grid space
+};
+
+// Does a voxel stop a ray that travels through `medium`? Voxels of the same material are one solid.
+bool isSurface(uint paletteOffset, uint slot, uint medium) {
+    if (!TRANSPARENCY || medium == kAir) return true;
+    const uint material = palettes[paletteOffset + slot];
+    if (medium == kIgnoreTransparent) return transmissionOf(materials[material]) == 0.0;
+    return material != medium;
+}
+
 // One-hot mask of the smallest component (exactly one axis, also on ties).
 vec3 minAxis(vec3 v) {
     if (v.x < v.y) return v.x < v.z ? vec3(1, 0, 0) : vec3(0, 0, 1);
@@ -19,7 +33,10 @@ vec3 minAxis(vec3 v) {
 // Walks the ray o + t*d through a grid of unit cells spanning [0, dims). `d` need not be normalized,
 // and t keeps the caller's units. Distances are always computed from the ray origin, never summed up,
 // so there is no drift. Returns false if nothing is hit in [0, tMax] or maxSteps runs out.
-bool traceGrid(uint image, vec3 o, vec3 d, ivec3 dims, float tMax, uint maxSteps, out GridHit hit) {
+// `leave` is set if the ray starts in this grid, inside the medium; otherwise leave.t is 0.
+bool traceGrid(uint image, uint paletteOffset, vec3 o, vec3 d, ivec3 dims, float tMax, uint maxSteps, uint medium,
+               out GridHit hit, out Leave leave) {
+    leave = Leave(0.0, vec3(0.0));
     const vec3 safe = vec3(abs(d.x) < 1e-20 ? 1e-20 : d.x,
                            abs(d.y) < 1e-20 ? 1e-20 : d.y,
                            abs(d.z) < 1e-20 ? 1e-20 : d.z);
@@ -46,6 +63,7 @@ bool traceGrid(uint image, vec3 o, vec3 d, ivec3 dims, float tMax, uint maxSteps
 
     ivec3 brick = ivec3(-1);
     bool occupied = false;
+    bool inMedium = TRANSPARENCY && medium < kMaxMaterials && tBox <= 0.0;
     for (uint i = 0u; i < maxSteps; ++i) {
         const ivec3 here = cell / int(kBrick);
         if (here != brick) {
@@ -55,7 +73,12 @@ bool traceGrid(uint image, vec3 o, vec3 d, ivec3 dims, float tMax, uint maxSteps
 
         if (occupied) {
             const uint slot = texelFetch(voxelCells[nonuniformEXT(image)], cell, 0).r;
-            if (slot != 0u) {
+            const bool stops = slot != 0u && isSurface(paletteOffset, slot, medium);
+            if (inMedium && (slot == 0u || stops)) {
+                leave = Leave(t, axis * vec3(stepDir));
+                inMedium = false;
+            }
+            if (stops) {
                 hit.t = t;
                 hit.slot = slot;
                 hit.cell = cell;
@@ -67,6 +90,10 @@ bool traceGrid(uint image, vec3 o, vec3 d, ivec3 dims, float tMax, uint maxSteps
             t = dot(tNext, axis);
             cell += ivec3(axis) * stepDir;
         } else {
+            if (inMedium) {
+                leave = Leave(t, axis * vec3(stepDir));
+                inMedium = false;
+            }
             // Leave the whole brick through its nearest far face.
             const ivec3 base = brick * int(kBrick);
             const vec3 tNext = (vec3(base + forward * int(kBrick)) - o) * inv;
@@ -76,26 +103,39 @@ bool traceGrid(uint image, vec3 o, vec3 d, ivec3 dims, float tMax, uint maxSteps
             const ivec3 beyond = base + forward * (int(kBrick) + 1) - 1;   // first cell of the next brick
             cell = ivec3(mix(vec3(inside), vec3(beyond), axis));
         }
-        if (t >= tExit || any(lessThan(cell, ivec3(0))) || any(greaterThanEqual(cell, dims))) return false;
+        if (t >= tExit || any(lessThan(cell, ivec3(0))) || any(greaterThanEqual(cell, dims))) break;
     }
+    if (inMedium) leave = Leave(min(t, tExit), axis * vec3(stepDir));
     return false;
 }
 
-bool traceModel(uint index, Ray ray, float tMax, out GridHit hit) {
+bool traceModel(uint index, Ray ray, float tMax, uint medium, out GridHit hit, out Leave leave) {
     const vec3 o = (models[index].localFromWorld * vec4(ray.origin, 1.0)).xyz;
     const vec3 d = (models[index].localFromWorld * vec4(ray.dir, 0.0)).xyz;
-    return traceGrid(models[index].imageIndex, o, d, ivec3(models[index].dims), tMax, scene.maxSteps, hit);
+    return traceGrid(models[index].imageIndex, models[index].paletteOffset, o, d, ivec3(models[index].dims), tMax, scene.maxSteps,
+                     medium, hit, leave);
+}
+
+// Far enough from a surface to be on the right side of it, whatever the rounding.
+float surfaceBias(vec3 a, vec3 b) {
+    const vec3 magnitude = abs(a) + abs(b);
+    return 2e-3 + 1e-6 * (magnitude.x + magnitude.y + magnitude.z);
 }
 
 // Nearest hit over all models. traceGrid leaves at once when the ray misses the model's box or enters it
 // behind the nearest hit so far. On ties the first model wins, so their order is stable (design v2 6.1).
-bool traceScene(Ray ray, float tMax, out Hit hit) {
+bool traceScene(Ray ray, float tMax, uint medium, out Hit hit, out Leave leave) {
     bool found = false;
     vec3 gridNormal = vec3(0.0);
     hit.t = tMax;
+    hit.medium = medium;
+    leave = Leave(0.0, vec3(0.0));
     for (uint m = 0u; m < scene.modelCount; ++m) {
         GridHit candidate;
-        if (!traceModel(m, ray, hit.t, candidate)) continue;
+        Leave end;
+        const bool isHit = traceModel(m, ray, hit.t, medium, candidate, end);
+        if (TRANSPARENCY && end.t > leave.t) leave = Leave(end.t, (models[m].worldFromLocal * vec4(end.normal, 0.0)).xyz);
+        if (!isHit) continue;
         found = true;
         hit.t = candidate.t;
         hit.model = m;
@@ -107,16 +147,19 @@ bool traceScene(Ray ray, float tMax, out Hit hit) {
 
     hit.normal = (models[hit.model].worldFromLocal * vec4(gridNormal, 0.0)).xyz;
     hit.position = ray.origin + hit.t * ray.dir;
-    const vec3 magnitude = abs(hit.position) + abs(ray.origin);
-    const float bias = 2e-3 + 1e-6 * (magnitude.x + magnitude.y + magnitude.z);
-    hit.rayOrigin = hit.position + hit.normal * bias;
+    hit.rayOrigin = hit.position + hit.normal * surfaceBias(hit.position, ray.origin);
     return true;
+}
+bool traceScene(Ray ray, float tMax, uint medium, out Hit hit) {
+    Leave leave;
+    return traceScene(ray, tMax, medium, hit, leave);
 }
 
 bool isOccluded(Ray ray, float tMax) {
     for (uint m = 0u; m < scene.modelCount; ++m) {
         GridHit hit;
-        if (traceModel(m, ray, tMax, hit)) return true;
+        Leave leave;
+        if (traceModel(m, ray, tMax, kAir, hit, leave)) return true;
     }
     return false;
 }

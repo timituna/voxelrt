@@ -87,7 +87,7 @@ private:
     };
 
     void createPipelineLayout();
-    gpu::UniquePipeline createPipeline() const;
+    gpu::UniquePipeline createPipeline(bool transparency) const;
     void createRenderImages();
     std::pair<gpu::Image, gpu::Image> createVolumeImages(glm::uvec3 capacity, const std::string& name);
     Volume* volumeOf(Uuid asset);
@@ -110,7 +110,9 @@ private:
     gpu::UniquePipelineLayout pipelineLayout_;
     gpu::UniqueDescriptorPool descriptorPool_;
     VkDescriptorSet set_ = VK_NULL_HANDLE;
-    gpu::UniquePipeline pipeline_;
+    // [1] can follow rays through transparent materials. Made when a scene first needs it, because
+    // [0] is faster (design v2 7).
+    std::array<gpu::UniquePipeline, 2> pipelines_;
 
     gpu::Image sceneImage_, accumulation_;
     std::array<Volume, gpu::kMaxModels> volumes_;
