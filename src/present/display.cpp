@@ -86,6 +86,7 @@ bool Display::rebuildSwapchain() {
     const VkExtent2D size = window_.pixelSize();
     if (size.width == 0 || size.height == 0) return false;
     swapchain_.recreate(size, vsync_);
+    builtFor_ = size;
     swapchainStale_ = false;
     return true;
 }
@@ -97,14 +98,18 @@ void Display::setVsync(bool vsync) {
 }
 
 std::optional<uint32_t> Display::acquire(const gpu::FrameSlot& slot) {
-    // Wayland never reports OUT_OF_DATE, so the window size is compared every frame.
+    // Wayland never reports OUT_OF_DATE, so the window size is compared every frame: with the size we
+    // asked for, not with the one we got, which the window system may have adjusted.
     const VkExtent2D size = window_.pixelSize();
-    const bool resized = size.width != swapchain_.extent().width || size.height != swapchain_.extent().height;
+    const bool resized = size.width != builtFor_.width || size.height != builtFor_.height;
     if ((swapchainStale_ || resized) && !rebuildSwapchain()) return std::nullopt;
 
+    // A hidden window may get no image at all. The timeout keeps the event loop running meanwhile.
+    constexpr uint64_t kTimeoutNs = 200'000'000;
     uint32_t image = 0;
-    const VkResult result = vkAcquireNextImageKHR(context_.device(), swapchain_.handle(), UINT64_MAX,
+    const VkResult result = vkAcquireNextImageKHR(context_.device(), swapchain_.handle(), kTimeoutNs,
                                                   slot.acquired.get(), VK_NULL_HANDLE, &image);
+    if (result == VK_TIMEOUT || result == VK_NOT_READY) return std::nullopt;
     if (result == VK_ERROR_OUT_OF_DATE_KHR) {
         swapchainStale_ = true;
         return std::nullopt;

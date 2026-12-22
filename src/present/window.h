@@ -33,7 +33,11 @@ public:
     SDL_Window* handle() const { return window_; }
 
 private:
+    void updateMouseCapture();
+
     SDL_Window* window_ = nullptr;
+    bool mouseCaptured_ = false;
+    float mouseX_ = 0.0f, mouseY_ = 0.0f; // unbounded position reported to ImGui while captured
 };
 
 // The window's Vulkan surface. Must be destroyed before the instance and after the Display.

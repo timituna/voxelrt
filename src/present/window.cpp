@@ -49,11 +49,31 @@ Window::~Window() {
     SDL_Quit();
 }
 
+// While the GUI hides the cursor during a drag (looking around), the mouse is captured, so that the
+// screen edge does not end the movement. The GUI still reads everything from ImGui's IO.
+void Window::updateMouseCapture() {
+    ImGuiIO& io = ImGui::GetIO();
+    const bool wanted = ImGui::GetMouseCursor() == ImGuiMouseCursor_None && io.MouseDown[ImGuiMouseButton_Right];
+    if (wanted == mouseCaptured_) return;
+    if (!SDL_SetWindowRelativeMouseMode(window_, wanted)) return; // not supported: the cursor stays free
+    mouseCaptured_ = wanted;
+    mouseX_ = io.MousePos.x;
+    mouseY_ = io.MousePos.y;
+}
+
 Window::Events Window::pollEvents() {
     Events events;
+    const bool hasGui = ImGui::GetCurrentContext() != nullptr;
+    if (hasGui) updateMouseCapture();
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
-        if (ImGui::GetCurrentContext()) ImGui_ImplSDL3_ProcessEvent(&event);
+        if (mouseCaptured_ && event.type == SDL_EVENT_MOUSE_MOTION) {
+            mouseX_ += event.motion.xrel;
+            mouseY_ += event.motion.yrel;
+            ImGui::GetIO().AddMousePosEvent(mouseX_, mouseY_);
+            continue;
+        }
+        if (hasGui) ImGui_ImplSDL3_ProcessEvent(&event);
         if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) events.quit = true;
         if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE && !guiWantsEscape()) events.quit = true;
     }

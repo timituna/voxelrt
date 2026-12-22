@@ -50,6 +50,7 @@ private:
     gpu::Swapchain swapchain_;
     bool vsync_;
     bool swapchainStale_ = true;
+    VkExtent2D builtFor_{0, 0}; // window size at the last swapchain rebuild
     std::string layoutFile_; // ImGui keeps a pointer to it
     VkDescriptorSet sceneTexture_ = VK_NULL_HANDLE;
 };
