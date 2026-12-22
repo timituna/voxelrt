@@ -72,11 +72,10 @@ Continue with [Build](#build-both-distributions).
 
 ### Build (both distributions)
 
-**1. Get the source.** The code is on the branch `dev-tuna-claude`. The repository is private, so git asks
-you to sign in to GitHub.
+**1. Get the source.** The repository is private, so git asks you to sign in to GitHub.
 
 ```bash
-git clone --branch dev-tuna-claude https://github.com/timituna/voxelrt.git
+git clone https://github.com/timituna/voxelrt.git
 ```
 
 ```bash

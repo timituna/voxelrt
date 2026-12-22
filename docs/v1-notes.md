@@ -77,7 +77,7 @@ Vulkan, and on the RTX 4080 laptop (Fedora 45, NVIDIA 620.73.04). CTest only add
 M1 and M3 ask that NVIDIA and lavapipe agree within the tolerance. They do: the RTX 4080 matches all three
 golden images, which come from lavapipe.
 
-Still open: M5 asks for a demonstration of F1 to F13 on the dev laptop.
+M5 asks for a demonstration on the dev laptop. The app was tested by hand there, with no problems found.
 
 ## Not in v1
 
