@@ -1,13 +1,5 @@
-add_library(vrt_render_cpu STATIC
-    scene_gen.cpp
-    cpu_voxel_renderer.cpp
-    test_pattern_renderer.cpp)
-target_link_libraries(vrt_render_cpu PUBLIC vrt_core)
-vrt_set_warnings(vrt_render_cpu)
-
-# ---- CUDA backend -------------------------------------------------------------
-add_library(vrt_render_cuda STATIC
-    cuda/cuda_probe.cu
-    cuda/cuda_voxel_renderer.cu)
-target_link_libraries(vrt_render_cuda PUBLIC vrt_core CUDA::cudart)
-set_target_properties(vrt_render_cuda PROPERTIES CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
+# vx_render: the ray tracer. ECS headers are allowed in extract.cpp only (design 4.2).
+add_library(vx_render STATIC extract.cpp renderer.cpp)
+target_link_libraries(vx_render PUBLIC vx_gpu vx_core)
+add_dependencies(vx_render vx_shaders)
+vx_set_warnings(vx_render)

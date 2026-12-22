@@ -1,50 +1,65 @@
-name: ci
+# Builds and tests on both supported distributions. Rendering runs on lavapipe (software Vulkan) with
+# synchronization validation. One job adds GPU-assisted validation (docs/v1-notes.md says why only one).
+name: CI
 
 on:
   push:
-  pull_request:
+    paths-ignore: ["**.md", "docs/**"]
   workflow_dispatch:
 
-jobs:
-  build-and-test:
-    name: build + CPU tests (CUDA 13.0 floor)
-    runs-on: ubuntu-latest
-    container: ubuntu:24.04
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install build + platform deps
-        env:
-          SUDO: ""
-        run: ./scripts/install-deps-ubuntu.sh
-      - name: Install CUDA toolkit 13.0 (compiler only, no GPU needed)
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends wget gnupg ca-certificates
-          wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
-          dpkg -i cuda-keyring_1.1-1_all.deb
-          apt-get update
-          apt-get install -y --no-install-recommends cuda-toolkit-13-0
-          echo "/usr/local/cuda-13.0/bin" >> "$GITHUB_PATH"
-      - name: Configure (ci preset)
-        run: cmake --preset ci
-      - name: Build
-        run: cmake --build --preset ci -j"$(nproc)"
-      - name: Test (skip GPU checks)
-        run: ctest --preset ci --output-on-failure
-      - name: Self-test (CPU + loader only)
-        run: ./build/ci/bin/voxelrt --self-test --skip-gpu
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
-  gpu-smoke:
-    name: GPU self-test (self-hosted)
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: [self-hosted, linux, gpu-nvidia]
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.image }} ${{ matrix.compiler }} ${{ matrix.preset }}
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: "ubuntu:24.04", compiler: gcc, preset: dev, options: "-DVX_TEST_GPU_ASSISTED=ON" }
+          - { image: "ubuntu:24.04", compiler: clang, preset: dev }
+          - { image: "fedora:45", compiler: gcc, preset: dev }
+          - { image: "fedora:45", compiler: gcc, preset: release }
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      CC: ${{ matrix.compiler }}
+      CXX: ${{ matrix.compiler == 'gcc' && 'g++' || 'clang++' }}
+      VX_REQUIRE_GPU: 1 # fail instead of skip when Vulkan or the validation layer is missing
     steps:
+      - name: Make dnf leave slow mirrors (by default only below 1 kB/s) and skip optional packages
+        if: startsWith(matrix.image, 'fedora')
+        run: printf 'minrate=100k\ntimeout=15\nmax_parallel_downloads=10\ninstall_weak_deps=False\n' >> /etc/dnf/dnf.conf && cat /etc/dnf/dnf.conf
+      - name: Install git (needed for the checkout)
+        run: if command -v dnf; then dnf install -y git; else apt-get update && apt-get install -y git ca-certificates; fi
       - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: ./scripts/install-deps.sh
+      - name: Versions
+        run: |
+          $CXX --version | head -1
+          cmake --version | head -1
+          glslc --version | head -1
+          ls /usr/share/vulkan/icd.d
       - name: Configure
-        run: cmake --preset dev
+        run: cmake --preset ${{ matrix.preset }} -DVX_WARNINGS_AS_ERRORS=ON ${{ matrix.options }}
       - name: Build
-        run: cmake --build --preset dev -j"$(nproc)"
-      - name: Self-test (requires CUDA + NVIDIA Vulkan interop)
-        run: ./build/dev/bin/voxelrt --self-test
-      - name: Tests
-        run: ctest --preset dev --output-on-failure
+        run: cmake --build --preset ${{ matrix.preset }}
+      - name: Self-test
+        run: ./build/${{ matrix.preset }}/bin/voxel-app --self-test --validation sync
+      - name: Test
+        run: ctest --preset ${{ matrix.preset }}
+      - name: Upload images of failed golden tests
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-output-${{ matrix.compiler }}-${{ matrix.preset }}-${{ strategy.job-index }}
+          path: build/${{ matrix.preset }}/test_output
+          if-no-files-found: ignore
