@@ -34,6 +34,9 @@ jobs:
       CXX: ${{ matrix.compiler == 'gcc' && 'g++' || 'clang++' }}
       VX_REQUIRE_GPU: 1 # fail instead of skip when Vulkan or the validation layer is missing
     steps:
+      - name: Make dnf leave slow mirrors (by default only below 1 kB/s) and skip optional packages
+        if: startsWith(matrix.image, 'fedora')
+        run: printf 'minrate=100k\ntimeout=15\nmax_parallel_downloads=10\ninstall_weak_deps=False\n' >> /etc/dnf/dnf.conf && cat /etc/dnf/dnf.conf
       - name: Install git (needed for the checkout)
         run: if command -v dnf; then dnf install -y git; else apt-get update && apt-get install -y git ca-certificates; fi
       - uses: actions/checkout@v4
