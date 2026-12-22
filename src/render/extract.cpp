@@ -31,12 +31,10 @@ void extractCamera(const entt::registry& registry, SceneView& view) {
 
 void extractEnvironment(const World& world, gpu::Scene& scene) {
     const entt::registry& registry = world.registry();
-    scene.maxSteps = Environment{}.maxSteps;
     for (const auto [entity, environment] : registry.view<const Environment>(entt::exclude<Disabled>).each()) {
         scene.skyTop = environment.skyTop;
         scene.skyBottom = environment.skyBottom;
         scene.ambient = environment.ambient;
-        scene.maxSteps = environment.maxSteps;
     }
     scene.sunDirection = {0.0f, -1.0f, 0.0f};
     if (const Entity sun = renderedSun(world); sun != entt::null) {

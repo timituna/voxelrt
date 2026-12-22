@@ -67,7 +67,7 @@ VX_TEST("app.options") {
     CHECK(parse({"--headless", "a.png"}).headlessOutput == "a.png");
     CHECK(parse({"--validation", "gpu"}).validation == gpu::Validation::GpuAssisted);
     CHECK(parse({"--device", "4080"}).device == "4080");
-    CHECK(!parse({"--vsync", "off"}).vsync);
+    CHECK(!parse({}).vsync && parse({"--vsync", "off"}).vsync == false && parse({"--reflections"}).reflections == true);
     for (const auto& bad : {std::initializer_list<const char*>{"--what"}, {"--size"}, {"--size", "12"}, {"--size", "0x10"},
                             {"--size", "99999x10"}, {"--samples", "-1"}, {"--validation", "yes"}, {"--headless"}})
         CHECK(throws<std::invalid_argument>([&] { parse(bad); }));

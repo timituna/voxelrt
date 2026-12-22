@@ -30,6 +30,14 @@ std::filesystem::path basePath() {
     return path;
 }
 
+std::filesystem::path preferencesPath() {
+    char* path = SDL_GetPrefPath("", "voxel-app");
+    if (!path) return {};
+    const std::filesystem::path result(path);
+    SDL_free(path);
+    return result;
+}
+
 Window::Window(const char* title, int width, int height) {
     if (!SDL_Init(SDL_INIT_VIDEO))
         throw std::runtime_error(std::format("no display available ({}). Use --headless FILE.png to render without a window.",

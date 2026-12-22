@@ -10,7 +10,8 @@ struct SDL_Window;
 
 namespace vx::present {
 
-std::filesystem::path basePath(); // directory of the executable
+std::filesystem::path basePath();        // directory of the executable
+std::filesystem::path preferencesPath(); // the user's folder for this program, created if needed; empty = none
 
 class Window {
 public:

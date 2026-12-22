@@ -9,35 +9,7 @@
 namespace vx::editor {
 namespace {
 
-void resolutionCombo(const PanelContext& c) {
-    struct Choice {
-        const char* label;
-        RenderResolution value;
-    };
-    static const Choice kChoices[] = {
-        {"720p", {false, {1280, 720}}}, {"1080p", {false, {1920, 1080}}}, {"Match viewport", {true, {}}}};
-    const RenderResolution& current = c.frame.resolution;
-    const auto matches = [&](const Choice& choice) {
-        return choice.value.matchViewport == current.matchViewport && (current.matchViewport || choice.value.size == current.size);
-    };
-    const auto active = std::find_if(std::begin(kChoices), std::end(kChoices), matches);
-    const std::string preview =
-        active != std::end(kChoices) ? active->label : std::format("{} x {}", current.size.x, current.size.y);
-    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 11.0f);
-    if (ImGui::BeginCombo("##resolution", preview.c_str())) {
-        for (const Choice& choice : kChoices)
-            if (ImGui::Selectable(choice.label, matches(choice))) c.out.resolution = choice.value;
-        ImGui::EndCombo();
-    }
-    helpTooltip("Render resolution. Independent of the window size: the image is scaled to fit.");
-}
-
 void drawToolbar(const PanelContext& c) {
-    resolutionCombo(c);
-    ImGui::SameLine();
-    bool vsync = c.frame.vsync;
-    if (ImGui::Checkbox("VSync", &vsync)) c.out.vsync = vsync;
-    ImGui::SameLine();
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10.0f);
     float& speed = c.state.camera.speed;
     ImGui::DragFloat("##speed", &speed, std::max(0.1f, speed * 0.01f), 1.0f, 1000.0f, "speed %.0f", ImGuiSliderFlags_AlwaysClamp);

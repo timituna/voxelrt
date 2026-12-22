@@ -18,6 +18,7 @@ public:
 
     // Waits for the device, then (re)builds everything that depends on the size or present mode.
     void recreate(VkExtent2D extent, bool vsync);
+    bool canDisableVsync() const; // the surface offers a present mode that does not wait
 
     VkSwapchainKHR handle() const { return handle_; }
     VkFormat format() const { return format_; }

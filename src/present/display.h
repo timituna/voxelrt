@@ -15,7 +15,7 @@ namespace vx::present {
 
 struct DisplayDesc {
     bool vsync = true;
-    bool persistLayout = true; // keep the panel layout in the user's preferences directory
+    std::string layoutFile; // where to keep the panel layout; empty = nowhere
 };
 
 class Display {
@@ -40,6 +40,7 @@ public:
 
     void setVsync(bool vsync);
     bool vsync() const { return vsync_; }
+    bool canDisableVsync() const { return swapchain_.canDisableVsync(); }
     VkExtent2D extent() const { return swapchain_.extent(); }
 
 private:

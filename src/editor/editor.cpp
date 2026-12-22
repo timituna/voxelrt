@@ -20,6 +20,7 @@ void buildDefaultLayout(ImGuiID dockspace) {
     ImGui::DockBuilderDockWindow(kSceneWindow, left);
     ImGui::DockBuilderDockWindow(kVoxelWindow, leftBottom);
     ImGui::DockBuilderDockWindow(kInspectorWindow, right);
+    ImGui::DockBuilderDockWindow(kSettingsWindow, right);
     ImGui::DockBuilderDockWindow(kStatsWindow, rightBottom);
     ImGui::DockBuilderDockWindow(kViewportWindow, center);
     ImGui::DockBuilderFinish(dockspace);
@@ -52,6 +53,7 @@ Output Editor::draw(const World& world, const FrameInfo& frame) {
     drawScenePanel(context);
     drawVoxelPanel(context);
     drawInspectorPanel(context);
+    drawSettingsPanel(context);
     drawStatsPanel(context);
     drawViewportPanel(context);
     return out;

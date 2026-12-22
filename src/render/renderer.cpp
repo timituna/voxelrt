@@ -93,7 +93,7 @@ glm::vec2 jitterFor(uint32_t sample) {
 Renderer::Renderer(gpu::Context& context, const RendererDesc& desc)
     : context_(context),
       shaderPath_(desc.shaderDir / (desc.debugPrintf ? "trace.printf.comp.spv" : "trace.comp.spv")),
-      extent_(desc.extent), reflections_(desc.reflections), staging_(context, kUploadBudgetPerFrame) {
+      extent_(desc.extent), settings_(desc.settings), staging_(context, kUploadBudgetPerFrame) {
     createPipelineLayout();
     pipeline_ = createPipeline();
     shaderTime_ = std::filesystem::last_write_time(shaderPath_);
@@ -185,7 +185,7 @@ gpu::UniquePipeline Renderer::createPipeline() const {
     const gpu::UniqueShaderModule module = gpu::loadShaderModule(context_, shaderPath_);
     const std::array<gpu::SpecConstant, 2> constants{{
         {0, 0},                      // MAX_BOUNCES: direct lighting only in v1/v2
-        {1, reflections_ ? 1u : 0u}, // REFLECTIONS
+        {1, settings_.reflections ? 1u : 0u}, // REFLECTIONS
     }};
     return gpu::createComputePipeline(context_, pipelineLayout_.get(), module.get(), constants, "trace pipeline");
 }
@@ -265,6 +265,17 @@ void Renderer::setExtent(VkExtent2D extent) {
     accumulation_ = {};
     createRenderImages();
     writeDescriptors();
+}
+
+void Renderer::apply(const RenderSettings& settings) {
+    if (settings == settings_) return;
+    const bool newPipeline = settings.reflections != settings_.reflections;
+    settings_ = settings;
+    resetAccumulation_ = true;
+    if (!newPipeline) return; // values the shader reads every frame
+    gpu::UniquePipeline fresh = createPipeline();
+    context_.waitIdle();
+    pipeline_ = std::move(fresh);
 }
 
 void Renderer::uploadWholeVolume(const VolumeView& volume) {
@@ -364,6 +375,7 @@ bool Renderer::recordUploads(VkCommandBuffer cmd, uint32_t frameSlot, const Scen
 bool Renderer::recordBufferUpdates(VkCommandBuffer cmd, const SceneView& view, uint32_t modelCount) {
     gpu::Scene scene = view.scene;
     scene.modelCount = modelCount;
+    scene.maxSteps = settings_.maxSteps;
     const std::vector<gpu::ModelInstance> models(view.instances.begin(), view.instances.begin() + modelCount);
 
     const bool sceneChanged = !sameBytes(scene, uploadedScene_);

@@ -2,6 +2,7 @@
 // (design 6.1, 6.7). It only ever sees a SceneView.
 #pragma once
 
+#include "core/settings.h"
 #include "gpu/gpu_timer.h"
 #include "gpu/resources.h"
 #include "gpu/shader.h"
@@ -19,7 +20,7 @@ namespace vx::render {
 struct RendererDesc {
     std::filesystem::path shaderDir;
     VkExtent2D extent{1280, 720};
-    bool reflections = false;
+    RenderSettings settings; // `resolution` is ignored: `extent` is what it means in pixels
     bool debugPrintf = false;
 };
 
@@ -31,6 +32,9 @@ public:
     // output() changes too.
     void setExtent(VkExtent2D extent);
     VkExtent2D extent() const { return extent_; }
+
+    // Does the least work a change needs: nothing, or a new pipeline (waits for the GPU).
+    void apply(const RenderSettings& settings);
 
     // Call before recording the frame. Creates and fills the voxel images when another model, size or
     // capacity has to be shown (waits for the GPU), and queues dirty chunks otherwise.
@@ -70,7 +74,7 @@ private:
     std::filesystem::file_time_type shaderTime_{};
     std::chrono::steady_clock::time_point nextShaderCheck_{};
     VkExtent2D extent_;
-    bool reflections_;
+    RenderSettings settings_;
 
     gpu::UniqueSampler sampler_;
     gpu::UniqueDescriptorSetLayout setLayout_;

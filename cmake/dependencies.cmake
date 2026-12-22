@@ -38,7 +38,13 @@ FetchContent_Declare(stb
     GIT_TAG 21866938dc8288aec83f31bb02e655a0d3847cd7
     SYSTEM)
 
-FetchContent_MakeAvailable(glm entt vulkan_headers)
+# One header; the release archive is far smaller than the repository.
+FetchContent_Declare(json
+    URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz
+    URL_HASH SHA256=42f6e95cad6ec532fd372391373363b62a14af6d771056dbfc86160e6dfff7aa
+    SYSTEM)
+
+FetchContent_MakeAvailable(glm entt vulkan_headers json)
 
 # vk-bootstrap looks for Vulkan::Headers itself and uses the pinned ones made available above.
 set(VK_BOOTSTRAP_TEST OFF CACHE BOOL "" FORCE)

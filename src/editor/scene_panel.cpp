@@ -92,7 +92,7 @@ private:
         if (ImGui::MenuItem("Point light")) create("Point light", {pose, PointLight{glm::vec3(1.0f), 10.0f, 60.0f}}, parent);
         const bool hasEnvironment = !registry_.view<const Environment>().empty();
         if (ImGui::MenuItem("Scene settings", nullptr, false, !hasEnvironment))
-            create("Scene settings", {Environment{{0.2f, 0.42f, 0.85f}, {0.75f, 0.78f, 0.8f}, 0.9f, 512}}, parent);
+            create("Scene settings", {Environment{{0.2f, 0.42f, 0.85f}, {0.75f, 0.78f, 0.8f}, 0.9f}}, parent);
     }
 
     void addMenuButton() {

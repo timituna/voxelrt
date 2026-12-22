@@ -2,30 +2,26 @@
 #pragma once
 
 #include "core/commands.h"
+#include "core/settings.h"
 #include "core/world.h"
 
 #include <imgui.h>
 
 #include <memory>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace vx::editor {
 
-struct RenderResolution {
-    bool matchViewport = false;
-    glm::uvec2 size{1280, 720}; // ignored when matchViewport
-
-    bool operator==(const RenderResolution&) const = default;
-};
-
 // Facts from the other modules, for display only.
 struct FrameInfo {
     ImTextureID sceneTexture = ImTextureID_Invalid;
     glm::uvec2 renderSize{0};
-    RenderResolution resolution;
-    bool vsync = true;
+    GraphicsSettings settings;             // in use, including command-line overrides
+    std::optional<glm::uvec2> customSize;  // --size WxH replaces settings.render.resolution
+    std::map<std::string, std::string, std::less<>> unavailableSettings; // field name -> why
     uint32_t samples = 0;
 
     struct Pass {
@@ -43,8 +39,8 @@ struct FrameInfo {
 
 struct Output {
     std::vector<Command> commands;               // applied in phase 3
-    std::optional<RenderResolution> resolution;  // display settings are not part of the World
-    std::optional<bool> vsync;
+    std::optional<GraphicsSettings> settings;    // not part of the World, not undoable
+    bool resolutionPicked = false;               // drop customSize
 };
 
 class Editor {

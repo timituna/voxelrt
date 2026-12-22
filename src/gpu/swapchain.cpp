@@ -20,6 +20,16 @@ void Swapchain::destroyImageObjects() {
     renderDone_.clear();
 }
 
+bool Swapchain::canDisableVsync() const {
+    uint32_t count = 0;
+    vkGetPhysicalDeviceSurfacePresentModesKHR(context_.physicalDevice(), surface_, &count, nullptr);
+    std::vector<VkPresentModeKHR> modes(count);
+    vkGetPhysicalDeviceSurfacePresentModesKHR(context_.physicalDevice(), surface_, &count, modes.data());
+    return std::any_of(modes.begin(), modes.end(), [](VkPresentModeKHR mode) {
+        return mode == VK_PRESENT_MODE_MAILBOX_KHR || mode == VK_PRESENT_MODE_IMMEDIATE_KHR;
+    });
+}
+
 void Swapchain::recreate(VkExtent2D extent, bool vsync) {
     context_.waitIdle();
 

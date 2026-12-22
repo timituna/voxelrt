@@ -4,22 +4,12 @@
 // A visitor is any object callable as v(name, field) and v(name, field, attribute).
 #pragma once
 
+#include "core/attributes.h"
 #include "core/components.h"
 
 #include <string_view>
 
 namespace vx {
-
-// ---- attributes: how a field may be edited and which values are valid ---------------------------
-struct Range { // inclusive
-    float min, max;
-};
-struct Color {};     // linear RGB, components >= 0
-struct Angle {       // stored in radians, shown in degrees
-    float min, max;
-};
-struct EntityRef {}; // Uuid of an entity; zero = none
-struct AssetRef {};  // Uuid of a voxel model asset; zero = none
 
 // ---- field lists --------------------------------------------------------------------------------
 template <class V> void visit(Name& c, V& v) {
@@ -56,7 +46,6 @@ template <class V> void visit(Environment& c, V& v) {
     v("skyTop", c.skyTop, Color{});
     v("skyBottom", c.skyBottom, Color{});
     v("ambient", c.ambient, Range{0.0f, 10.0f});
-    v("maxSteps", c.maxSteps, Range{1.0f, 4096.0f});
 }
 
 // ---- names --------------------------------------------------------------------------------------

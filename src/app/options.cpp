@@ -1,5 +1,7 @@
 #include "app/options.h"
 
+#include "core/log.h"
+
 #include <charconv>
 #include <format>
 #include <stdexcept>
@@ -79,6 +81,7 @@ Options parseOptions(int argc, const char* const* argv) {
         } else if (flag == "--reflections") options.reflections = true;
         else if (flag == "--validation") options.validation = parseValidation(value());
         else if (flag == "--debug-printf") options.debugPrintf = true;
+        else if (flag == "--preferences") options.preferences = value();
         else if (flag == "--gui-test") options.guiTest = true;
         else throw std::invalid_argument(std::format("unknown option '{}' (see --help)", flag));
     }
@@ -98,17 +101,18 @@ std::string usage() {
            "  --self-test           report Vulkan devices, render a test image and compare it\n"
            "  --version, --help\n"
            "\n"
-           "Rendering\n"
+           "Rendering. In a window, these override the saved settings for this run.\n"
            "  --scene default|test  scene to start with\n"
-           "  --size SIZE           render resolution: 720p (default), 1080p, WxH, or viewport (window only)\n"
+           "  --size SIZE           render resolution: 720p, 1080p, WxH, or viewport (window only)\n"
            "  --samples N           headless: frames to accumulate (default 16)\n"
            "  --reflections         one glossy reflection ray per pixel (slower)\n"
-           "  --vsync on|off        window only (default on)\n"
+           "  --vsync on|off        window only\n"
            "\n"
            "Device and debugging\n"
            "  --device N|NAME       pick a GPU by index (see --self-test) or part of its name\n"
            "  --validation LEVEL    off, core, sync or gpu (default: sync in dev builds, off in release)\n"
            "  --debug-printf        enable debugPrintfEXT output from the shader\n"
+           "  --preferences DIR     keep settings and layout in DIR instead of the user's folder\n"
            "  --frames N            window: quit after N frames\n"
            "  --gui-test            window: run a scripted resize/edit session and report problems\n";
 }
@@ -120,6 +124,12 @@ std::string versionText() {
     const char* build = "dev";
 #endif
     return std::format("voxel-app {} ({} build)\n", VX_VERSION, build);
+}
+
+int exitCodeFor(const gpu::ValidationStats& validation) {
+    if (validation.messages == 0) return 0;
+    log::error("{} validation messages: see above", validation.messages.load());
+    return 1;
 }
 
 } // namespace vx::app

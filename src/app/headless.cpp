@@ -43,7 +43,7 @@ private:
 HeadlessResult renderHeadless(gpu::Context& context, World& world, const HeadlessDesc& desc) {
     render::Renderer renderer(context, {.shaderDir = desc.shaderDir,
                                         .extent = desc.extent,
-                                        .reflections = desc.reflections,
+                                        .settings = desc.settings,
                                         .debugPrintf = desc.debugPrintf});
     gpu::FrameRing frames(context);
     gpu::GpuTimer timer(context);

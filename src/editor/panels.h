@@ -3,6 +3,7 @@
 #pragma once
 
 #include "editor/editor.h"
+#include "editor/field_editor.h"
 
 #include <glm/gtc/quaternion.hpp>
 
@@ -15,12 +16,7 @@ inline constexpr const char* kSceneWindow = "Scene";
 inline constexpr const char* kInspectorWindow = "Inspector";
 inline constexpr const char* kVoxelWindow = "Voxel Editor";
 inline constexpr const char* kStatsWindow = "Stats";
-
-struct EulerCache { // Euler angles are ambiguous: keep what the user typed while it matches the entity
-    Uuid entity;
-    glm::quat rotation{1, 0, 0, 0};
-    glm::vec3 degrees{0.0f};
-};
+inline constexpr const char* kSettingsWindow = "Settings";
 
 struct VoxelTool {
     glm::ivec3 position{0};
@@ -65,6 +61,7 @@ void drawScenePanel(const PanelContext& c);
 void drawInspectorPanel(const PanelContext& c);
 void drawVoxelPanel(const PanelContext& c);
 void drawStatsPanel(const PanelContext& c);
+void drawSettingsPanel(const PanelContext& c);
 
 // WASD/QE + right-drag, writing the active camera's Transform through commands.
 void updateFlyCamera(const PanelContext& c, bool imageHovered, bool viewportFocused);

@@ -3,8 +3,10 @@
 add_library(vx_editor STATIC
     camera_controller.cpp
     editor.cpp
+    field_editor.cpp
     inspector.cpp
     scene_panel.cpp
+    settings_panel.cpp
     stats_panel.cpp
     viewport_panel.cpp
     voxel_panel.cpp

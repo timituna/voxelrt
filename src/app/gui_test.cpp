@@ -35,6 +35,8 @@ bool GuiTest::step(const Actions& a) {
         return isExtent(display_.extent(), size.width, size.height);
     };
 
+    GraphicsSettings& settings = settings_;
+
     // Each step checks the effect of the one before it.
     const std::array<std::function<void()>, 13> steps{
         [&] { window_.resize(900, 700); },
@@ -44,13 +46,21 @@ bool GuiTest::step(const Actions& a) {
         },
         [&] {
             expect(swapchainFitsWindow(), "swapchain follows a larger window");
-            a.setResolution(false, {640, 360});
+            settings.render.resolution = RenderResolution::R720p;
+            a.changeSettings(settings);
         },
         [&] {
-            expect(isExtent(renderer_.extent(), 640, 360), "render resolution is independent of the window");
-            a.setResolution(true, {});
+            expect(isExtent(renderer_.extent(), 1280, 720), "render resolution is independent of the window");
+            settings.render.resolution = RenderResolution::MatchViewport;
+            settings.render.reflections = true;
+            a.changeSettings(settings);
         },
-        [&] { a.setVsync(!display_.vsync()); },
+        [&] {
+            expect(!isExtent(renderer_.extent(), 1280, 720), "render resolution can match the viewport");
+            settings.display.vsync = !settings.display.vsync;
+            settings.render.reflections = false;
+            a.changeSettings(settings);
+        },
         [&] {
             expect(renderer_.samples() > 1, "the image accumulates while nothing changes");
             lamp_ = generateUuid();
@@ -78,7 +88,8 @@ bool GuiTest::step(const Actions& a) {
         },
         [&] {
             expect(entityCount(world_) == entitiesAtStart_, "an entity can be deleted");
-            a.setResolution(false, {1280, 720});
+            settings.render.resolution = RenderResolution::R720p;
+            a.changeSettings(settings);
         },
         [&] {
             expect(isExtent(renderer_.extent(), 1280, 720), "back to 720p");

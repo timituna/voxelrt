@@ -1,4 +1,4 @@
-add_executable(vx_tests main.cpp core_test.cpp app_test.cpp include_rules_test.cpp render_test.cpp)
+add_executable(vx_tests main.cpp core_test.cpp app_test.cpp include_rules_test.cpp render_test.cpp settings_test.cpp)
 target_link_libraries(vx_tests PRIVATE vx_app_support)
 target_compile_definitions(vx_tests PRIVATE
     VX_SOURCE_DIR="${CMAKE_SOURCE_DIR}"

@@ -3,6 +3,7 @@
 // validation on a virtual display. Not part of vx_app_support: it needs vx_present.
 #pragma once
 
+#include "core/settings.h"
 #include "core/world.h"
 #include "present/display.h"
 #include "present/window.h"
@@ -20,8 +21,7 @@ class GuiTest {
 public:
     struct Actions { // what a step may do, besides resizing the window
         std::vector<Command>& commands;
-        std::function<void(bool matchViewport, glm::uvec2 size)> setResolution;
-        std::function<void(bool)> setVsync;
+        std::function<void(const GraphicsSettings&)> changeSettings; // as if made in the settings tab
     };
 
     GuiTest(present::Window& window, const World& world, const render::Renderer& renderer, const present::Display& display);
@@ -39,6 +39,7 @@ private:
     const present::Display& display_;
     uint32_t frame_ = 0;
     std::size_t nextStep_ = 0;
+    GraphicsSettings settings_;
     Uuid lamp_, model_;
     std::size_t entitiesAtStart_ = 0;
     std::vector<std::string> failures_;

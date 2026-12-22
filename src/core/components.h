@@ -75,7 +75,6 @@ struct PointLight {
 struct Environment { // at most one entity ("Scene settings"), enforced by World::apply
     glm::vec3 skyTop{0.0f}, skyBottom{0.0f};
     float ambient = 0.2f;
-    uint32_t maxSteps = 512;
     bool operator==(const Environment&) const = default;
 };
 

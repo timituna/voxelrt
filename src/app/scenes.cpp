@@ -235,7 +235,7 @@ Uuid registerModel(World& world, VoxelModel model, const char* name) {
 void buildDefaultScene(World& world) {
     const Uuid model = registerModel(world, buildTerrain(kDefaultModelDim), "Terrain");
     SceneBuilder scene(world);
-    scene.add("Scene settings", {Environment{{0.20f, 0.42f, 0.85f}, {0.75f, 0.78f, 0.80f}, 0.9f, 512}});
+    scene.add("Scene settings", {Environment{{0.20f, 0.42f, 0.85f}, {0.75f, 0.78f, 0.80f}, 0.9f}});
     scene.add("Camera", {lookingAt({96.0f, 142.0f, 138.0f}, {0.0f, 84.0f, 0.0f}), Camera{}, ActiveCamera{}});
     scene.add("Sun", {lookingAt({140.0f, 170.0f, 60.0f}, {0.0f, 0.0f, 0.0f}), SunLight{{1.0f, 0.93f, 0.82f}, 4.0f}});
     const Uuid terrain = scene.add("Terrain", {Transform{}, VoxelModelRef{model}});
@@ -246,7 +246,7 @@ void buildDefaultScene(World& world) {
 void buildTestScene(World& world) {
     const Uuid model = registerModel(world, buildTestModel(), "Test model");
     SceneBuilder scene(world);
-    scene.add("Scene settings", {Environment{{0.20f, 0.42f, 0.85f}, {0.75f, 0.78f, 0.80f}, 0.8f, 512}});
+    scene.add("Scene settings", {Environment{{0.20f, 0.42f, 0.85f}, {0.75f, 0.78f, 0.80f}, 0.8f}});
     scene.add("Camera", {lookingAt({14.0f, 27.0f, 31.0f}, {0.5f, 3.0f, 0.5f}), Camera{0.8f, 500.0f}, ActiveCamera{}});
     scene.add("Sun", {lookingAt({30.0f, 60.0f, 45.0f}, {0.0f, 0.0f, 0.0f}), SunLight{{1.0f, 0.95f, 0.88f}, 2.5f}});
     // Rotation, scale and a parent, so that the golden image covers the whole transform path.

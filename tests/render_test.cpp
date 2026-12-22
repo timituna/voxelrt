@@ -164,7 +164,7 @@ VX_TEST("golden.test_scene") {
 }
 VX_TEST("golden.test_scene_reflections") {
     checkGolden(app::SceneKind::Test, "test_scene_reflections.png",
-                {.extent = app::kGoldenExtent, .samples = app::kGoldenSamples, .reflections = true});
+                {.extent = app::kGoldenExtent, .samples = app::kGoldenSamples, .settings = {.reflections = true}});
 }
 VX_TEST("golden.default_scene") {
     checkGolden(app::SceneKind::Default, "default_scene.png", {.extent = app::kGoldenExtent, .samples = 4});
@@ -339,7 +339,7 @@ VX_TEST("gpu_assisted.test_scene") { // slow: checks shader accesses on the GPU 
         [](gpu::Context& context) {
             World world;
             app::buildScene(world, app::SceneKind::Test);
-            app::renderHeadless(context, world, {.shaderDir = kShaderDir, .extent = kSmall, .samples = 2, .reflections = true});
+            app::renderHeadless(context, world, {.shaderDir = kShaderDir, .extent = kSmall, .samples = 2, .settings = {.reflections = true}});
         },
         gpu::Validation::GpuAssisted);
 }
