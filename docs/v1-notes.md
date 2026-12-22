@@ -57,8 +57,8 @@ untested. To add the test to CTest, configure with `-DVX_TEST_GPU_ASSISTED=ON`.
 ## Requirements
 
 "Automatic" means that a test in CTest covers it. The tests pass on Mesa's lavapipe, a CPU implementation of
-Vulkan, and on the RTX 4080 laptop (Fedora 45, NVIDIA 620.73.04). The laptop run did not include the two
-`gui` tests, which CTest only adds when `xvfb-run` is installed.
+Vulkan, and on the RTX 4080 laptop (Fedora 45, NVIDIA 620.73.04). CTest only adds the two `gui` tests when
+`xvfb-run` is installed; on the laptop, `voxel-app --gui-test` was run on the real display instead.
 
 | ID | Requirement | How it was checked |
 |---|---|---|
