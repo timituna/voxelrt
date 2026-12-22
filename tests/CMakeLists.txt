@@ -19,9 +19,8 @@ vx_add_test_group(rules)
 vx_add_test_group(gpu LABELS gpu)
 vx_add_test_group(render LABELS gpu PROCESSORS 4)
 vx_add_test_group(golden LABELS gpu PROCESSORS 4)
-if(CMAKE_BUILD_TYPE STREQUAL "Debug")
-    # Dev builds only: the validation layer of Ubuntu 24.04 (1.3.275) rewrites the optimised release
-    # shader into one that never terminates. The same shader is fine with every other validation level.
+option(VX_TEST_GPU_ASSISTED "Also test with GPU-assisted validation; see docs/v1-notes.md for where that works" OFF)
+if(VX_TEST_GPU_ASSISTED)
     vx_add_test_group(gpu_assisted LABELS gpu PROCESSORS 4)
 endif()
 

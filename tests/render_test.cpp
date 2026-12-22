@@ -304,6 +304,36 @@ VX_TEST("render.empty_world") { // no camera, no model, no lights: sky only, no 
     });
 }
 
+// A model the GPU cannot hold must be reported, not crash, and must not affect the next one (design 7.1).
+VX_TEST("render.unsupported_model_is_reported") {
+    withGpu([](gpu::Context& context) {
+        World world;
+        const auto show = [&](glm::uvec3 dims) {
+            const Uuid model = generateUuid(), entity = generateUuid();
+            VoxelModel voxels = makeVoxelModel(dims);
+            applySetVoxels(voxels, std::vector<VoxelEdit>{{4, 4, 4, 1}, {5, 4, 4, 1}, {4, 5, 4, 1}});
+            world.assets().create(std::move(voxels), {.id = model, .name = "model", .source = {}, .modified = false});
+            apply(world, CreateEntity{entity, {Name{"Model"}, Transform{}, VoxelModelRef{model}}});
+            return entity;
+        };
+        apply(world, CreateEntity{generateUuid(), {Name{"Camera"}, Transform{{5, 5, 15}, {1, 0, 0, 0}, 1.0f}, Camera{}, ActiveCamera{}}});
+        apply(world, CreateEntity{generateUuid(), {Name{"Sky"}, Environment{{0.2f, 0.4f, 0.9f}, {0.9f, 0.9f, 0.9f}, 0.5f}}});
+        Session session(context, kSmall);
+        const std::vector<uint8_t> empty = session.image(world, 2);
+
+        const Uuid tooLarge = show({context.limits().maxImageDimension3D + 1, 32, 32});
+        std::puts("        (the next error is expected)");
+        std::fflush(stdout);
+        CHECK(session.image(world, 2) == empty);
+        CHECK(!session.renderer().problem().empty());
+
+        apply(world, DestroyEntity{tooLarge});
+        show(glm::uvec3(32));
+        CHECK(session.image(world, 2) != empty);
+        CHECK(session.renderer().problem().empty());
+    });
+}
+
 VX_TEST("gpu_assisted.test_scene") { // slow: checks shader accesses on the GPU as well
     withGpu(
         [](gpu::Context& context) {

@@ -1,5 +1,5 @@
 # Builds and tests on both supported distributions. Rendering runs on lavapipe (software Vulkan) with
-# synchronization validation, and dev builds also with GPU-assisted validation.
+# synchronization validation. One job adds GPU-assisted validation (docs/v1-notes.md says why only one).
 name: CI
 
 on:
@@ -24,7 +24,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { image: "ubuntu:24.04", compiler: gcc, preset: dev }
+          - { image: "ubuntu:24.04", compiler: gcc, preset: dev, options: "-DVX_TEST_GPU_ASSISTED=ON" }
           - { image: "ubuntu:24.04", compiler: clang, preset: dev }
           - { image: "fedora:45", compiler: gcc, preset: dev }
           - { image: "fedora:45", compiler: gcc, preset: release }
@@ -44,8 +44,9 @@ jobs:
           $CXX --version | head -1
           cmake --version | head -1
           glslc --version | head -1
+          ls /usr/share/vulkan/icd.d
       - name: Configure
-        run: cmake --preset ${{ matrix.preset }} -DVX_WARNINGS_AS_ERRORS=ON
+        run: cmake --preset ${{ matrix.preset }} -DVX_WARNINGS_AS_ERRORS=ON ${{ matrix.options }}
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }}
       - name: Self-test
