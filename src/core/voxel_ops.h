@@ -10,10 +10,10 @@
 
 namespace vx {
 
-// Allocates an empty model. The capacity is dims rounded up to a power of two per axis.
-VoxelModel makeVoxelModel(glm::uvec3 dims, float cellSize = 1.0f);
+VoxelModel makeVoxelModel(glm::uvec3 dims); // empty; the pivot is the corner of cell (0, 0, 0)
 
-glm::uvec3 capacityFor(glm::uvec3 dims);
+glm::uvec3 capacityFor(glm::uvec3 dims); // rounded up to whole chunks
+inline std::size_t cellCount(glm::uvec3 size) { return std::size_t(size.x) * size.y * size.z; }
 
 inline std::size_t cellIndex(const VoxelModel& m, uint32_t x, uint32_t y, uint32_t z) {
     return x + std::size_t(m.capacity.x) * (y + std::size_t(m.capacity.y) * z);
@@ -25,18 +25,27 @@ inline std::size_t brickIndex(const VoxelModel& m, uint32_t bx, uint32_t by, uin
 inline uint8_t cellAt(const VoxelModel& m, uint32_t x, uint32_t y, uint32_t z) {
     return m.cells[cellIndex(m, x, y, z)];
 }
+inline bool isInside(const VoxelModel& m, glm::ivec3 cell) {
+    return glm::all(glm::greaterThanEqual(cell, glm::ivec3(0))) && glm::all(glm::lessThan(cell, glm::ivec3(m.dims)));
+}
 
-// Recomputes the whole occupancy grid from the cells (after bulk generation or reallocation).
+// Recompute derived data from the cells, after bulk generation.
 void rebuildOccupancy(VoxelModel& model);
+void rebuildDerived(VoxelModel& model); // occupancy and usage
 
-// Updates cells, occupancy and dirty chunks in one place. Edits must be in bounds. Later edits of the
-// same cell win; applying the returned edits restores the previous contents.
-std::vector<VoxelEdit> applySetVoxels(VoxelModel& model, std::span<const VoxelEdit> edits);
+// Updates cells and all derived data in one place. Runs must be in bounds. Later runs win where they
+// overlap; applying the returned runs restores the previous contents.
+std::vector<VoxelRun> applySetVoxels(VoxelModel& model, std::span<const VoxelRun> runs);
 
-// Sets the logical size. Cells cut off by a shrink are cleared and returned; `restored` is written back.
-std::vector<VoxelRun> applyResize(VoxelModel& model, glm::uvec3 dims, std::span<const VoxelRun> restored);
+// Sets the size. Old cell c becomes c + offset, and the pivot moves along, so that everything stays where
+// it is in the world. Returns the cells that no longer fit; `restored` is written into the new grid.
+std::vector<VoxelRun> applyResize(VoxelModel& model, glm::uvec3 dims, glm::ivec3 offset, std::span<const VoxelRun> restored);
 
-// Same logical contents, ignoring capacity and dirty state.
+// A palette slot that no voxel uses and that names no material; 0 = none left.
+uint32_t freeSlot(const VoxelModel& model);
+uint32_t slotOf(const VoxelModel& model, Uuid material); // the first slot with this material; 0 = none
+
+// Same size, pivot, palette and cells.
 bool sameContents(const VoxelModel& a, const VoxelModel& b);
 
 std::size_t countSolidCells(const VoxelModel& model);

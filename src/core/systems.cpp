@@ -8,19 +8,12 @@ namespace vx {
 
 glm::mat4 toMatrix(const Transform& t) {
     glm::mat4 m = glm::mat4_cast(t.rotation);
-    m[0] *= t.scale;
-    m[1] *= t.scale;
-    m[2] *= t.scale;
     m[3] = glm::vec4(t.position, 1.0f);
     return m;
 }
 
 Transform toTransform(const glm::mat4& m) {
-    Transform t;
-    t.position = glm::vec3(m[3]);
-    t.scale = glm::length(glm::vec3(m[0]));
-    t.rotation = glm::normalize(glm::quat_cast(glm::mat3(m) / t.scale));
-    return t;
+    return {glm::vec3(m[3]), glm::normalize(glm::quat_cast(glm::mat3(m)))};
 }
 
 void propagateTransforms(World& world) {
@@ -72,13 +65,17 @@ std::vector<Entity> sceneOrder(const entt::registry& registry) {
     return order;
 }
 
-Entity renderedModel(const World& world) {
-    const entt::registry& registry = world.registry();
-    for (const Entity entity : sceneOrder(registry)) {
-        if (!registry.all_of<VoxelModelRef, Transform>(entity) || registry.all_of<Disabled>(entity)) continue;
-        if (world.assets().find(registry.get<VoxelModelRef>(entity).model).isValid()) return entity;
+glm::mat4 parentMatrix(const entt::registry& registry, Entity entity) {
+    const Hierarchy* h = registry.try_get<Hierarchy>(entity);
+    Uuid up = h ? h->parent : Uuid{};
+    if (up.isNull()) return glm::mat4(1.0f);
+    const auto parents = registry.view<const PersistentId>();
+    for (const Entity candidate : parents) { // no index here: only World has one, and this is called rarely
+        if (parents.get<const PersistentId>(candidate).value != up) continue;
+        const WorldTransform* transform = registry.try_get<WorldTransform>(candidate);
+        return transform ? transform->worldFromLocal : parentMatrix(registry, candidate);
     }
-    return entt::null;
+    return glm::mat4(1.0f);
 }
 
 Entity renderedSun(const World& world) {

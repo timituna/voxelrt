@@ -13,7 +13,7 @@ void drawToolbar(const PanelContext& c) {
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 10.0f);
     float& speed = c.state.camera.speed;
     ImGui::DragFloat("##speed", &speed, std::max(0.1f, speed * 0.01f), 1.0f, 1000.0f, "speed %.0f", ImGuiSliderFlags_AlwaysClamp);
-    ImGui::SetItemTooltip("Camera speed in units per second. Drag to change it, double-click to type.\nHold Shift to move four times as fast.");
+    ImGui::SetItemTooltip("Camera speed in voxels per second. Drag to change it, double-click to type.\nHold Shift to move four times as fast.");
     ImGui::SameLine();
     ImGui::TextDisabled("%u x %u, %u samples", c.frame.renderSize.x, c.frame.renderSize.y, c.frame.samples);
     helpTooltip("The image refines while nothing changes: each frame adds one sample per pixel.\n\n"
@@ -29,8 +29,8 @@ void drawMessages(const PanelContext& c, ImVec2 imageMin, ImVec2 imageMax) {
         c.world.registry().view<const Camera, const ActiveCamera, const Transform>(entt::exclude<Disabled>);
     if (activeCameras.begin() == activeCameras.end()) add("No active camera: select an entity with Camera and Transform and add ActiveCamera.");
     if (!c.frame.renderProblem.empty()) add(c.frame.renderProblem);
-    constexpr double kErrorSeconds = 8.0;
-    if (ImGui::GetTime() - c.state.errorTime < kErrorSeconds) add("Not possible: " + c.state.error);
+    constexpr double kMessageSeconds = 8.0;
+    if (ImGui::GetTime() - c.state.messageTime < kMessageSeconds) add(c.state.message);
     if (text.empty()) return;
 
     const float padding = ImGui::GetFontSize() * 0.6f;

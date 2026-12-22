@@ -15,7 +15,7 @@ std::runtime_error sdlError(const char* what) {
     return std::runtime_error(std::format("{}: {}", what, SDL_GetError()));
 }
 
-// Escape closes the program unless the GUI has a use for it (cancel an edit, close a popup).
+// Does the GUI have a use for Escape (cancel an edit, close a popup)?
 bool guiWantsEscape() {
     if (!ImGui::GetCurrentContext()) return false;
     return ImGui::GetIO().WantTextInput || ImGui::IsAnyItemActive() ||
@@ -83,7 +83,7 @@ Window::Events Window::pollEvents() {
         }
         if (hasGui) ImGui_ImplSDL3_ProcessEvent(&event);
         if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) events.quit = true;
-        if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE && !guiWantsEscape()) events.quit = true;
+        if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE && !guiWantsEscape()) events.escape = true;
     }
     return events;
 }
@@ -106,6 +106,10 @@ float Window::displayScale() const {
 
 void Window::resize(int width, int height) {
     SDL_SetWindowSize(window_, width, height);
+}
+
+void Window::setTitle(const char* title) {
+    SDL_SetWindowTitle(window_, title);
 }
 
 std::vector<const char*> Window::vulkanExtensions() const {

@@ -4,6 +4,7 @@
 #include "app/options.h"
 #include "app/scenes.h"
 #include "core/systems.h"
+#include "core/voxel_ops.h"
 #include "gpu/device_choice.h"
 #include "io/image_io.h"
 #include "render/extract.h"
@@ -98,14 +99,14 @@ VX_TEST("app.extract_respects_disabled_and_scene_order") {
     World world;
     app::buildScene(world, app::SceneKind::Test);
     const Uuid model = entityNamed(world, "Model"), sun = entityNamed(world, "Sun"), camera = entityNamed(world, "Camera");
-    CHECK(extractNow(world).hasCamera && extractNow(world).volume && extractNow(world).instances.size() == 1);
+    CHECK(extractNow(world).hasCamera && extractNow(world).instances.size() == 1);
     CHECK(extractNow(world).scene.sunIntensity > 0.0f && extractNow(world).scene.pointLightCount == 2);
 
     for (const Uuid id : {model, sun, camera}) apply(world, SetComponent{id, Disabled{}});
     const render::SceneView off = extractNow(world);
-    CHECK(!off.hasCamera && !off.volume && off.instances.empty() && off.scene.modelCount == 0);
+    CHECK(!off.hasCamera && off.instances.empty());
     CHECK(off.scene.sunIntensity == 0.0f);
-    CHECK(renderedModel(world) == entt::null && renderedSun(world) == entt::null);
+    CHECK(renderedSun(world) == entt::null);
 
     // Two suns: the enabled one that comes first in the scene is used.
     const Uuid second = generateUuid();
@@ -119,17 +120,44 @@ VX_TEST("app.extract_takes_the_nearest_point_lights") {
     World world;
     apply(world, CreateEntity{generateUuid(), {Name{"Camera"}, Transform{}, Camera{}, ActiveCamera{}}});
     for (int i = 0; i < 7; ++i) // farthest first
-        apply(world, CreateEntity{generateUuid(), {Name{"Light"}, Transform{{0, 0, float(70 - 10 * i)}, {1, 0, 0, 0}, 1.0f}, PointLight{}}});
+        apply(world, CreateEntity{generateUuid(), {Name{"Light"}, Transform{{0, 0, float(70 - 10 * i)}, {1, 0, 0, 0}}, PointLight{}}});
     const render::SceneView view = extractNow(world);
     CHECK(view.scene.pointLightCount == gpu::kMaxPointLights);
     for (uint32_t i = 0; i < gpu::kMaxPointLights; ++i) CHECK(view.pointLights[i].position.z == 10.0f * float(i + 1));
+}
+
+VX_TEST("app.extract_takes_the_nearest_models") { // at most 32 at once; the UI says how many are left out
+    World world;
+    const Uuid model = generateUuid();
+    apply(world, CreateModel{model, "m", encodeModel(makeVoxelModel({4, 4, 4}))});
+    apply(world, CreateEntity{generateUuid(), {Name{"Camera"}, Transform{}, Camera{}, ActiveCamera{}}});
+    for (int i = 40; i-- > 0;)
+        apply(world, CreateEntity{generateUuid(), {Name{"M"}, Transform{{float(100 * i), 0, 0}, {1, 0, 0, 0}}, VoxelModelRef{model}}});
+    const render::SceneView view = extractNow(world);
+    CHECK(view.models.size() == 1 && view.instances.size() == gpu::kMaxModels && view.instancesLeftOut == 40 - gpu::kMaxModels);
+    for (const render::InstanceView& instance : view.instances) CHECK(instance.origin.x < 100.0f * float(gpu::kMaxModels));
+}
+
+VX_TEST("app.models_never_rotate") { // design v2 4.1
+    World world;
+    const Uuid model = generateUuid(), parent = generateUuid();
+    VoxelModel voxels = makeVoxelModel({8, 8, 8});
+    voxels.pivot = {4, 0, 4};
+    apply(world, CreateModel{model, "m", encodeModel(voxels)});
+    const glm::quat quarterTurn = glm::angleAxis(glm::radians(90.0f), glm::vec3(0, 1, 0));
+    apply(world, CreateEntity{parent, {Name{"P"}, Transform{{3, 0, 0}, quarterTurn}}});
+    apply(world, CreateEntity{generateUuid(), {Name{"M"}, Hierarchy{parent, 0}, Transform{{10, 2, 0}, quarterTurn}, VoxelModelRef{model}}});
+    const render::SceneView view = extractNow(world);
+    CHECK(view.instances.size() == 1);
+    const glm::vec3 expected(3 - 4, 2 - 0, -10 - 4); // the position turns with the parent, the cells do not
+    CHECK(glm::distance(view.instances[0].origin, expected) < 1e-4f);
 }
 
 VX_TEST("app.default_scene_is_the_full_volume") { // F1: a 512^3 model
     World world;
     app::buildScene(world, app::SceneKind::Default);
     const render::SceneView view = extractNow(world);
-    CHECK(view.hasCamera && view.volume && view.volume->dims == glm::uvec3(512));
+    CHECK(view.hasCamera && view.models.size() == 1 && view.models[0].dims == glm::uvec3(512));
 }
 
 VX_TEST("app.image_round_trip_and_compare") {

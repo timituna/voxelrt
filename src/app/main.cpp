@@ -2,8 +2,8 @@
 #include "app/headless.h"
 #include "app/options.h"
 #include "app/paths.h"
-#include "app/scenes.h"
 #include "app/self_test.h"
+#include "app/session.h"
 #include "app/settings_control.h"
 #include "core/log.h"
 
@@ -29,19 +29,20 @@ int runHeadless(const Options& options) {
     context->selectDevice(VK_NULL_HANDLE, options.device);
 
     const auto start = std::chrono::steady_clock::now();
-    World world;
-    buildScene(world, options.scene);
+    const std::unique_ptr<Session> session = options.project.empty() ? Session::builtIn(options.scene.value_or(SceneKind::Default))
+                                                                     : Session::open(options.project);
+    for (const std::string& warning : session->warnings()) log::warn("{}", warning);
     const std::chrono::duration<double> buildTime = std::chrono::steady_clock::now() - start;
 
     const glm::uvec2 size = options.size.value_or(glm::uvec2(1280, 720));
-    const HeadlessResult result = renderHeadless(*context, world,
+    const HeadlessResult result = renderHeadless(*context, session->world(),
                                                  {.shaderDir = baseDir() / "shaders",
                                                   .extent = {size.x, size.y},
                                                   .samples = options.samples,
                                                   .settings = headlessSettings(options),
                                                   .debugPrintf = options.debugPrintf});
     io::writePng(options.headlessOutput, result.image);
-    log::info("wrote {} ({} x {}, {} samples; scene built in {:.2f} s)", options.headlessOutput, size.x, size.y,
+    log::info("wrote {} ({} x {}, {} samples; scene ready in {:.2f} s)", options.headlessOutput, size.x, size.y,
               options.samples, buildTime.count());
     for (const PassStatistics& pass : result.passes)
         log::info("GPU {}: median {:.3f} ms, worst {:.3f} ms", pass.name, pass.medianMs, pass.worstMs);

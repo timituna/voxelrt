@@ -5,7 +5,8 @@
 
 struct GridHit {
     float t;
-    uint material;
+    uint slot;     // palette slot
+    ivec3 cell;
     vec3 normal;   // axis-aligned, in grid space
 };
 
@@ -18,7 +19,7 @@ vec3 minAxis(vec3 v) {
 // Walks the ray o + t*d through a grid of unit cells spanning [0, dims). `d` need not be normalized,
 // and t keeps the caller's units. Distances are always computed from the ray origin, never summed up,
 // so there is no drift. Returns false if nothing is hit in [0, tMax] or maxSteps runs out.
-bool traceGrid(vec3 o, vec3 d, ivec3 dims, float tMax, uint maxSteps, out GridHit hit) {
+bool traceGrid(uint image, vec3 o, vec3 d, ivec3 dims, float tMax, uint maxSteps, out GridHit hit) {
     const vec3 safe = vec3(abs(d.x) < 1e-20 ? 1e-20 : d.x,
                            abs(d.y) < 1e-20 ? 1e-20 : d.y,
                            abs(d.z) < 1e-20 ? 1e-20 : d.z);
@@ -49,14 +50,15 @@ bool traceGrid(vec3 o, vec3 d, ivec3 dims, float tMax, uint maxSteps, out GridHi
         const ivec3 here = cell / int(kBrick);
         if (here != brick) {
             brick = here;
-            occupied = texelFetch(voxelOccupancy, brick, 0).r != 0u;
+            occupied = texelFetch(voxelOccupancy[nonuniformEXT(image)], brick, 0).r != 0u;
         }
 
         if (occupied) {
-            const uint material = texelFetch(voxelCells, cell, 0).r;
-            if (material != 0u) {
+            const uint slot = texelFetch(voxelCells[nonuniformEXT(image)], cell, 0).r;
+            if (slot != 0u) {
                 hit.t = t;
-                hit.material = material;
+                hit.slot = slot;
+                hit.cell = cell;
                 hit.normal = -axis * vec3(stepDir);
                 return true;
             }
@@ -80,14 +82,13 @@ bool traceGrid(vec3 o, vec3 d, ivec3 dims, float tMax, uint maxSteps, out GridHi
 }
 
 bool traceModel(uint index, Ray ray, float tMax, out GridHit hit) {
-    // The direction is not renormalized, so t stays a world-space distance under any model scale.
-    const float toCells = 1.0 / models[index].cellSize;
-    const vec3 o = (models[index].localFromWorld * vec4(ray.origin, 1.0)).xyz * toCells;
-    const vec3 d = (models[index].localFromWorld * vec4(ray.dir, 0.0)).xyz * toCells;
-    return traceGrid(o, d, ivec3(models[index].dims), tMax, scene.maxSteps, hit);
+    const vec3 o = (models[index].localFromWorld * vec4(ray.origin, 1.0)).xyz;
+    const vec3 d = (models[index].localFromWorld * vec4(ray.dir, 0.0)).xyz;
+    return traceGrid(models[index].imageIndex, o, d, ivec3(models[index].dims), tMax, scene.maxSteps, hit);
 }
 
-// Nearest hit over all models. v1 has one; v2 only makes modelCount larger.
+// Nearest hit over all models. traceGrid leaves at once when the ray misses the model's box or enters it
+// behind the nearest hit so far. On ties the first model wins, so their order is stable (design v2 6.1).
 bool traceScene(Ray ray, float tMax, out Hit hit) {
     bool found = false;
     vec3 gridNormal = vec3(0.0);
@@ -98,18 +99,16 @@ bool traceScene(Ray ray, float tMax, out Hit hit) {
         found = true;
         hit.t = candidate.t;
         hit.model = m;
-        hit.material = candidate.material;
+        hit.slot = candidate.slot;
+        hit.cell = candidate.cell;
         gridNormal = candidate.normal;
     }
     if (!found) return false;
 
-    const vec3 worldNormal = (models[hit.model].worldFromLocal * vec4(gridNormal, 0.0)).xyz;
-    const float scale = length(worldNormal);   // uniform scale: the length of any transformed unit axis
-    hit.normal = worldNormal / scale;
-    hit.cellWorld = scale * models[hit.model].cellSize;
+    hit.normal = (models[hit.model].worldFromLocal * vec4(gridNormal, 0.0)).xyz;
     hit.position = ray.origin + hit.t * ray.dir;
     const vec3 magnitude = abs(hit.position) + abs(ray.origin);
-    const float bias = 2e-3 * hit.cellWorld + 1e-6 * (magnitude.x + magnitude.y + magnitude.z);
+    const float bias = 2e-3 + 1e-6 * (magnitude.x + magnitude.y + magnitude.z);
     hit.rayOrigin = hit.position + hit.normal * bias;
     return true;
 }

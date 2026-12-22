@@ -1,5 +1,5 @@
 # Everything of the app except main.cpp, so that vx_tests can use the same scenes and headless path.
-add_library(vx_app_support STATIC headless.cpp options.cpp scenes.cpp self_test.cpp settings_control.cpp)
+add_library(vx_app_support STATIC headless.cpp options.cpp scenes.cpp self_test.cpp session.cpp settings_control.cpp)
 target_link_libraries(vx_app_support PUBLIC vx_core vx_gpu vx_render vx_io)
 target_compile_definitions(vx_app_support PRIVATE VX_VERSION="${PROJECT_VERSION}")
 vx_set_warnings(vx_app_support)

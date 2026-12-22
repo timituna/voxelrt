@@ -10,41 +10,44 @@
 namespace vx::editor {
 namespace {
 
-// The model of the selected entity, or else the one on screen.
+// The model of the selected entity.
 Uuid modelToEdit(const PanelContext& c) {
-    const entt::registry& registry = c.world.registry();
-    for (const Entity entity : {c.world.find(c.state.selection), renderedModel(c.world)}) {
-        if (entity == entt::null) continue;
-        const VoxelModelRef* ref = registry.try_get<VoxelModelRef>(entity);
-        if (ref && c.world.assets().find(ref->model).isValid()) return ref->model;
-    }
-    return {};
+    const Entity entity = c.world.find(c.state.selection);
+    const VoxelModelRef* ref = entity == entt::null ? nullptr : c.world.registry().try_get<VoxelModelRef>(entity);
+    return ref ? ref->model : Uuid{};
 }
 
-void swatchTooltip(int index, const gpu::Material& m) {
+const MaterialAsset& materialIn(const PanelContext& c, const VoxelModel& model, int slot) {
+    const AssetTable<MaterialAsset>& materials = c.world.assets().materials;
+    const MaterialAsset* material = materials.get(model.palette[std::size_t(slot)]);
+    return material ? *material : *materials.get(kDefaultMaterial);
+}
+
+void swatchTooltip(int index, const MaterialAsset& m) {
     if (!ImGui::BeginItemTooltip()) return;
     ImGui::Text("Material %d", index);
     ImGui::TextDisabled("roughness %.2f, metallic %.0f%%, emission %.1f", m.roughness, m.metallic * 100.0f, m.emission);
     ImGui::EndTooltip();
 }
 
-void drawPalette(const VoxelModel& model, int& material) {
+void drawPalette(const PanelContext& c, const VoxelModel& model, int& material) {
     const float size = ImGui::GetFrameHeight() * 1.15f;
     const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
-    for (int i = 1; i < int(gpu::kMaterialCount); ++i) {
+    for (int i = 1; i < int(gpu::kPaletteSize); ++i) {
+        if (model.palette[std::size_t(i)].isNull()) continue;
         ImGui::PushID(i);
         const bool selected = i == material;
         ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, selected ? 2.0f : 0.0f);
         ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(1, 1, 1, 1));
-        if (ImGui::ColorButton("##swatch", toImGui(model.palette[std::size_t(i)].albedo),
+        if (ImGui::ColorButton("##swatch", toImGui(materialIn(c, model, i).albedo),
                                ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoDragDrop, ImVec2(size, size)))
             material = i;
         ImGui::PopStyleColor();
         ImGui::PopStyleVar();
-        swatchTooltip(i, model.palette[std::size_t(i)]);
+        swatchTooltip(i, materialIn(c, model, i));
         ImGui::PopID();
         const float next = ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + size;
-        if (next < right && i + 1 < int(gpu::kMaterialCount)) ImGui::SameLine();
+        if (next < right && i + 1 < int(gpu::kPaletteSize)) ImGui::SameLine();
     }
 }
 
@@ -61,17 +64,17 @@ void drawEditing(const PanelContext& c, Uuid id, const VoxelModel& model) {
     if (current == 0) ImGui::TextDisabled("nothing");
     else {
         const float size = ImGui::GetTextLineHeight();
-        ImGui::ColorButton("##current", toImGui(model.palette[current].albedo), ImGuiColorEditFlags_NoTooltip, ImVec2(size, size));
+        ImGui::ColorButton("##current", toImGui(materialIn(c, model, current).albedo), ImGuiColorEditFlags_NoTooltip, ImVec2(size, size));
         ImGui::SameLine();
         ImGui::Text("material %d", int(current));
     }
 
     rowLabel("material");
     ImGui::Text("%d", tool.material);
-    drawPalette(model, tool.material);
+    drawPalette(c, model, tool.material);
 
     const auto edit = [&](uint8_t material) {
-        c.emit(SetVoxels{id, {{uint16_t(p.x), uint16_t(p.y), uint16_t(p.z), material}}});
+        c.act(material ? "Place voxel" : "Erase voxel", {SetVoxels{id, {{uint16_t(p.x), uint16_t(p.y), uint16_t(p.z), material}}}});
     };
     const float half = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
     ImGui::BeginDisabled(current == tool.material);
@@ -95,7 +98,7 @@ void drawResize(const PanelContext& c, Uuid id, const VoxelModel& model) {
     ImGui::InputInt3("##dims", &tool.newDims.x);
     tool.newDims = glm::clamp(tool.newDims, glm::ivec3(1), glm::ivec3(int(kMaxModelDim)));
     const glm::uvec3 wanted(tool.newDims);
-    const glm::uvec3 capacity = glm::max(model.capacity, capacityFor(wanted));
+    const glm::uvec3 capacity = capacityFor(wanted);
     const auto mebibytes = [](glm::uvec3 v) { return static_cast<double>(std::size_t(v.x) * v.y * v.z) / (1024.0 * 1024.0); };
     ImGui::TextDisabled("allocated %u x %u x %u, %.2f MiB", model.capacity.x, model.capacity.y, model.capacity.z,
                         mebibytes(model.capacity));
@@ -106,7 +109,7 @@ void drawResize(const PanelContext& c, Uuid id, const VoxelModel& model) {
     if (ImGui::Button("Resize", ImVec2(-FLT_MIN, 0))) {
         // Losing voxels or reallocating is always an explicit decision (design 5.7).
         if (shrinks || grows) ImGui::OpenPopup("Resize model");
-        else c.emit(ResizeModel{id, wanted, {}});
+        else c.act("Resize model", {ResizeModel{.model = id, .dims = wanted}});
     }
     ImGui::EndDisabled();
 
@@ -116,7 +119,7 @@ void drawResize(const PanelContext& c, Uuid id, const VoxelModel& model) {
         if (grows) ImGui::BulletText("The model is reallocated: %.0f MiB of CPU and GPU memory.", mebibytes(capacity));
         ImGui::Spacing();
         if (ImGui::Button("Resize")) {
-            c.emit(ResizeModel{id, wanted, {}});
+            c.act("Resize model", {ResizeModel{.model = id, .dims = wanted}});
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
@@ -130,13 +133,11 @@ void drawResize(const PanelContext& c, Uuid id, const VoxelModel& model) {
 void drawVoxelPanel(const PanelContext& c) {
     if (ImGui::Begin(kVoxelWindow)) {
         const Uuid id = modelToEdit(c);
-        const AssetHandle<VoxelModel> handle = c.world.assets().find(id);
-        const VoxelModel* model = c.world.assets().get(handle);
+        const VoxelModel* model = c.world.assets().models.get(id);
         if (!model) {
-            ImGui::TextDisabled("No voxel model in the scene.");
+            ImGui::TextDisabled("Select an entity with a voxel model.");
         } else {
-            const AssetInfo& info = *c.world.assets().info(handle);
-            ImGui::Text("%s%s", info.name.c_str(), info.modified ? " *" : "");
+            ImGui::TextUnformatted(c.world.assets().models.info(id)->name.c_str());
             ImGui::SameLine();
             ImGui::TextDisabled("%u x %u x %u", model->dims.x, model->dims.y, model->dims.z);
             drawEditing(c, id, *model);

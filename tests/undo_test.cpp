@@ -1,0 +1,149 @@
+// The undo history (design v2 5.2).
+#include "world_state.h"
+
+using namespace vx;
+using namespace vxtest;
+
+namespace {
+
+struct Fixture {
+    World world;
+    UndoStack history;
+    Uuid model = addModel(world, {40, 40, 40});
+    Uuid entity = addEntity(world, "thing", {Transform{}});
+
+    void perform(Edit edit) {
+        const std::string error = history.perform(world, edit);
+        CHECK_MSG(error.empty(), "{}", error);
+    }
+    void move(float x, uint64_t gesture) {
+        perform({"Move", {SetComponent{entity, Transform{{x, 0, 0}, {1, 0, 0, 0}}}}, gesture, true});
+    }
+};
+
+} // namespace
+
+VX_TEST("undo.random_sessions_go_back_and_forth") {
+    for (const uint32_t seed : {11u, 12u, 13u}) {
+        Fixture f;
+        RandomCommands commands(f.world, seed);
+        std::vector<WorldState> states{capture(f.world)};
+        std::mt19937 rng(seed);
+        while (states.size() < 120) {
+            Edit edit{"step", {}, 0, true};
+            for (uint32_t i = 0; i <= rng() % 3; ++i) edit.commands.push_back(commands.next());
+            const bool ok = f.history.perform(f.world, edit).empty();
+            const WorldState now = capture(f.world);
+            if (ok) states.push_back(now);
+            else CHECK(now == states.back()); // all or nothing
+        }
+        for (std::size_t i = states.size() - 1; i-- > 0;) {
+            f.history.undo(f.world);
+            CHECK_MSG(capture(f.world) == states[i], "undo to step {} of seed {}", i, seed);
+        }
+        CHECK(!f.history.canUndo());
+        for (std::size_t i = 1; i < states.size(); ++i) {
+            f.history.redo(f.world);
+            CHECK_MSG(capture(f.world) == states[i], "redo to step {} of seed {}", i, seed);
+        }
+        CHECK(!f.history.canRedo());
+    }
+}
+
+VX_TEST("undo.a_gesture_is_one_step") {
+    Fixture f;
+    const WorldState start = capture(f.world);
+    for (int i = 1; i <= 100; ++i) f.move(float(i), 7);
+    CHECK(f.history.stepCount() == 1);
+    const std::size_t bytes = f.history.memoryUsed();
+    for (int i = 1; i <= 100; ++i) f.move(float(i), 7);
+    CHECK(f.history.memoryUsed() == bytes); // only the first old value is kept
+    f.move(5, 8); // another drag
+    f.move(6, 0); // no drag
+    f.move(7, 0);
+    CHECK(f.history.stepCount() == 4);
+    for (int i = 0; i < 4; ++i) f.history.undo(f.world);
+    CHECK(capture(f.world) == start);
+
+    // A stroke: many voxel edits, some over the same cells.
+    for (uint16_t i = 0; i < 30; ++i) f.perform({"Paint", {SetVoxels{f.model, {{i, 0, 0, uint8_t(1 + i % 3), 5}}}}, 9, true});
+    CHECK(f.history.stepCount() == 1 && f.history.undoName() == "Paint");
+    f.history.undo(f.world);
+    CHECK(capture(f.world) == start);
+
+    // After an undo the same gesture must not continue the old step.
+    f.move(1, 10);
+    f.history.undo(f.world);
+    f.move(2, 10);
+    CHECK(f.history.stepCount() == 1);
+    f.history.undo(f.world);
+    CHECK(capture(f.world) == start);
+}
+
+VX_TEST("undo.new_edits_drop_the_redo_steps") {
+    Fixture f;
+    f.move(1, 0);
+    f.move(2, 0);
+    f.history.undo(f.world);
+    CHECK(f.history.canRedo());
+    f.perform({"Rename", {RenameAsset{f.model, "x"}}, 0, true});
+    CHECK(!f.history.canRedo() && f.history.stepCount() == 2 && f.history.undoName() == "Rename");
+}
+
+VX_TEST("undo.camera_moves_are_not_steps") {
+    Fixture f;
+    f.move(1, 0);
+    f.history.undo(f.world);
+    f.perform({"Move camera", {SetComponent{f.entity, Transform{{9, 9, 9}, {1, 0, 0, 0}}}}, 0, false});
+    CHECK(f.history.canRedo() && !f.history.canUndo()); // looking around does not cost the redo steps
+    CHECK(!f.history.hasUnsavedChanges());
+}
+
+VX_TEST("undo.rejected_edits_leave_no_trace") {
+    Fixture f;
+    const WorldState start = capture(f.world);
+    const std::string error = f.history.perform(
+        f.world, {"Bad", {RenameAsset{f.model, "changed"}, SetVoxels{f.model, {{0, 0, 0, 1}}}, DestroyEntity{generateUuid()}}, 0, true});
+    CHECK(!error.empty() && capture(f.world) == start && f.history.stepCount() == 0 && !f.history.hasUnsavedChanges());
+}
+
+VX_TEST("undo.knows_whether_there_are_unsaved_changes") {
+    Fixture f;
+    CHECK(!f.history.hasUnsavedChanges());
+    f.move(1, 1);
+    CHECK(f.history.hasUnsavedChanges());
+    f.history.undo(f.world);
+    CHECK(!f.history.hasUnsavedChanges()); // back at the saved state
+    f.history.redo(f.world);
+    f.history.markSaved();
+    CHECK(!f.history.hasUnsavedChanges());
+    f.move(2, 5);
+    f.history.undo(f.world);
+    CHECK(!f.history.hasUnsavedChanges());
+    f.move(3, 6);
+    f.history.markSaved();
+    f.move(4, 6); // the same drag goes on after saving
+    CHECK(f.history.stepCount() == 2 && f.history.hasUnsavedChanges());
+    f.history.undo(f.world); // to before the drag, which is not what was saved
+    CHECK(f.history.hasUnsavedChanges());
+    f.history.markSaved();
+    f.history.markUnsaved();
+    CHECK(f.history.hasUnsavedChanges());
+}
+
+VX_TEST("undo.memory_is_limited") {
+    World world;
+    const Uuid model = addModel(world, {64, 64, 64});
+    UndoStack history(200'000);
+    for (int step = 0; step < 100; ++step) {
+        SetVoxels noise{model, {}};
+        for (uint16_t i = 0; i < 2000; ++i)
+            noise.runs.push_back({uint16_t(i % 64), uint16_t(i / 64), uint16_t(step % 64), uint8_t(1 + (i + step) % 9)});
+        CHECK(history.perform(world, {"Noise", {noise}, 0, true}).empty());
+        CHECK(history.memoryUsed() <= 200'000 || history.stepCount() == 1);
+    }
+    CHECK(history.stepCount() > 1 && history.stepCount() < 100);
+    while (history.canUndo()) history.undo(world); // the steps that are left still work
+    while (history.canRedo()) history.redo(world);
+    CHECK(countSolidCells(modelOf(world, model)) == 64u * 2000u);
+}

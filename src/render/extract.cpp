@@ -4,9 +4,8 @@
 #include "core/world.h"
 
 #include <algorithm>
+#include <unordered_map>
 #include <utility>
-
-#include <glm/gtc/matrix_transform.hpp>
 
 namespace vx::render {
 namespace {
@@ -67,30 +66,61 @@ void extractPointLights(const entt::registry& registry, SceneView& view) {
     view.scene.pointLightCount = static_cast<uint32_t>(count);
 }
 
-// v1 shows one model: the first enabled one in scene order. v2 (G6) turns this into a loop.
-void extractModel(World& world, SceneView& view) {
-    const entt::registry& registry = world.registry();
-    const Entity entity = renderedModel(world);
-    if (entity == entt::null) return;
-    const Uuid asset = registry.get<VoxelModelRef>(entity).model;
-    VoxelModel& model = *world.assets().get(world.assets().find(asset));
+void extractMaterials(const World& world, SceneView& view) {
+    world.assets().materials.forEach([&](AssetHandle<MaterialAsset> handle, const AssetInfo&, const MaterialAsset& m) {
+        if (view.materials.size() <= handle.index) view.materials.resize(handle.index + 1);
+        view.materials[handle.index] = {.albedo = m.albedo, .roughness = m.roughness, .metallic = m.metallic,
+                                        .emission = m.emission, .transmission = m.transmission, .tintDistance = m.tintDistance};
+    });
+}
 
-    // Local space for the GPU starts at the corner of cell (0,0,0), so the pivot is folded in here.
-    gpu::ModelInstance instance{};
-    instance.worldFromLocal = glm::translate(worldMatrix(registry, entity), -model.pivot);
-    instance.localFromWorld = glm::inverse(instance.worldFromLocal);
-    instance.dims = model.dims;
-    instance.cellSize = model.cellSize;
-    std::copy(model.palette.begin(), model.palette.end(), instance.palette);
-    view.instances.push_back(instance);
-    view.scene.modelCount = 1;
+void extractModels(World& world, SceneView& view) {
+    const Assets& assets = world.assets();
+    const uint32_t defaultMaterial = assets.materials.find(kDefaultMaterial).index;
+    std::unordered_map<Uuid, uint32_t> indexOf;
+    assets.models.forEach([&](AssetHandle<VoxelModel> handle, const AssetInfo& info, const VoxelModel& model) {
+        if (info.missing) return;
+        indexOf.emplace(info.id, static_cast<uint32_t>(view.models.size()));
+        ModelView& out = view.models.emplace_back();
+        out.asset = info.id;
+        out.capacity = model.capacity;
+        out.dims = model.dims;
+        out.cells = model.cells;
+        out.occupancy = model.occupancy;
+        out.dirtyChunks = world.takeDirtyChunks(handle);
+        out.materials.fill(defaultMaterial);
+        for (uint32_t slot = 1; slot < gpu::kPaletteSize; ++slot) {
+            if (model.palette[slot].isNull()) continue;
+            const AssetHandle<MaterialAsset> material = assets.materials.find(model.palette[slot]);
+            if (material.isValid()) out.materials[slot] = material.index;
+        }
+    });
 
-    view.volume = VolumeView{.asset = asset,
-                             .capacity = model.capacity,
-                             .dims = model.dims,
-                             .cells = model.cells,
-                             .occupancy = model.occupancy,
-                             .dirtyChunks = std::exchange(model.dirtyChunks, {})};
+    struct Candidate {
+        float distance;
+        InstanceView instance;
+    };
+    std::vector<Candidate> candidates;
+    for (const auto [entity, id, ref, transform] :
+         world.registry().view<const PersistentId, const VoxelModelRef, const WorldTransform>(entt::exclude<Disabled>).each()) {
+        const auto model = indexOf.find(ref.model);
+        if (model == indexOf.end()) continue;
+        // Only the position counts: models do not rotate, even below a rotated parent (design v2 4.1).
+        const glm::vec3 origin = glm::vec3(transform.worldFromLocal[3]) - glm::vec3(assets.models.get(ref.model)->pivot);
+        const glm::vec3 nearest = glm::clamp(view.camera.position, origin, origin + glm::vec3(view.models[model->second].dims));
+        candidates.push_back({glm::distance(nearest, view.camera.position), {id.value, model->second, origin}});
+    }
+    if (candidates.size() > gpu::kMaxModels) {
+        std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
+            return std::pair(a.distance, a.instance.entity) < std::pair(b.distance, b.instance.entity);
+        });
+        view.instancesLeftOut = static_cast<uint32_t>(candidates.size()) - gpu::kMaxModels;
+        candidates.resize(gpu::kMaxModels);
+    }
+    for (const Candidate& candidate : candidates) view.instances.push_back(candidate.instance);
+    // A stable order: where two models touch or overlap, the first one wins, also after a reload.
+    std::sort(view.instances.begin(), view.instances.end(),
+              [](const InstanceView& a, const InstanceView& b) { return a.entity < b.entity; });
 }
 
 } // namespace
@@ -100,7 +130,8 @@ SceneView extract(World& world) {
     extractCamera(world.registry(), view);
     extractEnvironment(world, view.scene);
     extractPointLights(world.registry(), view);
-    extractModel(world, view);
+    extractMaterials(world, view);
+    extractModels(world, view);
     return view;
 }
 

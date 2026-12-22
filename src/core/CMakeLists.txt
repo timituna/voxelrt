@@ -1,8 +1,9 @@
 # vx_core: plain C++ plus glm and EnTT, nothing else (design 3.3, 4.2).
 add_library(vx_core STATIC
-    assets.cpp
     log.cpp
+    model_codec.cpp
     systems.cpp
+    undo.cpp
     uuid.cpp
     voxel_ops.cpp
     world.cpp)

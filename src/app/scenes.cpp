@@ -3,7 +3,6 @@
 #include "core/voxel_ops.h"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <stdexcept>
 #include <thread>
@@ -19,26 +18,29 @@ enum Voxel : uint8_t {
     kBrick, kGold, kSteel, kLamp, kWhite, kRed, kBlue
 };
 
-std::array<gpu::Material, gpu::kMaterialCount> makePalette() {
-    std::array<gpu::Material, gpu::kMaterialCount> p{};
-    //           albedo                 roughness metallic emission
-    p[kGrass] = {{0.16f, 0.32f, 0.07f}, 0.95f, 0.0f, 0.0f};
-    p[kDirt] = {{0.25f, 0.15f, 0.08f}, 1.0f, 0.0f, 0.0f};
-    p[kStone] = {{0.30f, 0.30f, 0.31f}, 0.85f, 0.0f, 0.0f};
-    p[kSnow] = {{0.85f, 0.88f, 0.92f}, 0.6f, 0.0f, 0.0f};
-    p[kSand] = {{0.60f, 0.48f, 0.28f}, 0.9f, 0.0f, 0.0f};
-    p[kWater] = {{0.03f, 0.14f, 0.24f}, 0.08f, 0.0f, 0.0f};
-    p[kWood] = {{0.22f, 0.12f, 0.06f}, 0.8f, 0.0f, 0.0f};
-    p[kLeaves] = {{0.08f, 0.24f, 0.05f}, 0.9f, 0.0f, 0.0f};
-    p[kBrick] = {{0.48f, 0.16f, 0.10f}, 0.8f, 0.0f, 0.0f};
-    p[kGold] = {{1.00f, 0.72f, 0.29f}, 0.25f, 1.0f, 0.0f};
-    p[kSteel] = {{0.56f, 0.57f, 0.58f}, 0.35f, 1.0f, 0.0f};
-    p[kLamp] = {{1.00f, 0.62f, 0.25f}, 1.0f, 0.0f, 6.0f};
-    p[kWhite] = {{0.80f, 0.80f, 0.80f}, 0.7f, 0.0f, 0.0f};
-    p[kRed] = {{0.60f, 0.05f, 0.05f}, 0.4f, 0.0f, 0.0f};
-    p[kBlue] = {{0.06f, 0.14f, 0.55f}, 0.4f, 0.0f, 0.0f};
-    return p;
-}
+struct NamedMaterial {
+    const char* name;
+    MaterialAsset value;
+};
+// In the order of Voxel: material i fills palette slot i + 1.
+const NamedMaterial kMaterials[]{
+    //          albedo                 roughness metallic emission
+    {"Grass", {{0.16f, 0.32f, 0.07f}, 0.95f, 0.0f, 0.0f}},
+    {"Dirt", {{0.25f, 0.15f, 0.08f}, 1.0f, 0.0f, 0.0f}},
+    {"Stone", {{0.30f, 0.30f, 0.31f}, 0.85f, 0.0f, 0.0f}},
+    {"Snow", {{0.85f, 0.88f, 0.92f}, 0.6f, 0.0f, 0.0f}},
+    {"Sand", {{0.60f, 0.48f, 0.28f}, 0.9f, 0.0f, 0.0f}},
+    {"Water", {{0.03f, 0.14f, 0.24f}, 0.08f, 0.0f, 0.0f}},
+    {"Wood", {{0.22f, 0.12f, 0.06f}, 0.8f, 0.0f, 0.0f}},
+    {"Leaves", {{0.08f, 0.24f, 0.05f}, 0.9f, 0.0f, 0.0f}},
+    {"Brick", {{0.48f, 0.16f, 0.10f}, 0.8f, 0.0f, 0.0f}},
+    {"Gold", {{1.00f, 0.72f, 0.29f}, 0.25f, 1.0f, 0.0f}},
+    {"Steel", {{0.56f, 0.57f, 0.58f}, 0.35f, 1.0f, 0.0f}},
+    {"Lamp", {{1.00f, 0.62f, 0.25f}, 1.0f, 0.0f, 6.0f}},
+    {"White", {{0.80f, 0.80f, 0.80f}, 0.7f, 0.0f, 0.0f}},
+    {"Red", {{0.60f, 0.05f, 0.05f}, 0.4f, 0.0f, 0.0f}},
+    {"Blue", {{0.06f, 0.14f, 0.55f}, 0.4f, 0.0f, 0.0f}},
+};
 
 // ---- shape helpers (write cells directly: the model is not registered yet) ----------------------
 
@@ -102,8 +104,7 @@ int terrainHeight(int x, int z) {
 
 VoxelModel buildTerrain(uint32_t dim) {
     VoxelModel m = makeVoxelModel(glm::uvec3(dim));
-    m.palette = makePalette();
-    m.pivot = {static_cast<float>(dim) * 0.5f, 0.0f, static_cast<float>(dim) * 0.5f};
+    m.pivot = {int(dim) / 2, 0, int(dim) / 2};
 
     std::vector<int> heights(std::size_t(dim) * dim);
     const auto buildSlices = [&](uint32_t begin, uint32_t end) {
@@ -176,16 +177,14 @@ VoxelModel buildTerrain(uint32_t dim) {
     box(m, {248, base + 5, 248}, {16, 6, 16}, kSteel);
     sphere(m, {256.0f, float(base) + 20.0f, 256.0f}, 9.5f, kGold);
 
-    rebuildOccupancy(m);
+    rebuildDerived(m);
     return m;
 }
 
 // Small, quick to render, and touches every feature the golden images should guard.
 VoxelModel buildTestModel() {
-    VoxelModel m = makeVoxelModel({48, 40, 56}); // not a power of two, on purpose
-    m.palette = makePalette();
-    m.cellSize = 0.5f;
-    m.pivot = {12.0f, 0.0f, 14.0f};
+    VoxelModel m = makeVoxelModel({48, 40, 56}); // not whole chunks, on purpose
+    m.pivot = {24, 0, 28};
     box(m, {0, 0, 0}, {48, 2, 56}, kWhite);
     for (int i = 0; i < 12; ++i)
         for (int k = 0; k < 14; ++k)
@@ -199,68 +198,172 @@ VoxelModel buildTestModel() {
     box(m, {0, 2, 0}, {48, 24, 2}, kBlue);
     box(m, {18, 10, 0}, {10, 8, 2}, kAir); // a window in the back wall
     put(m, 24, 2, 45, kSteel);             // a single voxel
-    rebuildOccupancy(m);
+    rebuildDerived(m);
     return m;
 }
 
-// ---- entities -----------------------------------------------------------------------------------
+// ---- entities and assets ------------------------------------------------------------------------
 
+// Fills a World through commands. Built-in scenes get fixed ids, so that they look exactly the same every
+// time (overlapping models are ordered by id); real projects get random ones.
 class SceneBuilder {
 public:
-    explicit SceneBuilder(World& world) : world_(world) {}
+    explicit SceneBuilder(World& world, bool fixedIds = true) : world_(world), fixedIds_(fixedIds) {}
 
     Uuid add(const char* name, std::vector<AnyComponent> components, Uuid parent = {}) {
-        const Uuid id = generateUuid();
+        const Uuid id = nextId();
         components.insert(components.begin(), {Name{name}, Hierarchy{parent, order_++}});
-        const ApplyResult result = world_.apply(CreateEntity{id, std::move(components)});
-        if (!result.ok) throw std::logic_error("built-in scene: " + result.error);
+        apply(CreateEntity{id, std::move(components)});
+        return id;
+    }
+    Uuid material(const NamedMaterial& material) {
+        const Uuid id = nextId();
+        apply(CreateMaterial{id, material.name, material.value});
+        return id;
+    }
+    void addAllMaterials() {
+        for (const NamedMaterial& m : kMaterials) materials_.push_back(material(m));
+    }
+    Uuid model(VoxelModel model, const char* name) { // with material i in slot i + 1
+        const Uuid id = nextId();
+        for (std::size_t i = 0; i < materials_.size(); ++i) model.palette[i + 1] = materials_[i];
+        apply(CreateModel{id, name, encodeModel(model)});
         return id;
     }
 
 private:
+    Uuid nextId() { return fixedIds_ ? Uuid{0x5ce9e00000004000ull, 0x8000000000000000ull + ++lastId_} : generateUuid(); }
+    void apply(const Command& command) {
+        const ApplyResult result = world_.apply(command);
+        if (!result.ok) throw std::logic_error("built-in scene: " + result.error);
+    }
+
     World& world_;
+    bool fixedIds_;
+    uint64_t lastId_ = 0;
     uint32_t order_ = 0;
+    std::vector<Uuid> materials_;
 };
 
 Transform lookingAt(glm::vec3 position, glm::vec3 target) {
-    return {position, glm::quatLookAt(glm::normalize(target - position), glm::vec3(0, 1, 0)), 1.0f};
+    return {position, glm::quatLookAt(glm::normalize(target - position), glm::vec3(0, 1, 0))};
 }
-
-Uuid registerModel(World& world, VoxelModel model, const char* name) {
-    const Uuid id = generateUuid();
-    world.assets().create(std::move(model), {.id = id, .name = name, .source = {}, .modified = false});
-    return id;
+Transform at(glm::vec3 position) {
+    return {position, {1, 0, 0, 0}};
 }
 
 void buildDefaultScene(World& world) {
-    const Uuid model = registerModel(world, buildTerrain(kDefaultModelDim), "Terrain");
     SceneBuilder scene(world);
+    scene.addAllMaterials();
+    const Uuid model = scene.model(buildTerrain(512), "Terrain");
     scene.add("Scene settings", {Environment{{0.20f, 0.42f, 0.85f}, {0.75f, 0.78f, 0.80f}, 0.9f}});
     scene.add("Camera", {lookingAt({96.0f, 142.0f, 138.0f}, {0.0f, 84.0f, 0.0f}), Camera{}, ActiveCamera{}});
     scene.add("Sun", {lookingAt({140.0f, 170.0f, 60.0f}, {0.0f, 0.0f, 0.0f}), SunLight{{1.0f, 0.93f, 0.82f}, 4.0f}});
     const Uuid terrain = scene.add("Terrain", {Transform{}, VoxelModelRef{model}});
-    scene.add("Shrine light", {Transform{{0.0f, 102.0f, 18.0f}, {1, 0, 0, 0}, 1.0f},
-                               PointLight{{1.0f, 0.65f, 0.35f}, 12.0f, 90.0f}}, terrain);
+    scene.add("Shrine light", {at({0.0f, 102.0f, 18.0f}), PointLight{{1.0f, 0.65f, 0.35f}, 12.0f, 90.0f}}, terrain);
 }
 
 void buildTestScene(World& world) {
-    const Uuid model = registerModel(world, buildTestModel(), "Test model");
     SceneBuilder scene(world);
+    scene.addAllMaterials();
+    const Uuid model = scene.model(buildTestModel(), "Test model");
     scene.add("Scene settings", {Environment{{0.20f, 0.42f, 0.85f}, {0.75f, 0.78f, 0.80f}, 0.8f}});
-    scene.add("Camera", {lookingAt({14.0f, 27.0f, 31.0f}, {0.5f, 3.0f, 0.5f}), Camera{0.8f, 500.0f}, ActiveCamera{}});
-    scene.add("Sun", {lookingAt({30.0f, 60.0f, 45.0f}, {0.0f, 0.0f, 0.0f}), SunLight{{1.0f, 0.95f, 0.88f}, 2.5f}});
-    // Rotation, scale and a parent, so that the golden image covers the whole transform path.
-    const Uuid rig = scene.add("Rig", {Transform{{0.0f, 0.5f, 0.0f}, glm::angleAxis(0.35f, glm::vec3(0, 1, 0)), 1.0f}});
-    scene.add("Model", {Transform{{0.0f, 0.0f, 0.0f}, {1, 0, 0, 0}, 1.25f}, VoxelModelRef{model}}, rig);
-    scene.add("Red light", {Transform{{-9.0f, 9.0f, 4.0f}, {1, 0, 0, 0}, 1.0f}, PointLight{{1.0f, 0.2f, 0.1f}, 10.0f, 30.0f}}, rig);
-    scene.add("Blue light", {Transform{{10.0f, 7.0f, -6.0f}, {1, 0, 0, 0}, 1.0f}, PointLight{{0.1f, 0.3f, 1.0f}, 10.0f, 30.0f}}, rig);
+    scene.add("Camera", {lookingAt({4.0342f, 42.4000f, 54.2738f}, {0.4772f, 4.0000f, 1.0258f}), Camera{0.8f, 800.0f}, ActiveCamera{}});
+    scene.add("Sun", {lookingAt({20.4012f, 96.0000f, 84.0939f}, {0.0f, 0.0f, 0.0f}), SunLight{{1.0f, 0.95f, 0.88f}, 2.5f}});
+    const Uuid rig = scene.add("Rig", {at({3.0f, 0.0f, -2.0f})}); // so that the image covers parents too
+    scene.add("Model", {at({-3.0f, 0.0f, 2.0f}), VoxelModelRef{model}}, rig);
+    scene.add("Red light", {at({-17.4f, 14.4f, 8.4f}), PointLight{{1.0f, 0.2f, 0.1f}, 10.0f, 48.0f}}, rig);
+    scene.add("Blue light", {at({13.0f, 11.2f, -7.6f}), PointLight{{0.1f, 0.3f, 1.0f}, 10.0f, 48.0f}}, rig);
+}
+
+// ---- several models: 20 entities that share 5 models (the performance target of design v2 2) ------
+
+VoxelModel pivotedAtBase(VoxelModel m) {
+    m.pivot = {int(m.dims.x) / 2, 0, int(m.dims.z) / 2};
+    rebuildDerived(m);
+    return m;
+}
+VoxelModel buildGround(glm::uvec3 dims, uint8_t top, uint8_t below) {
+    VoxelModel m = makeVoxelModel(dims);
+    const glm::ivec3 size(dims);
+    box(m, {0, 0, 0}, {size.x, size.y - 1, size.z}, below);
+    box(m, {0, size.y - 1, 0}, {size.x, 1, size.z}, top);
+    m.pivot = {size.x / 2, size.y, size.z / 2}; // the surface is at height 0 of the entity
+    rebuildDerived(m);
+    return m;
+}
+VoxelModel buildTree() {
+    VoxelModel m = makeVoxelModel({40, 64, 40});
+    box(m, {18, 0, 18}, {4, 34, 4}, kWood);
+    sphere(m, {20.0f, 42.0f, 20.0f}, 16.0f, kLeaves);
+    sphere(m, {20.0f, 54.0f, 20.0f}, 9.5f, kLeaves);
+    return pivotedAtBase(std::move(m));
+}
+VoxelModel buildHouse() {
+    VoxelModel m = makeVoxelModel({80, 72, 64});
+    box(m, {4, 0, 4}, {72, 40, 56}, kBrick);
+    box(m, {8, 2, 8}, {64, 38, 48}, kAir);
+    box(m, {4, 0, 4}, {72, 2, 56}, kWood);
+    box(m, {34, 2, 56}, {12, 24, 4}, kAir);                                          // door
+    for (const int x : {12, 54}) box(m, {x, 14, 56}, {14, 12, 4}, kAir);             // windows
+    for (int i = 0; i < 30; ++i) box(m, {i, 40 + i, 0}, {80 - 2 * i, 1, 64}, kRed);  // roof
+    box(m, {38, 34, 28}, {4, 4, 4}, kLamp);
+    return pivotedAtBase(std::move(m));
+}
+VoxelModel buildLamp() {
+    VoxelModel m = makeVoxelModel({12, 48, 12});
+    box(m, {3, 0, 3}, {6, 2, 6}, kSteel);
+    box(m, {5, 2, 5}, {2, 36, 2}, kSteel);
+    box(m, {2, 38, 2}, {8, 8, 8}, kLamp);
+    return pivotedAtBase(std::move(m));
+}
+VoxelModel buildRock() {
+    VoxelModel m = makeVoxelModel({32, 20, 32});
+    sphere(m, {15.0f, 5.0f, 15.0f}, 13.0f, kStone);
+    sphere(m, {22.0f, 4.0f, 20.0f}, 8.0f, kStone);
+    return pivotedAtBase(std::move(m));
+}
+
+void buildModelsScene(World& world) {
+    SceneBuilder scene(world);
+    scene.addAllMaterials();
+    const Uuid ground = scene.model(buildGround({384, 16, 384}, kGrass, kDirt), "Ground");
+    const Uuid tree = scene.model(buildTree(), "Tree"), house = scene.model(buildHouse(), "House");
+    const Uuid lamp = scene.model(buildLamp(), "Street lamp"), rock = scene.model(buildRock(), "Rock");
+    scene.add("Scene settings", {Environment{{0.20f, 0.42f, 0.85f}, {0.75f, 0.78f, 0.80f}, 0.9f}});
+    scene.add("Camera", {lookingAt({120.0f, 110.0f, 230.0f}, {-10.0f, 14.0f, 0.0f}), Camera{}, ActiveCamera{}});
+    scene.add("Sun", {lookingAt({120.0f, 190.0f, 90.0f}, {0.0f, 0.0f, 0.0f}), SunLight{{1.0f, 0.93f, 0.82f}, 4.0f}});
+    scene.add("Ground", {Transform{}, VoxelModelRef{ground}});
+    const auto place = [&](const char* name, Uuid model, std::initializer_list<glm::vec3> positions) {
+        for (const glm::vec3 position : positions) scene.add(name, {at(position), VoxelModelRef{model}});
+    };
+    place("House", house, {{-70, 0, -40}, {50, 0, -60}, {-60, 0, 80}});
+    place("Tree", tree, {{-140, 0, -120}, {-100, 0, -150}, {0, 0, -130}, {120, 0, -140}, {150, 0, -20}, {110, 0, 60},
+                         {-150, 0, 30}, {-20, 0, 130}, {122, 0, 50}}); // the last one overlaps another
+    place("Street lamp", lamp, {{-10, 0, 0}, {-10, 0, 70}, {70, 0, 10}});
+    place("Rock", rock, {{30, 0, 90}, {60, 0, 130}, {-120, 0, 140}, {40, -4, 80}}); // two overlap, one is sunk in
+    scene.add("Lamp light", {at({-10.0f, 42.0f, 8.0f}), PointLight{{1.0f, 0.7f, 0.4f}, 14.0f, 90.0f}});
 }
 
 } // namespace
 
 void buildScene(World& world, SceneKind kind) {
-    if (kind == SceneKind::Test) buildTestScene(world);
-    else buildDefaultScene(world);
+    switch (kind) {
+    case SceneKind::Test: buildTestScene(world); break;
+    case SceneKind::Models: buildModelsScene(world); break;
+    case SceneKind::Default: buildDefaultScene(world); break;
+    }
+}
+
+void buildNewProject(World& world, float voxelSize) {
+    if (const ApplyResult result = world.apply(SetVoxelSize{voxelSize}); !result.ok) throw std::invalid_argument(result.error);
+    SceneBuilder scene(world, false);
+    scene.addAllMaterials();
+    const Uuid ground = scene.model(buildGround({128, 8, 128}, kGrass, kDirt), "Ground");
+    scene.add("Scene settings", {Environment{{0.20f, 0.42f, 0.85f}, {0.75f, 0.78f, 0.80f}, 0.9f}});
+    scene.add("Camera", {lookingAt({88.0f, 72.0f, 138.0f}, {0.0f, 4.0f, 0.0f}), Camera{}, ActiveCamera{}});
+    scene.add("Sun", {lookingAt({120.0f, 170.0f, 80.0f}, {0.0f, 0.0f, 0.0f}), SunLight{{1.0f, 0.95f, 0.88f}, 4.0f}});
+    scene.add("Ground", {Transform{}, VoxelModelRef{ground}});
 }
 
 } // namespace vx::app

@@ -60,14 +60,15 @@ target_link_libraries(vx_vulkan INTERFACE Vulkan::Headers "${VX_VULKAN_LOADER}")
 # --- window and GUI ----------------------------------------------------------------------------
 
 if(VX_ENABLE_PRESENT)
-    # SDL is only used for window, events, surface and base path, so the rest stays out of the build.
+    # SDL is only used for window, events, surface, folder dialog and paths, so the rest stays out of the build.
     set(SDL_SHARED OFF CACHE BOOL "" FORCE)
     set(SDL_STATIC ON CACHE BOOL "" FORCE)
     set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
     set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
-    foreach(subsystem AUDIO GPU RENDER CAMERA JOYSTICK HAPTIC HIDAPI POWER SENSOR DIALOG TRAY)
+    foreach(subsystem AUDIO GPU RENDER CAMERA JOYSTICK HAPTIC HIDAPI POWER SENSOR TRAY)
         set(SDL_${subsystem} OFF CACHE BOOL "" FORCE)
     endforeach()
+    set(SDL_DIALOG ON CACHE BOOL "" FORCE) # was OFF before projects existed: replace the cached value
     foreach(unused X11_XSCRNSAVER X11_XTEST KMSDRM FRIBIDI LIBTHAI IBUS)
         set(SDL_${unused} OFF CACHE BOOL "" FORCE)
     endforeach()

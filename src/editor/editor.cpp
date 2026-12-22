@@ -28,20 +28,28 @@ void buildDefaultLayout(ImGuiID dockspace) {
 
 } // namespace
 
+uint64_t currentGesture(Editor::State& state) {
+    const ImGuiID active = ImGui::GetActiveID();
+    if (active != state.gestureWidget) {
+        state.gestureWidget = active;
+        ++state.gesture;
+    }
+    return active == 0 ? 0 : state.gesture;
+}
+
+void PanelContext::change(std::string name, std::vector<Command> commands) const {
+    out.edits.push_back({std::move(name), std::move(commands), currentGesture(state), true});
+}
+
 Editor::Editor() : state_(std::make_unique<State>()) {}
 Editor::~Editor() = default;
 
 Output Editor::draw(const World& world, const FrameInfo& frame) {
     Output out;
     const PanelContext context{world, frame, *state_, out};
+    currentGesture(*state_); // notices that a widget was released since the last frame
 
-    if (ImGui::BeginMainMenuBar()) {
-        if (ImGui::BeginMenu("View")) {
-            if (ImGui::MenuItem("Reset layout")) state_->resetLayout = true;
-            ImGui::EndMenu();
-        }
-        ImGui::EndMainMenuBar();
-    }
+    drawMenuBar(context);
 
     const ImGuiID dockspace = ImGui::GetID("dockspace");
     if (state_->resetLayout || !ImGui::DockBuilderGetNode(dockspace)) {
@@ -56,17 +64,43 @@ Output Editor::draw(const World& world, const FrameInfo& frame) {
     drawSettingsPanel(context);
     drawStatsPanel(context);
     drawViewportPanel(context);
+    drawDialogs(context);
     return out;
 }
 
-void Editor::reportError(std::string message) {
-    state_->error = std::move(message);
-    state_->errorTime = ImGui::GetTime();
+void Editor::reset() {
+    const CameraControl camera = state_->camera;
+    state_ = std::make_unique<State>();
+    state_->camera.speed = camera.speed;
+}
+
+void Editor::showMessage(std::string message) {
+    state_->message = std::move(message);
+    state_->messageTime = ImGui::GetTime();
+}
+
+void Editor::showProblems(std::string title, std::vector<std::string> lines) {
+    state_->problemsTitle = std::move(title);
+    state_->problems = std::move(lines);
+    state_->openProblems = true;
+}
+
+void Editor::askAboutUnsavedChanges(std::string before) {
+    state_->unsavedBefore = std::move(before);
+    state_->openUnsaved = true;
+}
+
+void Editor::onFolderChosen(std::string path) {
+    state_->openPath = std::move(path);
 }
 
 void Editor::onEntityDestroyed(const EntityDestroyed& event) {
     if (state_->selection == event.id) state_->selection = {};
     if (state_->renaming == event.id) state_->renaming = {};
+}
+
+bool Editor::isBusy() const {
+    return ImGui::IsAnyItemActive();
 }
 
 glm::uvec2 Editor::viewportPixels() const {

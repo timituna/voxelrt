@@ -4,24 +4,33 @@
 
 #include "app/gui_test.h"
 #include "app/paths.h"
-#include "app/scenes.h"
+#include "app/session.h"
 #include "app/settings_control.h"
 #include "core/log.h"
 #include "core/systems.h"
+#include "io/recent_projects.h"
 #include "present/display.h"
+#include "present/folder_dialog.h"
 #include "present/window.h"
 #include "render/extract.h"
 #include "render/renderer.h"
 
 #if VX_HAS_EDITOR
 #include "editor/editor.h"
+#include "editor/launcher.h"
 #endif
 
 #include <chrono>
+#include <ctime>
+#include <functional>
 #include <memory>
+#include <optional>
+#include <utility>
 
 namespace vx::app {
 namespace {
+
+namespace fs = std::filesystem;
 
 // Turns the resolution setting into pixels. "Match viewport" waits until the panel stops being resized.
 class ResolutionControl {
@@ -48,170 +57,432 @@ private:
     std::chrono::steady_clock::time_point stableSince_{};
 };
 
-#if !VX_HAS_EDITOR
-// Without vx_editor the image simply fills the window.
-glm::uvec2 drawPlainView(ImTextureID texture, VkExtent2D size) {
-    const ImGuiViewport* viewport = ImGui::GetMainViewport();
-    const ImVec2 area = viewport->Size;
-    const float zoom = std::min(area.x / float(size.width), area.y / float(size.height));
-    const ImVec2 lo((area.x - float(size.width) * zoom) * 0.5f, (area.y - float(size.height) * zoom) * 0.5f);
-    const ImVec2 hi(lo.x + float(size.width) * zoom, lo.y + float(size.height) * zoom);
-    ImGui::GetBackgroundDrawList()->AddImage(ImTextureRef(texture), lo, hi);
-    const ImVec2 density = ImGui::GetIO().DisplayFramebufferScale;
-    return {uint32_t(area.x * density.x), uint32_t(area.y * density.y)};
+int64_t secondsSince1970() {
+    return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
+
+class WindowedApp {
+public:
+    explicit WindowedApp(const Options& options)
+        : options_(options), window_("voxel-app", 1600, 900), context_(contextDesc()), validation_(context_.validationStats()),
+          surface_(window_, context_.instance()), preferences_(preferencesFolder()), settings_(preferenceFile("settings.json"), options),
+          deviceSelected_(selectDevice()), frames_(context_), timer_(context_),
+          display_(context_, window_, surface_.handle(),
+                   {.vsync = settings_.current().display.vsync, .layoutFile = preferenceFile("layout.ini").string()}) {
+        if (!preferences_.empty()) recent_ = io::loadRecentProjects(preferenceFile("recent.json"));
+#if VX_HAS_EDITOR
+        frameInfo_.deviceName = context_.deviceReport().name;
+        frameInfo_.deviceDriver = context_.deviceReport().driver;
+        frameInfo_.deviceWarning = context_.deviceChoice().warning;
+        frameInfo_.validationActive = context_.validationActive();
+        if (!display_.canDisableVsync())
+            frameInfo_.unavailableSettings["vsync"] = "This display always waits for the refresh (no other present mode).";
+        const char* home = std::getenv("HOME");
+        launcher_ = std::make_unique<editor::Launcher>(home ? home : fs::current_path().string());
+        refreshRecentList();
 #endif
+        if (!options.project.empty()) setSession(openProject(options.project));
+        else if (options.scene || !kHasEditor) setSession(Session::builtIn(options.scene.value_or(SceneKind::Default)));
+    }
+    ~WindowedApp() {
+        settings_.saveIfChanged();
+        context_.waitIdle();
+    }
+
+    // Returns the number of failed checks of a scripted run.
+    std::size_t run() {
+        for (uint32_t frame = 0; running_ && (options_.frames == 0 || frame < options_.frames); ++frame) runFrame();
+        if (!guiTest_) return 0;
+        return guiTest_->failures().size() + (guiTestDone_ ? 0 : 1); // not done = cut short
+    }
+    std::shared_ptr<const gpu::ValidationStats> validation() const { return validation_; }
+
+private:
+#if VX_HAS_EDITOR
+    static constexpr bool kHasEditor = true;
+#else
+    static constexpr bool kHasEditor = false;
+#endif
+
+    // ---- wiring -----------------------------------------------------------------------------
+
+    gpu::ContextDesc contextDesc() const {
+        gpu::ContextDesc desc;
+        desc.validation = options_.validation;
+        desc.debugPrintf = options_.debugPrintf;
+        desc.instanceExtensions = window_.vulkanExtensions();
+        return desc;
+    }
+    bool selectDevice() {
+        context_.selectDevice(surface_.handle(), options_.device);
+        return true;
+    }
+    fs::path preferencesFolder() const {
+        // A scripted run must not depend on, or change, what the user has set up.
+        fs::path folder = options_.preferences;
+        if (folder.empty() && !options_.guiTest) folder = present::preferencesPath();
+        if (!folder.empty()) fs::create_directories(folder);
+        return folder;
+    }
+    fs::path preferenceFile(const char* name) const { return preferences_.empty() ? preferences_ : preferences_ / name; }
+
+    // ---- the open project -------------------------------------------------------------------
+
+    std::unique_ptr<Session> openProject(const fs::path& folder) {
+        std::unique_ptr<Session> session = Session::open(folder);
+        for (const std::string& warning : session->warnings()) log::warn("{}", warning);
+        return session;
+    }
+
+    // Phase 1 only: the renderer goes away together with the project it shows.
+    void setSession(std::unique_ptr<Session> session) {
+        context_.waitIdle();
+        display_.setSceneImage(VK_NULL_HANDLE);
+        sceneTexture_ = ImTextureID_Invalid;
+        renderer_.reset();
+        lastPick_.reset();
+        session_ = std::move(session);
+#if VX_HAS_EDITOR
+        editor_.reset();
+#endif
+        if (!session_) {
+            window_.setTitle("voxel-app");
+            return;
+        }
+        propagateTransforms(session_->world()); // the UI phase of the first frame already reads WorldTransform
+        const glm::uvec2 size = resolution_.resolve(settings_, viewport_, {1280, 720});
+        renderer_ = std::make_unique<render::Renderer>(
+            context_, render::RendererDesc{.shaderDir = baseDir() / "shaders", .extent = {size.x, size.y},
+                                           .settings = settings_.current().render, .debugPrintf = options_.debugPrintf});
+        sceneTexture_ = display_.setSceneImage(renderer_->output().view());
+        window_.setTitle((session_->name() + " - voxel-app").c_str());
+        if (options_.guiTest) guiTest_ = std::make_unique<GuiTest>(window_, *session_, *renderer_, display_);
+#if VX_HAS_EDITOR
+        session_->world().events().sink<EntityDestroyed>().connect<&editor::Editor::onEntityDestroyed>(editor_);
+        if (!session_->warnings().empty()) editor_.showProblems("Some parts of this project could not be loaded:", session_->warnings());
+#endif
+        rememberSession();
+    }
+
+    void rememberSession() {
+        if (session_->folder().empty()) return;
+        io::rememberProject(recent_, {session_->name(), session_->folder(), secondsSince1970()});
+        storeRecentList();
+    }
+    void storeRecentList() {
+        if (!preferences_.empty()) io::saveRecentProjects(preferenceFile("recent.json"), recent_);
+#if VX_HAS_EDITOR
+        refreshRecentList();
+#endif
+    }
+
+    bool save() {
+        try {
+            session_->save(storage_);
+            log::info("saved {}", session_->folder().string());
+            return true;
+        } catch (const std::runtime_error& error) {
+            log::error("{}", error.what());
+#if VX_HAS_EDITOR
+            editor_.showProblems("The project could not be saved. The previous save is untouched.", {error.what()});
+#endif
+            return false;
+        }
+    }
+
+    // Something that ends the current session. Unsaved changes are never dropped without asking (E4).
+    void leave(std::string before, std::function<void()> action) {
+        if (!session_ || !session_->hasUnsavedChanges()) {
+            atFrameStart_ = std::move(action);
+            return;
+        }
+#if VX_HAS_EDITOR
+        if (leaveAction_) return; // already asking
+        leaveAction_ = std::move(action);
+        editor_.askAboutUnsavedChanges(std::move(before));
+#endif
+    }
+    void quit() {
+        leave("quitting", [this] { running_ = false; });
+    }
+
+    // ---- the frame --------------------------------------------------------------------------
+
+    void runFrame() {
+        // ---- 1. platform: events, then everything that needs the device idle ---------------------
+        const present::Window::Events events = window_.pollEvents();
+        if (events.quit || (events.escape && !kHasEditor)) quit();
+        if (const auto action = std::exchange(atFrameStart_, nullptr)) action();
+        if (!running_) return;
+        if (window_.pixelSize().width == 0) { // minimized
+            window_.waitForEvent();
+            return;
+        }
+        if (!ImGui::IsAnyItemActive()) settings_.saveIfChanged(); // not on every step of a drag
+        display_.setVsync(settings_.current().display.vsync);
+        if (renderer_) applyRenderSettings();
+
+        // ---- 2. ui: panels read the World and return Edits and requests ----------------------------
+        std::vector<Edit> edits;
+        std::optional<render::PickRequest> pick;
+        display_.beginGui();
+#if VX_HAS_EDITOR
+        if (session_) editorUi(edits, pick);
+        else launcherUi();
+        pollFolderDialog();
+#else
+        viewport_ = drawPlainView();
+#endif
+        if (guiTest_) {
+            const bool more = guiTest_->step({.edits = edits, .changeSettings = [&](const GraphicsSettings& next) {
+                                                  settings_.change(next);
+                                                  settings_.dropCustomSize();
+                                              }});
+            guiTestDone_ = !more;
+            running_ = more;
+            pick = guiTest_->pickRequest();
+        }
+        display_.endGui();
+
+        // ---- 3. commands: the only place where intent changes the World --------------------------
+        if (session_) {
+            for (const Edit& edit : edits) {
+                const std::string error = session_->history().perform(session_->world(), edit);
+                if (error.empty()) continue;
+                log::warn("rejected: {}: {}", edit.name, error);
+#if VX_HAS_EDITOR
+                editor_.showMessage("Not possible: " + error);
+#endif
+            }
+            session_->world().events().update();
+        }
+
+        // ---- 4. scripts, 5. simulation: later stages insert themselves here ----------------------
+
+        // ---- 6. derived, 7. extract --------------------------------------------------------------
+        std::optional<render::SceneView> view;
+        if (session_) {
+            propagateTransforms(session_->world());
+            view = render::extract(session_->world());
+            instancesLeftOut_ = view->instancesLeftOut;
+            renderer_->prepare(*view);
+        }
+
+        // ---- 8. render -----------------------------------------------------------------------------
+        gpu::FrameSlot& slot = frames_.waitForSlot();
+        if (std::vector<gpu::PassTime> times = timer_.collect(slot.index); !times.empty()) passTimes_ = std::move(times);
+        if (renderer_) lastPick_ = renderer_->collectPick(slot.index);
+        if (lastPick_ && guiTest_) guiTest_->onPick(*lastPick_);
+        const std::optional<uint32_t> image = display_.acquire(slot);
+        if (!image) return;
+        frames_.begin(slot);
+        timer_.begin(slot.cmd, slot.index);
+        if (renderer_) renderer_->record(slot.cmd, slot.index, *view, timer_, pick);
+        display_.recordGui(slot.cmd, *image);
+        timer_.endPass(slot.cmd, slot.index, "gui");
+        frames_.submit(slot, display_.renderDone(*image));
+        display_.present(*image);
+    }
+
+    void applyRenderSettings() {
+        renderer_->apply(settings_.current().render);
+        const glm::uvec2 wanted = resolution_.resolve(settings_, viewport_, renderer_->extent());
+        if (wanted != glm::uvec2(renderer_->extent().width, renderer_->extent().height)) {
+            renderer_->setExtent({wanted.x, wanted.y});
+            sceneTexture_ = display_.setSceneImage(renderer_->output().view());
+        }
+#ifndef NDEBUG
+        renderer_->reloadShaderIfChanged();
+#endif
+    }
+
+#if VX_HAS_EDITOR
+    // ---- editor and launcher ----------------------------------------------------------------
+
+    void fillFrameInfo() {
+        const gpu::MemoryUsage memory = context_.memoryUsage();
+        const UndoStack& history = session_->history();
+        editor::FrameInfo& info = frameInfo_;
+        info.project = {.name = session_->name(), .path = session_->folder().string(), .unsaved = session_->hasUnsavedChanges(),
+                        .undo = {}, .redo = {}, .undoBytes = history.memoryUsed()};
+        if (history.canUndo()) info.project.undo = history.undoName();
+        if (history.canRedo()) info.project.redo = history.redoName();
+        info.sceneTexture = sceneTexture_;
+        info.renderSize = {renderer_->extent().width, renderer_->extent().height};
+        info.settings = settings_.current();
+        info.customSize = settings_.customSize();
+        info.samples = renderer_->samples();
+        info.pick.reset();
+        if (lastPick_) info.pick = editor::PickAnswer{lastPick_->request.id, lastPick_->request.pixel, lastPick_->entity, lastPick_->voxel, lastPick_->normal};
+        info.instancesLeftOut = instancesLeftOut_;
+        info.renderProblem = renderer_->problem();
+        info.memoryUsed = memory.used;
+        info.memoryBudget = memory.budget;
+        info.validationMessages = validation_->messages;
+        info.gpuPasses.clear();
+        for (const gpu::PassTime& pass : passTimes_) info.gpuPasses.push_back({pass.name, pass.ms});
+    }
+
+    void editorUi(std::vector<Edit>& edits, std::optional<render::PickRequest>& pick) {
+        fillFrameInfo();
+        editor::Output ui = editor_.draw(session_->world(), frameInfo_);
+        viewport_ = editor_.viewportPixels();
+        edits = std::move(ui.edits);
+        if (ui.pick) pick = render::PickRequest{ui.pick->pixel, ui.pick->id};
+        if (ui.settings) settings_.change(*ui.settings);
+        if (ui.resolutionPicked) settings_.dropCustomSize();
+        for (const editor::Request request : ui.requests) handle(request);
+        if (ui.openProject) leave("opening another project", [this, path = *ui.openProject] { tryToOpen(path); });
+        if (ui.unsavedAnswer) {
+            const auto action = std::exchange(leaveAction_, nullptr);
+            if (*ui.unsavedAnswer == editor::UnsavedAnswer::Discard || (*ui.unsavedAnswer == editor::UnsavedAnswer::Save && save()))
+                atFrameStart_ = action;
+        }
+    }
+
+    void handle(editor::Request request) {
+        switch (request) {
+        case editor::Request::Undo: session_->history().undo(session_->world()); break;
+        case editor::Request::Redo: session_->history().redo(session_->world()); break;
+        case editor::Request::Save:
+            if (save()) editor_.showMessage("Saved.");
+            break;
+        case editor::Request::CloseProject:
+            leave("closing the project", [this] { setSession(nullptr); });
+            break;
+        case editor::Request::Quit: quit(); break;
+        case editor::Request::BrowseForProject:
+            folderPurpose_.reset();
+            folderDialog_.open(window_.handle(), {});
+            break;
+        }
+    }
+
+    void tryToOpen(const std::string& path) {
+        try {
+            setSession(openProject(path));
+        } catch (const std::runtime_error& error) {
+            reportOpenError(error.what());
+        }
+    }
+    void reportOpenError(const std::string& error) {
+        log::error("{}", error);
+        if (session_) editor_.showProblems("The project could not be opened.", {error});
+        else launcher_->showError(error);
+    }
+
+    void launcherUi() {
+        const editor::LauncherOutput ui = launcher_->draw(recentList_);
+        if (ui.quit) running_ = false;
+        if (ui.open) atFrameStart_ = [this, path = *ui.open] { tryToOpen(path); };
+        if (ui.create) {
+            atFrameStart_ = [this, wanted = *ui.create] {
+                try {
+                    setSession(Session::create(wanted.location, wanted.name, wanted.voxelSize, storage_));
+                } catch (const std::exception& error) {
+                    reportOpenError(error.what());
+                }
+            };
+        }
+        if (ui.forget) {
+            std::erase_if(recent_, [&](const io::RecentProject& p) { return p.path.string() == *ui.forget; });
+            storeRecentList();
+        }
+        if (ui.browse) {
+            folderPurpose_ = ui.browse;
+            folderDialog_.open(window_.handle(), {});
+        }
+    }
+
+    void refreshRecentList() {
+        recentList_.clear();
+        for (const io::RecentProject& project : recent_) {
+            char text[32] = "";
+            const auto time = static_cast<std::time_t>(project.lastOpened);
+            if (const std::tm* local = std::localtime(&time)) std::strftime(text, sizeof(text), "%Y-%m-%d %H:%M", local);
+            recentList_.push_back({project.name, project.path.string(), text, !io::isProjectFolder(project.path)});
+        }
+    }
+
+    void pollFolderDialog() {
+        const auto result = folderDialog_.poll();
+        if (!result) return;
+        if (!result->error.empty()) {
+            const std::string text = "This desktop offers no folder dialog (" + result->error + "). Type the path instead.";
+            if (session_) editor_.showProblems("Browse", {text});
+            else launcher_->showError(text);
+        } else if (!result->path.empty()) {
+            if (session_) editor_.onFolderChosen(result->path);
+            else if (folderPurpose_) {
+                launcher_->onFolderChosen(*folderPurpose_, result->path);
+                if (*folderPurpose_ != editor::FolderPurpose::NewProjectLocation)
+                    atFrameStart_ = [this, path = result->path] { tryToOpen(path); };
+            }
+        }
+    }
+#else
+    // Without vx_editor the image simply fills the window.
+    glm::uvec2 drawPlainView() {
+        const VkExtent2D size = renderer_->extent();
+        const ImVec2 area = ImGui::GetMainViewport()->Size;
+        const float zoom = std::min(area.x / float(size.width), area.y / float(size.height));
+        const ImVec2 lo((area.x - float(size.width) * zoom) * 0.5f, (area.y - float(size.height) * zoom) * 0.5f);
+        const ImVec2 hi(lo.x + float(size.width) * zoom, lo.y + float(size.height) * zoom);
+        ImGui::GetBackgroundDrawList()->AddImage(ImTextureRef(sceneTexture_), lo, hi);
+        const ImVec2 density = ImGui::GetIO().DisplayFramebufferScale;
+        return {uint32_t(area.x * density.x), uint32_t(area.y * density.y)};
+    }
+#endif
+
+    // Construction order is destruction order reversed.
+    const Options& options_;
+    present::Window window_;
+    gpu::Context context_;
+    std::shared_ptr<const gpu::ValidationStats> validation_;
+    present::Surface surface_;
+    fs::path preferences_;
+    SettingsControl settings_;
+    bool deviceSelected_; // everything below needs the device
+    gpu::FrameRing frames_;
+    gpu::GpuTimer timer_;
+    present::Display display_;
+    ResolutionControl resolution_;
+    DiskStorage storage_;
+    std::vector<io::RecentProject> recent_;
+#if VX_HAS_EDITOR
+    editor::Editor editor_;
+    std::unique_ptr<editor::Launcher> launcher_;
+    std::vector<editor::LauncherProject> recentList_;
+    editor::FrameInfo frameInfo_;
+    present::FolderDialog folderDialog_;
+    std::optional<editor::FolderPurpose> folderPurpose_; // of the open dialog; empty = the editor asked
+#endif
+    std::unique_ptr<Session> session_;
+    std::unique_ptr<render::Renderer> renderer_; // exists exactly while a session does
+    std::unique_ptr<GuiTest> guiTest_;
+
+    ImTextureID sceneTexture_ = ImTextureID_Invalid;
+    glm::uvec2 viewport_{0};
+    std::vector<gpu::PassTime> passTimes_;
+    std::optional<render::Pick> lastPick_;
+    uint32_t instancesLeftOut_ = 0;
+    std::function<void()> atFrameStart_; // needs the device idle, so it runs in phase 1 of the next frame
+    std::function<void()> leaveAction_;  // waits for the answer about unsaved changes
+    bool running_ = true, guiTestDone_ = false;
+};
 
 } // namespace
 
 int runWindowed(const Options& options) {
     std::shared_ptr<const gpu::ValidationStats> validation;
-    std::size_t guiTestFailures = 0;
+    std::size_t failures = 0;
     {
-        // ---- wiring: construction order is destruction order reversed ----------------------------
-        present::Window window("voxel-app", 1600, 900);
-        gpu::ContextDesc contextDesc;
-        contextDesc.validation = options.validation;
-        contextDesc.debugPrintf = options.debugPrintf;
-        contextDesc.instanceExtensions = window.vulkanExtensions();
-        gpu::Context context(contextDesc);
-        validation = context.validationStats();
-        const present::Surface surface(window, context.instance());
-        context.selectDevice(surface.handle(), options.device);
-
-        World world;
-        buildScene(world, options.scene);
-        propagateTransforms(world); // the UI phase of the first frame already reads WorldTransform
-
-        // A scripted run must not depend on, or change, what the user has set up.
-        std::filesystem::path preferences = options.preferences;
-        if (preferences.empty() && !options.guiTest) preferences = present::preferencesPath();
-        if (!preferences.empty()) std::filesystem::create_directories(preferences);
-        const auto preferenceFile = [&](const char* name) { return preferences.empty() ? preferences : preferences / name; };
-        SettingsControl settings(preferenceFile("settings.json"), options);
-        ResolutionControl resolution;
-        const glm::uvec2 initialSize = resolution.resolve(settings, {}, {1280, 720});
-        render::Renderer renderer(context, {.shaderDir = baseDir() / "shaders",
-                                            .extent = {initialSize.x, initialSize.y},
-                                            .settings = settings.current().render,
-                                            .debugPrintf = options.debugPrintf});
-        gpu::FrameRing frames(context);
-        gpu::GpuTimer timer(context);
-        present::Display display(context, window, surface.handle(),
-                                 {.vsync = settings.current().display.vsync,
-                                  .layoutFile = preferenceFile("layout.ini").string()});
-        ImTextureID sceneTexture = display.setSceneImage(renderer.output().view());
-
-#if VX_HAS_EDITOR
-        editor::Editor editor;
-        world.events().sink<EntityDestroyed>().connect<&editor::Editor::onEntityDestroyed>(editor);
-        editor::FrameInfo frameInfo;
-        frameInfo.deviceName = context.deviceReport().name;
-        frameInfo.deviceDriver = context.deviceReport().driver;
-        frameInfo.deviceWarning = context.deviceChoice().warning;
-        frameInfo.validationActive = context.validationActive();
-        if (!display.canDisableVsync())
-            frameInfo.unavailableSettings["vsync"] = "This display always waits for the refresh (no other present mode).";
-#endif
-        std::unique_ptr<GuiTest> guiTest;
-        if (options.guiTest) guiTest = std::make_unique<GuiTest>(window, world, renderer, display);
-
-        glm::uvec2 viewport{0};
-        std::vector<gpu::PassTime> passTimes;
-        std::vector<Command> commands;
-        bool running = true;
-
-        for (uint32_t frame = 0; running && (options.frames == 0 || frame < options.frames); ++frame) {
-            // ---- 1. platform: events, then everything that needs the device idle -----------------
-            if (window.pollEvents().quit) break;
-            if (window.pixelSize().width == 0) { // minimized
-                window.waitForEvent();
-                continue;
-            }
-            if (!ImGui::IsAnyItemActive()) settings.saveIfChanged(); // not on every step of a drag
-            renderer.apply(settings.current().render);
-            display.setVsync(settings.current().display.vsync);
-            const glm::uvec2 wanted = resolution.resolve(settings, viewport, renderer.extent());
-            if (wanted != glm::uvec2(renderer.extent().width, renderer.extent().height)) {
-                renderer.setExtent({wanted.x, wanted.y});
-                sceneTexture = display.setSceneImage(renderer.output().view());
-            }
-#ifndef NDEBUG
-            renderer.reloadShaderIfChanged();
-#endif
-
-            // ---- 2. ui: panels read the World and emit Commands ----------------------------------
-            display.beginGui();
-#if VX_HAS_EDITOR
-            const gpu::MemoryUsage memory = context.memoryUsage();
-            frameInfo.sceneTexture = sceneTexture;
-            frameInfo.renderSize = {renderer.extent().width, renderer.extent().height};
-            frameInfo.settings = settings.current();
-            frameInfo.customSize = settings.customSize();
-            frameInfo.samples = renderer.samples();
-            frameInfo.renderProblem = renderer.problem();
-            frameInfo.memoryUsed = memory.used;
-            frameInfo.memoryBudget = memory.budget;
-            frameInfo.validationMessages = validation->messages;
-            frameInfo.gpuPasses.clear();
-            for (const gpu::PassTime& pass : passTimes) frameInfo.gpuPasses.push_back({pass.name, pass.ms});
-
-            editor::Output ui = editor.draw(world, frameInfo);
-            viewport = editor.viewportPixels();
-            commands = std::move(ui.commands);
-            if (ui.settings) settings.change(*ui.settings);
-            if (ui.resolutionPicked) settings.dropCustomSize();
-#else
-            viewport = drawPlainView(sceneTexture, renderer.extent());
-#endif
-            if (guiTest)
-                running = guiTest->step({.commands = commands,
-                                         .changeSettings = [&](const GraphicsSettings& next) {
-                                             settings.change(next);
-                                             settings.dropCustomSize();
-                                         }});
-            display.endGui();
-
-            // ---- 3. commands: the only place where intent changes the World ----------------------
-            for (const Command& command : commands) {
-                const ApplyResult result = world.apply(command); // v2: result.inverse goes to the undo stack
-                if (result.ok) continue;
-                log::warn("command rejected: {}", result.error);
-#if VX_HAS_EDITOR
-                editor.reportError(result.error);
-#endif
-            }
-            commands.clear();
-            world.events().update();
-
-            // ---- 4. scripts, 5. simulation: later stages insert themselves here ------------------
-
-            // ---- 6. derived ----------------------------------------------------------------------
-            propagateTransforms(world);
-
-            // ---- 7. extract ----------------------------------------------------------------------
-            render::SceneView view = render::extract(world);
-            renderer.prepare(view);
-
-            // ---- 8. render -----------------------------------------------------------------------
-            gpu::FrameSlot& slot = frames.waitForSlot();
-            if (std::vector<gpu::PassTime> times = timer.collect(slot.index); !times.empty()) passTimes = std::move(times);
-            const std::optional<uint32_t> image = display.acquire(slot);
-            if (!image) continue;
-            frames.begin(slot);
-            timer.begin(slot.cmd, slot.index);
-            renderer.record(slot.cmd, slot.index, view, timer);
-            display.recordGui(slot.cmd, *image);
-            timer.endPass(slot.cmd, slot.index, "gui");
-            frames.submit(slot, display.renderDone(*image));
-            display.present(*image);
-        }
-        settings.saveIfChanged();
-        context.waitIdle();
-        if (guiTest) guiTestFailures = guiTest->failures().size() + (running ? 1 : 0); // running = cut short
+        WindowedApp app(options);
+        validation = app.validation();
+        failures = app.run();
     }
-    if (guiTestFailures > 0) {
-        log::error("gui-test: {} checks failed", guiTestFailures);
+    if (failures > 0) {
+        log::error("gui-test: {} checks failed", failures);
         return 1;
     }
     return exitCodeFor(*validation);

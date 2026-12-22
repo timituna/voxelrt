@@ -28,6 +28,7 @@ struct FieldValidator {
     }
     void operator()(const char*, const std::string&) {}
     void operator()(const char*, uint32_t) {}
+    void operator()(const char*, bool) {}
     void operator()(const char*, Uuid, EntityRef) {}
     void operator()(const char*, Uuid, AssetRef) {}
     void operator()(const char* field, const glm::vec3& v) {
@@ -73,6 +74,7 @@ bool hasChildren(const entt::registry& registry, Uuid id) {
 } // namespace
 
 World::World() {
+    assets_.materials.create({}, {.id = kDefaultMaterial, .name = "Default"});
     registry_.on_construct<PersistentId>().connect<&World::onIdAdded>(*this);
     registry_.on_destroy<PersistentId>().connect<&World::onIdRemoved>(*this);
 }
@@ -115,7 +117,7 @@ std::string World::check(Uuid id, const AnyComponent& component) const {
         }
     }
     if (const auto* ref = std::get_if<VoxelModelRef>(&component)) {
-        if (!ref->model.isNull() && !assets_.find(ref->model).isValid()) return "voxel model does not exist";
+        if (!ref->model.isNull() && !assets_.models.find(ref->model).isValid()) return "voxel model does not exist";
     }
     if (std::holds_alternative<Environment>(component)) {
         const Entity holder = holderOf<Environment>(registry_);
@@ -189,43 +191,168 @@ ApplyResult World::applyOne(const RemoveComponent& c) {
     return done(SetComponent{c.id, std::move(*previous)});
 }
 
+// ---- voxels -------------------------------------------------------------------------------------
+
+VoxelModel* World::editableModel(Uuid id) {
+    const AssetHandle<VoxelModel> handle = assets_.models.find(id);
+    const AssetInfo* info = assets_.models.info(handle);
+    return info && !info->missing ? assets_.models.get(handle) : nullptr;
+}
+
 ApplyResult World::applyOne(const SetVoxels& c) {
-    const AssetHandle<VoxelModel> handle = assets_.find(c.model);
-    VoxelModel* model = assets_.get(handle);
+    VoxelModel* model = editableModel(c.model);
     if (!model) return fail("SetVoxels: the voxel model does not exist");
-    for (const VoxelEdit& e : c.edits) {
-        if (e.x >= model->dims.x || e.y >= model->dims.y || e.z >= model->dims.z)
-            return fail(std::format("SetVoxels: ({}, {}, {}) is outside the {} x {} x {} model", e.x, e.y, e.z,
+    for (const VoxelRun& run : c.runs) {
+        if (run.length == 0 || uint32_t(run.x) + run.length > model->dims.x || run.y >= model->dims.y || run.z >= model->dims.z)
+            return fail(std::format("SetVoxels: ({}, {}, {}) is outside the {} x {} x {} model", run.x, run.y, run.z,
                                     model->dims.x, model->dims.y, model->dims.z));
-        if (e.material >= gpu::kMaterialCount)
-            return fail(std::format("SetVoxels: material {} does not exist", e.material));
     }
-    SetVoxels inverse{c.model, applySetVoxels(*model, c.edits)};
-    assets_.markModified(handle);
+    SetVoxels inverse{c.model, applySetVoxels(*model, c.runs)};
+    touch(*assets_.models.info(assets_.models.find(c.model)));
     return done(std::move(inverse));
 }
 
 ApplyResult World::applyOne(const ResizeModel& c) {
-    const AssetHandle<VoxelModel> handle = assets_.find(c.model);
-    VoxelModel* model = assets_.get(handle);
+    VoxelModel* model = editableModel(c.model);
     if (!model) return fail("ResizeModel: the voxel model does not exist");
     for (int axis = 0; axis < 3; ++axis) {
         if (c.dims[axis] < 1 || c.dims[axis] > kMaxModelDim)
             return fail(std::format("ResizeModel: each side must be between 1 and {}", kMaxModelDim));
+        if (std::abs(c.offset[axis]) > int(kMaxModelDim)) return fail("ResizeModel: impossible offset");
     }
     for (const VoxelRun& run : c.restored) {
         const bool inside = run.length > 0 && uint32_t(run.x) + run.length <= c.dims.x && run.y < c.dims.y &&
                             run.z < c.dims.z;
-        if (!inside || run.material == 0 || run.material >= gpu::kMaterialCount)
-            return fail("ResizeModel: invalid restored cells");
+        if (!inside || run.material == 0) return fail("ResizeModel: invalid restored cells");
     }
     const glm::uvec3 previousDims = model->dims;
-    ResizeModel inverse{c.model, previousDims, applyResize(*model, c.dims, c.restored)};
-    assets_.markModified(handle);
+    ResizeModel inverse{c.model, previousDims, -c.offset, applyResize(*model, c.dims, c.offset, c.restored)};
+    touch(*assets_.models.info(assets_.models.find(c.model)));
     return done(std::move(inverse));
 }
 
+ApplyResult World::applyOne(const SetPaletteSlot& c) {
+    VoxelModel* model = editableModel(c.model);
+    if (!model) return fail("SetPaletteSlot: the voxel model does not exist");
+    if (c.slot < 1 || c.slot >= gpu::kPaletteSize) return fail("SetPaletteSlot: no such slot");
+    if (!c.material.isNull() && !assets_.materials.find(c.material).isValid())
+        return fail("SetPaletteSlot: the material does not exist");
+    SetPaletteSlot inverse{c.model, c.slot, std::exchange(model->palette[c.slot], c.material)};
+    touch(*assets_.models.info(assets_.models.find(c.model)));
+    return done(inverse);
+}
+
+std::vector<ChunkCoord> World::takeDirtyChunks(AssetHandle<VoxelModel> handle) {
+    VoxelModel* model = assets_.models.get(handle);
+    return model ? std::exchange(model->dirtyChunks, {}) : std::vector<ChunkCoord>{};
+}
+
+// ---- assets and project -------------------------------------------------------------------------
+
+ApplyResult World::applyOne(const CreateModel& c) {
+    if (c.id.isNull()) return fail("CreateModel: the id is null");
+    if (assets_.models.find(c.id).isValid()) return fail("CreateModel: the id is already in use");
+    AssetInfo info{.id = c.id, .name = c.name, .revision = 0, .missing = !c.model};
+    VoxelModel model;
+    if (c.model) {
+        std::string error;
+        std::optional<VoxelModel> decoded = decodeModel(*c.model, error);
+        if (!decoded) return fail("CreateModel: " + error);
+        model = std::move(*decoded);
+    } else {
+        model = makeVoxelModel(glm::uvec3(1));
+    }
+    for (const Uuid material : model.palette) {
+        if (!material.isNull() && !assets_.materials.find(material).isValid())
+            return fail("CreateModel: the palette names a material that does not exist");
+    }
+    touch(info);
+    assets_.models.create(std::move(model), std::move(info));
+    return done(DestroyModel{c.id});
+}
+
+ApplyResult World::applyOne(const DestroyModel& c) {
+    const AssetHandle<VoxelModel> handle = assets_.models.find(c.id);
+    const AssetInfo* info = assets_.models.info(handle);
+    if (!info) return fail("DestroyModel: the voxel model does not exist");
+    if (!entitiesUsing(*this, c.id).empty()) return fail("DestroyModel: entities still use the model");
+    CreateModel inverse{c.id, info->name, info->missing ? nullptr : encodeModel(*assets_.models.get(handle))};
+    assets_.models.destroy(handle);
+    return done(std::move(inverse));
+}
+
+namespace {
+std::string checkMaterial(const MaterialAsset& value) {
+    FieldValidator fields;
+    MaterialAsset copy = value;
+    visit(copy, fields);
+    return fields.error;
+}
+} // namespace
+
+ApplyResult World::applyOne(const CreateMaterial& c) {
+    if (c.id.isNull()) return fail("CreateMaterial: the id is null");
+    if (assets_.materials.find(c.id).isValid()) return fail("CreateMaterial: the id is already in use");
+    if (assets_.materials.count() >= gpu::kMaxMaterials)
+        return fail(std::format("a project can have at most {} materials", gpu::kMaxMaterials));
+    if (const std::string error = checkMaterial(c.value); !error.empty()) return fail("CreateMaterial: " + error);
+    AssetInfo info{.id = c.id, .name = c.name};
+    touch(info);
+    assets_.materials.create(c.value, std::move(info));
+    return done(DestroyMaterial{c.id});
+}
+
+ApplyResult World::applyOne(const DestroyMaterial& c) {
+    const AssetHandle<MaterialAsset> handle = assets_.materials.find(c.id);
+    const AssetInfo* info = assets_.materials.info(handle);
+    if (!info) return fail("DestroyMaterial: the material does not exist");
+    if (c.id == kDefaultMaterial) return fail("DestroyMaterial: the Default material is always needed");
+    if (!palettesUsing(*this, c.id).empty()) return fail("DestroyMaterial: palettes still use the material");
+    CreateMaterial inverse{c.id, info->name, *assets_.materials.get(handle)};
+    assets_.materials.destroy(handle);
+    return done(std::move(inverse));
+}
+
+ApplyResult World::applyOne(const SetMaterial& c) {
+    const AssetHandle<MaterialAsset> handle = assets_.materials.find(c.id);
+    MaterialAsset* material = assets_.materials.get(handle);
+    if (!material) return fail("SetMaterial: the material does not exist");
+    if (const std::string error = checkMaterial(c.value); !error.empty()) return fail("SetMaterial: " + error);
+    touch(*assets_.materials.info(handle));
+    return done(SetMaterial{c.id, std::exchange(*material, c.value)});
+}
+
+ApplyResult World::applyOne(const RenameAsset& c) {
+    AssetInfo* info = assets_.models.info(assets_.models.find(c.id));
+    if (!info) info = assets_.materials.info(assets_.materials.find(c.id));
+    if (!info) return fail("RenameAsset: the asset does not exist");
+    if (c.name.empty()) return fail("RenameAsset: a name is required");
+    return done(RenameAsset{c.id, std::exchange(info->name, c.name)}); // names are stored outside the model files
+}
+
+ApplyResult World::applyOne(const SetVoxelSize& c) {
+    if (!std::isfinite(c.metres) || c.metres <= 0.0f) return fail("SetVoxelSize: must be greater than zero");
+    return done(SetVoxelSize{std::exchange(voxelSize_, c.metres)});
+}
+
 // ---- read helpers -------------------------------------------------------------------------------
+
+std::vector<Uuid> entitiesUsing(const World& world, Uuid model) {
+    std::vector<Uuid> users;
+    for (const auto [entity, id, ref] : world.registry().view<const PersistentId, const VoxelModelRef>().each())
+        if (ref.model == model) users.push_back(id.value);
+    std::sort(users.begin(), users.end()); // not in storage order, which differs between runs
+    return users;
+}
+
+std::vector<PaletteUse> palettesUsing(const World& world, Uuid material) {
+    std::vector<PaletteUse> uses;
+    world.assets().models.forEach([&](AssetHandle<VoxelModel>, const AssetInfo& info, const VoxelModel& model) {
+        for (uint32_t slot = 1; slot < gpu::kPaletteSize; ++slot)
+            if (model.palette[slot] == material) uses.push_back({info.id, slot});
+    });
+    return uses;
+}
 
 Uuid idOf(const entt::registry& registry, Entity entity) {
     return registry.get<PersistentId>(entity).value;

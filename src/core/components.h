@@ -35,10 +35,9 @@ struct Hierarchy {
 };
 
 // ---- spatial ------------------------------------------------------------------------------------
-struct Transform { // local, relative to the parent
+struct Transform { // local, relative to the parent; positions are in voxels (design v2 4.4)
     glm::vec3 position{0.0f};
-    glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
-    float scale = 1.0f;
+    glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f}; // voxel models ignore it
     bool operator==(const Transform&) const = default;
 };
 struct WorldTransform { // derived in phase 6; never saved, never undone

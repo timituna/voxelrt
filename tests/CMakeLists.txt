@@ -1,4 +1,4 @@
-add_executable(vx_tests main.cpp core_test.cpp app_test.cpp include_rules_test.cpp render_test.cpp settings_test.cpp)
+add_executable(vx_tests main.cpp core_test.cpp app_test.cpp include_rules_test.cpp project_test.cpp render_test.cpp settings_test.cpp undo_test.cpp)
 target_link_libraries(vx_tests PRIVATE vx_app_support)
 target_compile_definitions(vx_tests PRIVATE
     VX_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
@@ -17,6 +17,8 @@ function(vx_add_test_group name)
     set_tests_properties(${name} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 ${ARGN})
 endfunction()
 vx_add_test_group(core)
+vx_add_test_group(undo)
+vx_add_test_group(project)
 vx_add_test_group(app)
 vx_add_test_group(rules)
 if(VX_ENABLE_EDITOR)

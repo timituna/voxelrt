@@ -1,0 +1,154 @@
+// Menu bar, keyboard shortcuts and the modal dialogs of the editor.
+#include "editor/panels.h"
+#include "editor/widgets.h"
+
+#include <format>
+
+#include <imgui_stdlib.h>
+
+namespace vx::editor {
+namespace {
+
+void fileMenu(const PanelContext& c) {
+    const ProjectInfo& project = c.frame.project;
+    if (ImGui::MenuItem("Save", "Ctrl+S", false, !project.path.empty())) c.request(Request::Save);
+    if (project.path.empty()) ImGui::SetItemTooltip("This is a built-in scene without a project folder.");
+    if (ImGui::MenuItem("Open project...")) c.state.openOpenProject = true;
+    if (ImGui::MenuItem("Project settings...")) c.state.openProjectSettings = true;
+    ImGui::Separator();
+    if (ImGui::MenuItem("Close project")) c.request(Request::CloseProject);
+    if (ImGui::MenuItem("Quit", "Ctrl+Q")) c.request(Request::Quit);
+}
+
+void editMenu(const PanelContext& c) {
+    const ProjectInfo& project = c.frame.project;
+    const std::string undo = project.undo ? "Undo " + *project.undo : "Undo";
+    const std::string redo = project.redo ? "Redo " + *project.redo : "Redo";
+    if (ImGui::MenuItem((undo + "###undo").c_str(), "Ctrl+Z", false, project.undo.has_value())) c.request(Request::Undo);
+    if (ImGui::MenuItem((redo + "###redo").c_str(), "Ctrl+Shift+Z", false, project.redo.has_value())) c.request(Request::Redo);
+}
+
+void shortcuts(const PanelContext& c) {
+    // Not in the middle of a drag, and not while typing: a text field has an undo of its own.
+    if (ImGui::IsAnyItemActive() || ImGui::GetIO().WantTextInput || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) return;
+    constexpr ImGuiInputFlags kGlobal = ImGuiInputFlags_RouteGlobal;
+    constexpr ImGuiInputFlags kRepeat = kGlobal | ImGuiInputFlags_Repeat;
+    const ProjectInfo& project = c.frame.project;
+    if (project.undo && ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Z, kRepeat)) c.request(Request::Undo);
+    if (project.redo && (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z, kRepeat) ||
+                         ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Y, kRepeat)))
+        c.request(Request::Redo);
+    if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_S, kGlobal) && !project.path.empty()) c.request(Request::Save);
+    if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Q, kGlobal)) c.request(Request::Quit);
+}
+
+// Opens the popup when its flag was set, and starts drawing it. Call EndPopup() if it returns true.
+bool beginDialog(const char* title, bool& open) {
+    if (std::exchange(open, false)) ImGui::OpenPopup(title);
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    return ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings);
+}
+
+void projectSettingsDialog(const PanelContext& c) {
+    if (!beginDialog("Project settings", c.state.openProjectSettings)) return;
+    ImGui::Dummy(ImVec2(ImGui::GetFontSize() * 26.0f, 0.0f));
+    rowLabel("Name");
+    ImGui::TextUnformatted(c.frame.project.name.c_str());
+    rowLabel("Folder");
+    ImGui::TextUnformatted(c.frame.project.path.empty() ? "(built-in scene)" : c.frame.project.path.c_str());
+    rowLabel("Voxel size");
+    float metres = c.world.voxelSize();
+    if (voxelSizeInput("##voxelSize", metres)) c.change("Change voxel size", {SetVoxelSize{metres}});
+    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 27.0f);
+    ImGui::TextDisabled("How large one voxel is. The scene looks the same at any size: everything is stored in voxels, so "
+                        "only the measurements in metres change. A model of %u voxels is %s wide.", kDefaultModelDim,
+                        metresText(float(kDefaultModelDim) * c.world.voxelSize()).c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::Spacing();
+    if (ImGui::Button("Close") || (ImGui::IsKeyPressed(ImGuiKey_Escape) && !ImGui::IsAnyItemActive())) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
+void openProjectDialog(const PanelContext& c) {
+    if (!beginDialog("Open project", c.state.openOpenProject)) return;
+    ImGui::TextUnformatted("Folder of the project:");
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 28.0f);
+    const bool entered = ImGui::InputText("##path", &c.state.openPath, ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::SameLine();
+    if (ImGui::Button("Browse...")) c.request(Request::BrowseForProject);
+    ImGui::Spacing();
+    ImGui::BeginDisabled(c.state.openPath.empty());
+    if (ImGui::Button("Open") || (entered && !c.state.openPath.empty())) {
+        c.out.openProject = c.state.openPath;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel") || (ImGui::IsKeyPressed(ImGuiKey_Escape) && !ImGui::IsAnyItemActive())) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
+void unsavedDialog(const PanelContext& c) {
+    if (!beginDialog("Unsaved changes", c.state.openUnsaved)) return;
+    ImGui::Text("Save the changes to \"%s\" before %s?", c.frame.project.name.c_str(), c.state.unsavedBefore.c_str());
+    ImGui::Spacing();
+    const auto answer = [&](UnsavedAnswer a) {
+        c.out.unsavedAnswer = a;
+        ImGui::CloseCurrentPopup();
+    };
+    ImGui::BeginDisabled(c.frame.project.path.empty());
+    if (ImGui::Button("Save")) answer(UnsavedAnswer::Save);
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Discard")) answer(UnsavedAnswer::Discard);
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) answer(UnsavedAnswer::Cancel);
+    ImGui::EndPopup();
+}
+
+void problemsDialog(const PanelContext& c) {
+    if (!beginDialog("Problems", c.state.openProblems)) return;
+    ImGui::TextUnformatted(c.state.problemsTitle.c_str());
+    ImGui::Spacing();
+    if (ImGui::BeginChild("list", ImVec2(ImGui::GetFontSize() * 44.0f, ImGui::GetFontSize() * 14.0f), ImGuiChildFlags_Borders)) {
+        ImGui::PushTextWrapPos(0.0f);
+        for (const std::string& line : c.state.problems) ImGui::BulletText("%s", line.c_str());
+        ImGui::PopTextWrapPos();
+    }
+    ImGui::EndChild();
+    if (ImGui::Button("Close") || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
+} // namespace
+
+void drawMenuBar(const PanelContext& c) {
+    shortcuts(c);
+    if (!ImGui::BeginMainMenuBar()) return;
+    if (ImGui::BeginMenu("File")) {
+        fileMenu(c);
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Edit")) {
+        editMenu(c);
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("View")) {
+        if (ImGui::MenuItem("Reset layout")) c.state.resetLayout = true;
+        ImGui::EndMenu();
+    }
+    const std::string title = c.frame.project.name + (c.frame.project.unsaved ? " *" : "");
+    ImGui::SetCursorPosX(ImGui::GetWindowWidth() - ImGui::CalcTextSize(title.c_str()).x - ImGui::GetStyle().ItemSpacing.x * 2.0f);
+    ImGui::TextDisabled("%s", title.c_str());
+    if (c.frame.project.unsaved) ImGui::SetItemTooltip("There are unsaved changes.");
+    ImGui::EndMainMenuBar();
+}
+
+void drawDialogs(const PanelContext& c) {
+    projectSettingsDialog(c);
+    openProjectDialog(c);
+    unsavedDialog(c);
+    problemsDialog(c);
+}
+
+} // namespace vx::editor

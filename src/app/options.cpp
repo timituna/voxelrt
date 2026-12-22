@@ -68,8 +68,10 @@ Options parseOptions(int argc, const char* const* argv) {
             const std::string_view name = value();
             if (name == "default") options.scene = SceneKind::Default;
             else if (name == "test") options.scene = SceneKind::Test;
-            else throw std::invalid_argument(std::format("--scene: '{}' is not default or test", name));
-        } else if (flag == "--device") options.device = value();
+            else if (name == "models") options.scene = SceneKind::Models;
+            else throw std::invalid_argument(std::format("--scene: '{}' is not default, test or models", name));
+        } else if (flag == "--project") options.project = value();
+        else if (flag == "--device") options.device = value();
         else if (flag == "--size") parseSize(options, value());
         else if (flag == "--samples") options.samples = parseNumber(flag, value(), 1, 1'000'000);
         else if (flag == "--frames") options.frames = parseNumber(flag, value(), 1, 1'000'000'000);
@@ -86,6 +88,7 @@ Options parseOptions(int argc, const char* const* argv) {
         else throw std::invalid_argument(std::format("unknown option '{}' (see --help)", flag));
     }
     if (options.guiTest) options.scene = SceneKind::Test; // the script knows its size
+    if (options.scene && !options.project.empty()) throw std::invalid_argument("--scene and --project exclude each other");
     if (options.mode == Mode::Headless && options.matchViewport)
         throw std::invalid_argument("--size viewport needs a window");
     return options;
@@ -94,7 +97,11 @@ Options parseOptions(int argc, const char* const* argv) {
 std::string usage() {
     return "Usage: voxel-app [options]\n"
            "\n"
-           "Without options: opens the window with the default scene.\n"
+           "Without options: opens the window with the project launcher.\n"
+           "\n"
+           "What to open\n"
+           "  --project FOLDER      open this project instead of the launcher\n"
+           "  --scene NAME          a built-in scene: default, test or models. Headless uses default\n"
            "\n"
            "Modes\n"
            "  --headless FILE.png   render without a window and write a PNG; prints GPU times\n"
@@ -102,7 +109,6 @@ std::string usage() {
            "  --version, --help\n"
            "\n"
            "Rendering. In a window, these override the saved settings for this run.\n"
-           "  --scene default|test  scene to start with\n"
            "  --size SIZE           render resolution: 720p, 1080p, WxH, or viewport (window only)\n"
            "  --samples N           headless: frames to accumulate (default 16)\n"
            "  --reflections         one glossy reflection ray per pixel (slower)\n"

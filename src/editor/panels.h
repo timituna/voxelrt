@@ -5,9 +5,9 @@
 #include "editor/editor.h"
 #include "editor/field_editor.h"
 
-#include <glm/gtc/quaternion.hpp>
-
+#include <initializer_list>
 #include <string>
+#include <utility>
 
 namespace vx::editor {
 
@@ -27,7 +27,7 @@ struct VoxelTool {
 };
 
 struct CameraControl {
-    float speed = 60.0f; // world units per second. Changed only by the toolbar, where it is visible
+    float speed = 60.0f; // voxels per second. Changed only by the toolbar, where it is visible
     bool looking = false;
 };
 
@@ -41,10 +41,19 @@ struct Editor::State {
     VoxelTool voxel;
     CameraControl camera;
 
+    // Undo steps: everything that happens while one widget stays active belongs to one gesture.
+    uint64_t gesture = 0;
+    ImGuiID gestureWidget = 0;
+
     glm::uvec2 viewportPixels{0};
-    std::string error;
-    double errorTime = -1e9;
+    std::string message;
+    double messageTime = -1e9;
     bool resetLayout = false;
+
+    // dialogs
+    bool openProjectSettings = false, openOpenProject = false, openUnsaved = false, openProblems = false;
+    std::string openPath, unsavedBefore, problemsTitle;
+    std::vector<std::string> problems;
 };
 
 struct PanelContext {
@@ -53,8 +62,18 @@ struct PanelContext {
     Editor::State& state;
     Output& out;
 
-    void emit(Command command) const { out.commands.push_back(std::move(command)); }
+    // One complete user action, such as a menu item or a button: always an undo step of its own.
+    void act(std::string name, std::vector<Command> commands) const {
+        out.edits.push_back({std::move(name), std::move(commands), 0, true});
+    }
+    // A change made with a widget that may go on in the next frame: a slider, a text field.
+    void change(std::string name, std::vector<Command> commands) const;
+
+    void request(Request r) const { out.requests.push_back(r); }
 };
+
+// Starts a new gesture if another widget is active than the last time.
+uint64_t currentGesture(Editor::State& state);
 
 void drawViewportPanel(const PanelContext& c);
 void drawScenePanel(const PanelContext& c);
@@ -62,6 +81,9 @@ void drawInspectorPanel(const PanelContext& c);
 void drawVoxelPanel(const PanelContext& c);
 void drawStatsPanel(const PanelContext& c);
 void drawSettingsPanel(const PanelContext& c);
+
+void drawMenuBar(const PanelContext& c);
+void drawDialogs(const PanelContext& c);
 
 // WASD/QE + right-drag, writing the active camera's Transform through commands.
 void updateFlyCamera(const PanelContext& c, bool imageHovered, bool viewportFocused);

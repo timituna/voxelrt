@@ -19,12 +19,6 @@ glm::vec3 moveInput() {
     return {axis(ImGuiKey_D, ImGuiKey_A), axis(ImGuiKey_E, ImGuiKey_Q), axis(ImGuiKey_S, ImGuiKey_W)};
 }
 
-// The transform the camera's parents contribute, or identity.
-glm::mat4 parentMatrix(const entt::registry& registry, Entity entity) {
-    const glm::mat4& worldFromLocal = registry.get<WorldTransform>(entity).worldFromLocal;
-    return worldFromLocal * glm::inverse(toMatrix(registry.get<Transform>(entity)));
-}
-
 } // namespace
 
 void updateFlyCamera(const PanelContext& c, bool imageHovered, bool viewportFocused) {
@@ -60,9 +54,9 @@ void updateFlyCamera(const PanelContext& c, bool imageHovered, bool viewportFocu
             pose.position += pose.rotation * glm::normalize(move) * speed * seconds;
         }
 
-        Transform local = toTransform(glm::inverse(parent) * toMatrix(pose));
-        local.scale = transform.scale; // keep the exact value: moving must not drift the scale
-        c.emit(SetComponent{idOf(registry, entity), local});
+        // Looking at the scene is not a change to it: no undo step, no unsaved changes (design v2 5.2).
+        const Transform local = toTransform(glm::inverse(parent) * toMatrix(pose));
+        c.out.edits.push_back({"Move camera", {SetComponent{idOf(registry, entity), local}}, 0, false});
     }
 }
 

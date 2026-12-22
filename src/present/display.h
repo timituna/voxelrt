@@ -27,7 +27,7 @@ public:
 
     // Registers the image to show; it must stay in VK_IMAGE_LAYOUT_GENERAL. Call again whenever the view
     // changed, with the device idle and outside beginGui()/endGui().
-    ImTextureID setSceneImage(VkImageView view);
+    ImTextureID setSceneImage(VkImageView view); // null: there is none any more
 
     void beginGui(); // phase 2, before any panel
     void endGui();   // phase 2, after the last panel

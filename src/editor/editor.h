@@ -1,28 +1,54 @@
-// The editor service: draws all panels and turns what the user does into Commands (design 6.4, 9).
+// The editor service: draws all panels and turns what the user does into Edits (design 6.4, 9). It never
+// touches files or the GPU: it returns requests, and vx_app carries them out (design v2 9).
 #pragma once
 
-#include "core/commands.h"
 #include "core/settings.h"
+#include "core/undo.h"
 #include "core/world.h"
 
 #include <imgui.h>
 
-#include <memory>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace vx::editor {
 
-// Facts from the other modules, for display only.
+struct ProjectInfo {
+    std::string name;
+    std::string path; // empty: a built-in scene, which cannot be saved
+    bool unsaved = false;
+    std::optional<std::string> undo, redo; // names of the steps, if there are any
+    std::size_t undoBytes = 0;
+};
+
+// What was under a pixel of the render image, in the frame in which the editor asked (design v2 6.3).
+struct PickAnswer {
+    uint64_t id = 0;       // of the question
+    glm::uvec2 pixel{0};
+    Uuid entity;           // null: only the sky
+    glm::ivec3 voxel{0};
+    glm::ivec3 normal{0};
+};
+struct PickQuestion {
+    uint64_t id = 0;
+    glm::uvec2 pixel{0};
+};
+
+// Facts from the other modules.
 struct FrameInfo {
+    ProjectInfo project;
+
     ImTextureID sceneTexture = ImTextureID_Invalid;
     glm::uvec2 renderSize{0};
     GraphicsSettings settings;             // in use, including command-line overrides
     std::optional<glm::uvec2> customSize;  // --size WxH replaces settings.render.resolution
     std::map<std::string, std::string, std::less<>> unavailableSettings; // field name -> why
     uint32_t samples = 0;
+    std::optional<PickAnswer> pick;
+    uint32_t instancesLeftOut = 0;         // beyond the number of models that can be visible at once
 
     struct Pass {
         const char* name;
@@ -31,16 +57,23 @@ struct FrameInfo {
     std::vector<Pass> gpuPasses;
     std::string deviceName, deviceDriver;
     std::string deviceWarning; // e.g. software rendering
-    std::string renderProblem; // why no model is shown
+    std::string renderProblem; // why some model is not shown
     uint64_t memoryUsed = 0, memoryBudget = 0; // bytes
     bool validationActive = false;
     uint32_t validationMessages = 0;
 };
 
+enum class Request { Undo, Redo, Save, CloseProject, Quit, BrowseForProject };
+enum class UnsavedAnswer { Save, Discard, Cancel };
+
 struct Output {
-    std::vector<Command> commands;               // applied in phase 3
+    std::vector<Edit> edits;                     // performed in phase 3
+    std::vector<Request> requests;
+    std::optional<std::string> openProject;      // folder
+    std::optional<UnsavedAnswer> unsavedAnswer;
     std::optional<GraphicsSettings> settings;    // not part of the World, not undoable
     bool resolutionPicked = false;               // drop customSize
+    std::optional<PickQuestion> pick;
 };
 
 class Editor {
@@ -51,8 +84,15 @@ public:
     // Phase 2. Reads the world, never changes it.
     Output draw(const World& world, const FrameInfo& frame);
 
-    void reportError(std::string message);              // a rejected command, shown over the viewport
+    void reset();                                       // another project was opened
+    void showMessage(std::string message);              // over the viewport, for a few seconds
+    void showProblems(std::string title, std::vector<std::string> lines); // until the user closes it
+    void askAboutUnsavedChanges(std::string before);    // "Save changes before <before>?"
+    void onFolderChosen(std::string path);              // the answer to BrowseForProject
     void onEntityDestroyed(const EntityDestroyed& event); // connected to World::events()
+
+    // True while a drag is in progress: not a moment for undo or autosave.
+    bool isBusy() const;
 
     // Size of the viewport panel's image area in framebuffer pixels, for "match viewport".
     glm::uvec2 viewportPixels() const;

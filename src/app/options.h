@@ -13,12 +13,13 @@
 namespace vx::app {
 
 enum class Mode { Windowed, Headless, SelfTest, Help, Version };
-enum class SceneKind { Default, Test };
+enum class SceneKind { Default, Test, Models }; // built-in, for development and tests
 
 struct Options {
     Mode mode = Mode::Windowed;
     std::string headlessOutput;
-    SceneKind scene = SceneKind::Default;
+    std::optional<SceneKind> scene;          // a built-in scene instead of the launcher
+    std::string project;                     // open this folder instead of the launcher
     std::string device;                      // empty = automatic
     std::optional<glm::uvec2> size;          // render resolution; unset like the next ones
     bool matchViewport = false;              // --size viewport

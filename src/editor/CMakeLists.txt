@@ -5,6 +5,8 @@ add_library(vx_editor STATIC
     editor.cpp
     field_editor.cpp
     inspector.cpp
+    launcher.cpp
+    menus.cpp
     scene_panel.cpp
     settings_panel.cpp
     stats_panel.cpp

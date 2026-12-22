@@ -2,7 +2,7 @@
 #ifndef VX_INTEGRATOR_GLSL
 #define VX_INTEGRATOR_GLSL
 
-const float kAoRadiusCells = 48.0;
+const float kAoRadius = 48.0;   // voxels
 
 vec3 emission(Hit hit) {
     const Material m = materialOf(hit);
@@ -39,10 +39,9 @@ vec3 sunAndPointLights(Hit hit, Surface surface, vec3 v) {
 // 1 = open sky, 0 = something right in front of the surface.
 float ambientOcclusion(Hit hit, inout uint rng) {
     const vec3 dir = sampleCosineHemisphere(hit.normal, nextSample2D(rng));
-    const float radius = kAoRadiusCells * hit.cellWorld;
     Hit blocker;
-    if (!traceScene(Ray(hit.rayOrigin, dir), radius, blocker)) return 1.0;
-    return blocker.t / radius;
+    if (!traceScene(Ray(hit.rayOrigin, dir), kAoRadius, blocker)) return 1.0;
+    return blocker.t / kAoRadius;
 }
 
 vec3 directLighting(Hit hit, vec3 v, inout uint rng) {
@@ -75,13 +74,19 @@ vec3 reflection(Hit hit, vec3 v, inout uint rng) {
 }
 
 // Loop-shaped on purpose (GLSL has no recursion): path tracing later raises MAX_BOUNCES and fills in
-// the bounce at the end of the loop.
-vec3 sampleRadiance(Ray ray, inout uint rng) {
+// the bounce at the end of the loop. `first` tells what the ray itself saw, for picking.
+vec3 sampleRadiance(Ray ray, inout uint rng, out bool found, out Hit first) {
     vec3 radiance = vec3(0.0);
     vec3 throughput = vec3(1.0);
+    found = false;
     for (uint bounce = 0u; bounce <= MAX_BOUNCES; ++bounce) {
         Hit hit;
-        if (!traceScene(ray, frame.maxDistance, hit)) {
+        const bool isHit = traceScene(ray, frame.maxDistance, hit);
+        if (bounce == 0u) {
+            found = isHit;
+            first = hit;
+        }
+        if (!isHit) {
             radiance += throughput * sky(ray.dir);
             break;
         }

@@ -12,13 +12,17 @@
 #include "core/voxel_ops.h"
 #include "gpu/barrier.h"
 #include "gpu/frame_ring.h"
+#include "io/project_file.h"
 #include "render/extract.h"
 #include "render/renderer.h"
+#include "temp_dir.h"
 
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
+#include <optional>
+#include <random>
 
 using namespace vx;
 
@@ -68,19 +72,33 @@ public:
 
     render::Renderer& renderer() { return renderer_; }
 
-    void frame(World& world) {
+    void frame(World& world, std::optional<render::PickRequest> pick = {}) {
         propagateTransforms(world);
         render::SceneView view = render::extract(world);
         renderer_.prepare(view);
         gpu::FrameSlot& slot = frames_.waitForSlot();
         timer_.collect(slot.index);
+        if (const auto answer = renderer_.collectPick(slot.index)) lastPick_ = answer;
         frames_.begin(slot);
         timer_.begin(slot.cmd, slot.index);
-        renderer_.record(slot.cmd, slot.index, view, timer_);
+        renderer_.record(slot.cmd, slot.index, view, timer_, pick);
         frames_.submit(slot, VK_NULL_HANDLE);
+    }
+    // What is under this pixel?
+    render::Pick pick(World& world, glm::uvec2 pixel) {
+        static uint64_t id = 0;
+        frame(world, render::PickRequest{pixel, ++id});
+        for (int i = 0; !lastPick_ || lastPick_->request.id != id; ++i) {
+            CHECK(i < 10);
+            frame(world);
+        }
+        CHECK(lastPick_->request.pixel == pixel);
+        return *lastPick_;
     }
     // Renders the current world until it has accumulated exactly `samples`.
     std::vector<uint8_t> image(World& world, uint32_t samples) {
+        renderer_.apply({.maxSteps = 1}); // start again, even if nothing has changed
+        renderer_.apply({});
         frame(world);
         for (int i = 0; renderer_.uploadsPending() || renderer_.samples() < samples; ++i) {
             CHECK_MSG(i < 1000, "the image never settles");
@@ -98,11 +116,12 @@ private:
     render::Renderer renderer_;
     gpu::FrameRing frames_;
     gpu::GpuTimer timer_;
+    std::optional<render::Pick> lastPick_;
 };
 
 Uuid findModel(const World& world) {
     Uuid id;
-    world.assets().forEach([&](AssetHandle<VoxelModel>, const AssetInfo& info, const VoxelModel&) { id = info.id; });
+    world.assets().models.forEach([&](AssetHandle<VoxelModel>, const AssetInfo& info, const VoxelModel&) { id = info.id; });
     return id;
 }
 
@@ -192,7 +211,7 @@ VX_TEST("render.incremental_uploads_equal_a_full_upload") {
         constexpr uint32_t kSamples = 3;
         std::vector<uint8_t> previous = session.image(world, kSamples);
 
-        std::vector<VoxelEdit> diagonal, slab, block;
+        std::vector<VoxelRun> diagonal, slab, block;
         for (uint16_t i = 0; i < 40; ++i) diagonal.push_back({i, i, uint16_t(55 - i), 12});
         for (uint16_t x = 0; x < 48; ++x)
             for (uint16_t y = 0; y < 40; ++y) slab.push_back({x, y, 30, 0});
@@ -201,11 +220,11 @@ VX_TEST("render.incremental_uploads_equal_a_full_upload") {
         const Command commands[]{
             SetVoxels{model, diagonal},
             SetVoxels{model, slab},
-            ResizeModel{model, {40, 24, 56}, {}}, // shrink
-            ResizeModel{model, {64, 40, 64}, {}}, // grow within the capacity
+            ResizeModel{.model = model, .dims = {40, 24, 56}}, // shrink
+            ResizeModel{.model = model, .dims = {64, 40, 64}}, // grow within the capacity
             SetVoxels{model, block},
-            ResizeModel{model, {70, 40, 64}, {}}, // reallocate
-            SetVoxels{model, {{69, 10, 62, 15}, {68, 10, 62, 15}, {67, 10, 62, 15}, {66, 10, 62, 15}}},
+            ResizeModel{.model = model, .dims = {80, 40, 64}, .offset = {10, 0, 0}}, // reallocate
+            SetVoxels{model, {{50, 10, 62, 15, 30}}},
         };
         for (std::size_t i = 0; i < std::size(commands); ++i) {
             apply(world, commands[i]);
@@ -223,14 +242,14 @@ VX_TEST("render.large_edits_are_spread_over_frames") { // the 8 MiB upload budge
     withGpu([](gpu::Context& context) {
         World world;
         const Uuid model = generateUuid();
-        world.assets().create(makeVoxelModel(glm::uvec3(256)), {.id = model, .name = "big", .source = {}, .modified = false});
-        apply(world, CreateEntity{generateUuid(), {Name{"Camera"}, Transform{{0, 0, 300}, {1, 0, 0, 0}, 1.0f}, Camera{}, ActiveCamera{}}});
-        apply(world, CreateEntity{generateUuid(), {Name{"Model"}, Transform{{-128, -128, -128}, {1, 0, 0, 0}, 1.0f}, VoxelModelRef{model}}});
+        apply(world, CreateModel{model, "big", encodeModel(makeVoxelModel(glm::uvec3(256)))});
+        apply(world, CreateEntity{generateUuid(), {Name{"Camera"}, Transform{{0, 0, 300}, {1, 0, 0, 0}}, Camera{}, ActiveCamera{}}});
+        apply(world, CreateEntity{generateUuid(), {Name{"Model"}, Transform{{-128, -128, -128}, {1, 0, 0, 0}}, VoxelModelRef{model}}});
         apply(world, CreateEntity{generateUuid(), {Name{"Sky"}, Environment{{0.2f, 0.4f, 0.9f}, {0.9f, 0.9f, 0.9f}, 0.5f}}});
         Session session(context, kSmall);
         const std::vector<uint8_t> empty = session.image(world, 2);
 
-        std::vector<VoxelEdit> edits; // one voxel in each of the 8^3 chunks: 16 MiB to upload
+        std::vector<VoxelRun> edits; // one voxel in each of the 8^3 chunks: 16 MiB to upload
         for (uint16_t i = 0; i < 512; ++i)
             edits.push_back({uint16_t(i % 8 * 32 + 9), uint16_t(i / 8 % 8 * 32 + 9), uint16_t(i / 64 * 32 + 9), 1});
         apply(world, SetVoxels{model, edits});
@@ -304,33 +323,179 @@ VX_TEST("render.empty_world") { // no camera, no model, no lights: sky only, no 
     });
 }
 
-// A model the GPU cannot hold must be reported, not crash, and must not affect the next one (design 7.1).
-VX_TEST("render.unsupported_model_is_reported") {
+// ---- several models (design v2 6.1) --------------------------------------------------------------
+
+namespace {
+struct Stage { // a camera at (0, 0, 60) looking along -z, a sky, and three materials
+    Stage() {
+        apply(world, CreateEntity{generateUuid(), {Name{"Camera"}, Transform{{0, 0, 60}, {1, 0, 0, 0}}, Camera{}, ActiveCamera{}}});
+        apply(world, CreateEntity{generateUuid(), {Name{"Sky"}, Environment{{0.2f, 0.4f, 0.9f}, {0.9f, 0.9f, 0.9f}, 0.8f}}});
+        for (const glm::vec3 colour : {glm::vec3(0.8f, 0.1f, 0.1f), {0.1f, 0.8f, 0.1f}, {0.1f, 0.1f, 0.8f}}) {
+            materials.push_back(generateUuid());
+            apply(world, CreateMaterial{materials.back(), "m", {.albedo = colour}});
+        }
+    }
+    Uuid box(glm::uvec3 dims, Uuid material) { // pivot in the middle
+        VoxelModel voxels = makeVoxelModel(dims);
+        voxels.pivot = glm::ivec3(dims) / 2;
+        voxels.palette[1] = material;
+        std::vector<VoxelRun> runs;
+        for (uint32_t z = 0; z < dims.z; ++z)
+            for (uint32_t y = 0; y < dims.y; ++y) runs.push_back({0, uint16_t(y), uint16_t(z), 1, uint16_t(dims.x)});
+        applySetVoxels(voxels, runs);
+        const Uuid id = generateUuid();
+        apply(world, CreateModel{id, "box", encodeModel(voxels)});
+        return id;
+    }
+    Uuid place(Uuid model, glm::vec3 position) {
+        const Uuid id = generateUuid();
+        apply(world, CreateEntity{id, {Name{"Box"}, Transform{position, {1, 0, 0, 0}}, VoxelModelRef{model}}});
+        return id;
+    }
+    World world;
+    std::vector<Uuid> materials;
+};
+} // namespace
+
+VX_TEST("golden.models_scene") { // 20 entities that share 5 models, some overlapping
+    checkGolden(app::SceneKind::Models, "models_scene.png", {.extent = app::kGoldenExtent, .samples = 4});
+}
+
+VX_TEST("render.instances_share_their_model") {
+    withGpu([](gpu::Context& context) {
+        Stage stage;
+        const Uuid box = stage.box({8, 8, 8}, stage.materials[0]);
+        const Uuid left = stage.place(box, {-14, 0, 0}), right = stage.place(box, {14, 0, 0});
+        Session session(context, kSmall);
+        const glm::uvec2 leftPixel(56, 45), rightPixel(103, 45);
+        CHECK(session.pick(stage.world, leftPixel).entity == left && session.pick(stage.world, rightPixel).entity == right);
+        const std::vector<uint8_t> before = session.image(stage.world, 2);
+        apply(stage.world, SetPaletteSlot{box, 2, stage.materials[1]});
+        apply(stage.world, SetVoxels{box, {{0, 3, 7, 0, 8}, {0, 4, 7, 0, 8}, {0, 3, 6, 2, 8}, {0, 4, 6, 2, 8}}}); // one edit changes both
+        const std::vector<uint8_t> after = session.image(stage.world, 2);
+        const auto differsAt = [&](glm::uvec2 p) { return !std::equal(&before[(p.y * kSmall.width + p.x) * 4], &before[(p.y * kSmall.width + p.x) * 4] + 3, &after[(p.y * kSmall.width + p.x) * 4]); };
+        CHECK(session.pick(stage.world, leftPixel).voxel.z == 6 && session.pick(stage.world, rightPixel).voxel.z == 6);
+        CHECK(differsAt(leftPixel) && differsAt(rightPixel));
+    });
+}
+
+VX_TEST("render.pick_names_entity_voxel_and_face") {
+    withGpu([](gpu::Context& context) {
+        Stage stage;
+        const Uuid back = stage.place(stage.box({40, 40, 4}, stage.materials[0]), {0, 0, -20});
+        const Uuid front = stage.place(stage.box({8, 8, 8}, stage.materials[1]), {0, 0, 10});
+        Session session(context, {200, 200});
+        render::Pick pick = session.pick(stage.world, {100, 100});
+        CHECK(pick.entity == front && pick.voxel == glm::ivec3(4, 3, 7) && pick.normal == glm::ivec3(0, 0, 1));
+        pick = session.pick(stage.world, {65, 65});
+        CHECK(pick.entity == back && pick.voxel.z == 3 && pick.normal == glm::ivec3(0, 0, 1));
+        CHECK(session.pick(stage.world, {2, 2}).entity.isNull()); // sky
+
+        apply(stage.world, SetComponent{front, Disabled{}});
+        CHECK(session.pick(stage.world, {100, 100}).entity == back);
+        apply(stage.world, SetComponent{back, Transform{{0, 30, -20}, {1, 0, 0, 0}}});
+        pick = session.pick(stage.world, {100, 77});
+        CHECK(pick.entity == back && pick.voxel.y == 0);
+        const Uuid below = stage.place(stage.box({8, 8, 40}, stage.materials[2]), {0, -10, 0});
+        pick = session.pick(stage.world, {100, 117});
+        CHECK(pick.entity == below && pick.voxel.y == 7 && pick.normal == glm::ivec3(0, 1, 0));
+    });
+}
+
+VX_TEST("render.models_come_and_go") { // GPU volumes are reused; the image is always that of a new renderer
+    withGpu([](gpu::Context& context) {
+        Stage stage;
+        Session session(context, kSmall);
+        std::mt19937 rng(23);
+        std::vector<Uuid> models, entities;
+        for (int step = 0; step < 60; ++step) {
+            for (int i = 0; i < 3; ++i) {
+                const glm::vec3 position(float(rng() % 60) - 30.0f, float(rng() % 30) - 15.0f, float(rng() % 40) - 40.0f);
+                switch (rng() % 6) {
+                case 0:
+                case 1: models.push_back(stage.box({1 + rng() % 40, 1 + rng() % 40, 1 + rng() % 20}, stage.materials[rng() % 3])); break;
+                case 2:
+                case 3:
+                    if (!models.empty()) entities.push_back(stage.place(models[rng() % models.size()], position));
+                    break;
+                case 4:
+                    if (entities.empty()) break;
+                    apply(stage.world, DestroyEntity{entities.back()});
+                    entities.pop_back();
+                    break;
+                default:
+                    if (models.empty()) break;
+                    if (stage.world.apply(DestroyModel{models.front()}).ok) models.erase(models.begin()); // unless it is in use
+                    else apply(stage.world, SetVoxels{models.front(), {{0, 0, 0, uint8_t(rng() % 2)}}});
+                }
+            }
+            session.frame(stage.world);
+            if (step % 10 != 9) continue;
+            CHECK(session.image(stage.world, 1) == Session(context, kSmall).image(stage.world, 1));
+            CHECK(session.renderer().problem().empty());
+        }
+        CHECK(models.size() > 5 && entities.size() > 5);
+    });
+}
+
+VX_TEST("render.more_models_than_fit_at_once") { // 50 models, of which the nearest 32 are drawn
+    withGpu([](gpu::Context& context) {
+        Stage stage;
+        std::vector<Uuid> entities;
+        for (int i = 0; i < 50; ++i)
+            entities.push_back(stage.place(stage.box({6, 6, 6}, stage.materials[std::size_t(i % 3)]), {i % 10 * 8 - 36, i / 10 * 8 - 16, -i}));
+        Session session(context, kSmall);
+        for (int round = 0; round < 3; ++round) {
+            session.image(stage.world, 1);
+            CHECK(session.renderer().problem().empty());
+            for (int i = 0; i < 20; ++i) { // hide the nearest ones: others take their place
+                const Uuid id = entities[std::size_t(round * 10 + i) % 50];
+                if (stage.world.registry().all_of<Disabled>(stage.world.find(id))) apply(stage.world, RemoveComponent{id, componentIndex<Disabled>()});
+                else apply(stage.world, SetComponent{id, Disabled{}});
+            }
+            CHECK(session.image(stage.world, 1) == Session(context, kSmall).image(stage.world, 1));
+        }
+    });
+}
+
+VX_TEST("render.changing_a_material_changes_every_model") {
+    withGpu([](gpu::Context& context) {
+        Stage stage;
+        stage.place(stage.box({8, 8, 8}, stage.materials[0]), {-14, 0, 0});
+        stage.place(stage.box({8, 8, 8}, stage.materials[0]), {14, 0, 0});
+        Session session(context, kSmall);
+        session.image(stage.world, 2);
+        apply(stage.world, SetMaterial{stage.materials[0], {.albedo = {0.0f, 1.0f, 0.0f}}});
+        const std::vector<uint8_t> image = session.image(stage.world, 2);
+        for (const std::size_t x : {56u, 103u}) {
+            const uint8_t* pixel = &image[(45 * kSmall.width + x) * 4];
+            CHECK_MSG(pixel[1] > pixel[0] + 40 && pixel[1] > pixel[2] + 40, "{} {} {}", pixel[0], pixel[1], pixel[2]);
+        }
+    });
+}
+
+VX_TEST("render.voxel_size_does_not_change_the_image") { // design v2 4.4
     withGpu([](gpu::Context& context) {
         World world;
-        const auto show = [&](glm::uvec3 dims) {
-            const Uuid model = generateUuid(), entity = generateUuid();
-            VoxelModel voxels = makeVoxelModel(dims);
-            applySetVoxels(voxels, std::vector<VoxelEdit>{{4, 4, 4, 1}, {5, 4, 4, 1}, {4, 5, 4, 1}});
-            world.assets().create(std::move(voxels), {.id = model, .name = "model", .source = {}, .modified = false});
-            apply(world, CreateEntity{entity, {Name{"Model"}, Transform{}, VoxelModelRef{model}}});
-            return entity;
-        };
-        apply(world, CreateEntity{generateUuid(), {Name{"Camera"}, Transform{{5, 5, 15}, {1, 0, 0, 0}, 1.0f}, Camera{}, ActiveCamera{}}});
-        apply(world, CreateEntity{generateUuid(), {Name{"Sky"}, Environment{{0.2f, 0.4f, 0.9f}, {0.9f, 0.9f, 0.9f}, 0.5f}}});
-        Session session(context, kSmall);
-        const std::vector<uint8_t> empty = session.image(world, 2);
+        app::buildScene(world, app::SceneKind::Test);
+        const app::HeadlessDesc desc{.shaderDir = kShaderDir, .extent = kSmall, .samples = 2};
+        const std::vector<uint8_t> before = app::renderHeadless(context, world, desc).image.pixels;
+        apply(world, SetVoxelSize{3.0f});
+        CHECK(app::renderHeadless(context, world, desc).image.pixels == before);
+    });
+}
 
-        const Uuid tooLarge = show({context.limits().maxImageDimension3D + 1, 32, 32});
-        std::puts("        (the next error is expected)");
-        std::fflush(stdout);
-        CHECK(session.image(world, 2) == empty);
-        CHECK(!session.renderer().problem().empty());
-
-        apply(world, DestroyEntity{tooLarge});
-        show(glm::uvec3(32));
-        CHECK(session.image(world, 2) != empty);
-        CHECK(session.renderer().problem().empty());
+VX_TEST("render.a_reopened_project_looks_the_same") { // E3
+    withGpu([](gpu::Context& context) {
+        const vxtest::TempDir dir;
+        World world;
+        app::buildScene(world, app::SceneKind::Test);
+        io::SavedModels saved;
+        io::Storage storage;
+        io::saveProject(dir.path(), world, "p", saved, storage);
+        const app::HeadlessDesc desc{.shaderDir = kShaderDir, .extent = kSmall, .samples = 2};
+        const std::vector<uint8_t> before = app::renderHeadless(context, world, desc).image.pixels;
+        CHECK(app::renderHeadless(context, *io::loadProject(dir.path()).world, desc).image.pixels == before);
     });
 }
 

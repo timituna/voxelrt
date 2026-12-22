@@ -2,6 +2,7 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_nonuniform_qualifier : require
 #ifdef VX_DEBUG_PRINTF
 #extension GL_EXT_debug_printf : require
 #endif
@@ -22,6 +23,18 @@ Ray cameraRay(ivec2 pixel, ivec2 size) {
     return Ray(frame.camPos, normalize(frame.camForward + offset.x * frame.camRight + offset.y * frame.camUp));
 }
 
+// What the cursor points at (design v2 6.3): the user clicks what this very image shows.
+void reportPick(bool found, Hit hit) {
+    PickResult result = PickResult(uvec3(0), 0u, 0u, 0u);
+    if (found) {
+        const vec3 axes = abs(hit.normal);
+        const uint axis = axes.x > 0.5 ? 0u : axes.y > 0.5 ? 1u : 2u;
+        const uint up = hit.normal[axis] > 0.0 ? 1u : 0u;
+        result = PickResult(uvec3(hit.cell), 2u * axis + up, hit.model, 1u);
+    }
+    picks[frame.pickSlot] = result;
+}
+
 void main() {
     const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
     const ivec2 size = imageSize(sceneImage);
@@ -29,7 +42,10 @@ void main() {
 
     uint rng = seedRng(uvec2(pixel));
     const Ray ray = cameraRay(pixel, size);
-    vec3 radiance = sampleRadiance(ray, rng);
+    bool found;
+    Hit first;
+    vec3 radiance = sampleRadiance(ray, rng, found, first);
+    if (uvec2(pixel) == frame.cursor) reportPick(found, first);
 
     // Running average over the samples since the last reset.
     if (frame.resetAccum == 0u) {
@@ -42,10 +58,8 @@ void main() {
 #ifdef VX_DEBUG_PRINTF
     // --debug-printf: extend as needed while debugging; this variant is never used otherwise.
     if (pixel == size / 2 && frame.sampleIndex == 0u) {
-        Hit hit;
-        const bool found = traceScene(ray, frame.maxDistance, hit);
-        debugPrintfEXT("frame %u centre pixel: hit %d t %f material %u radiance %v3f", frame.frameIndex,
-                       int(found), found ? hit.t : -1.0, found ? hit.material : 0u, radiance);
+        debugPrintfEXT("frame %u centre pixel: hit %d t %f slot %u radiance %v3f", frame.frameIndex, int(found),
+                       found ? first.t : -1.0, found ? first.slot : 0u, radiance);
     }
 #endif
 }
