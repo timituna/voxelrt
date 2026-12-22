@@ -1,0 +1,96 @@
+// Whitted-style direct lighting: sun and point lights with hard shadows, ambient sky with one AO ray.
+#ifndef VX_INTEGRATOR_GLSL
+#define VX_INTEGRATOR_GLSL
+
+const float kAoRadiusCells = 48.0;
+
+vec3 emission(Hit hit) {
+    const Material m = materialOf(hit);
+    return m.albedo * m.emission;
+}
+
+// Inverse-square-like falloff that is normalized to the light's range, so `intensity` means the same
+// for a small lamp and a large one, and that reaches exactly zero at the range.
+float attenuation(float distance, float range) {
+    const float x = distance / range;
+    const float window = clamp(1.0 - x * x * x * x, 0.0, 1.0);
+    return window * window / (1.0 + 25.0 * x * x);
+}
+
+vec3 sunAndPointLights(Hit hit, Surface surface, vec3 v) {
+    vec3 radiance = vec3(0.0);
+    const vec3 towardsSun = -scene.sunDirection;
+    if (scene.sunIntensity > 0.0 && dot(hit.normal, towardsSun) > 0.0 &&
+        !isOccluded(Ray(hit.rayOrigin, towardsSun), kFar)) {
+        radiance += evaluateBrdf(surface, hit.normal, v, towardsSun) * scene.sunColor * scene.sunIntensity;
+    }
+    for (uint i = 0u; i < scene.pointLightCount; ++i) {
+        const vec3 offset = pointLights[i].position - hit.rayOrigin;
+        const float distance = length(offset);
+        const vec3 l = offset / max(distance, 1e-6);
+        if (distance >= pointLights[i].range || dot(hit.normal, l) <= 0.0) continue;
+        if (isOccluded(Ray(hit.rayOrigin, l), distance)) continue;
+        radiance += evaluateBrdf(surface, hit.normal, v, l) * pointLights[i].color *
+                    (pointLights[i].intensity * attenuation(distance, pointLights[i].range));
+    }
+    return radiance;
+}
+
+// 1 = open sky, 0 = something right in front of the surface.
+float ambientOcclusion(Hit hit, inout uint rng) {
+    const vec3 dir = sampleCosineHemisphere(hit.normal, nextSample2D(rng));
+    const float radius = kAoRadiusCells * hit.cellWorld;
+    Hit blocker;
+    if (!traceScene(Ray(hit.rayOrigin, dir), radius, blocker)) return 1.0;
+    return blocker.t / radius;
+}
+
+vec3 directLighting(Hit hit, vec3 v, inout uint rng) {
+    const Surface surface = surfaceOf(materialOf(hit));
+    vec3 radiance = sunAndPointLights(hit, surface, v);
+
+    const float open = ambientOcclusion(hit, rng);
+    vec3 ambient = surface.diffuse * skyGradient(hit.normal);
+    if (!REFLECTIONS) {   // without reflection rays, the sky stands in for the environment
+        const vec3 fresnel = fresnelSchlick(surface.f0, max(dot(hit.normal, v), 0.0));
+        ambient += fresnel * (1.0 - surface.alpha) * skyGradient(reflect(-v, hit.normal));
+    }
+    return radiance + ambient * scene.ambient * open;
+}
+
+// --reflections: one glossy ray. What it hits is lit without further secondary effects.
+vec3 reflection(Hit hit, vec3 v, inout uint rng) {
+    const Surface surface = surfaceOf(materialOf(hit));
+    const vec3 h = sampleVisibleNormal(hit.normal, v, surface.alpha, nextSample2D(rng));
+    const vec3 dir = reflect(-v, h);
+    const float cosine = dot(dir, hit.normal);
+    if (cosine <= 0.0) return vec3(0.0);
+    const vec3 weight = fresnelSchlick(surface.f0, dot(v, h)) * smithG1(cosine, surface.alpha);
+
+    Hit other;
+    if (!traceScene(Ray(hit.rayOrigin, dir), frame.maxDistance, other)) return weight * skyGradient(dir);
+    const Surface otherSurface = surfaceOf(materialOf(other));
+    return weight * (emission(other) + sunAndPointLights(other, otherSurface, -dir) +
+                     otherSurface.diffuse * skyGradient(other.normal) * scene.ambient);
+}
+
+// Loop-shaped on purpose (GLSL has no recursion): path tracing later raises MAX_BOUNCES and fills in
+// the bounce at the end of the loop.
+vec3 sampleRadiance(Ray ray, inout uint rng) {
+    vec3 radiance = vec3(0.0);
+    vec3 throughput = vec3(1.0);
+    for (uint bounce = 0u; bounce <= MAX_BOUNCES; ++bounce) {
+        Hit hit;
+        if (!traceScene(ray, frame.maxDistance, hit)) {
+            radiance += throughput * sky(ray.dir);
+            break;
+        }
+        const vec3 v = -ray.dir;
+        radiance += throughput * (emission(hit) + directLighting(hit, v, rng));
+        if (REFLECTIONS) radiance += throughput * reflection(hit, v, rng);
+        // later: throughput *= brdfSample(hit, rng, ray);
+    }
+    return radiance;
+}
+
+#endif

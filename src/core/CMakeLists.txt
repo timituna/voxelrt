@@ -1,0 +1,12 @@
+# vx_core: plain C++ plus glm and EnTT, nothing else (design 3.3, 4.2).
+add_library(vx_core STATIC
+    assets.cpp
+    log.cpp
+    systems.cpp
+    uuid.cpp
+    voxel_ops.cpp
+    world.cpp)
+target_include_directories(vx_core PUBLIC "${CMAKE_SOURCE_DIR}/src")
+target_compile_features(vx_core PUBLIC cxx_std_20)
+target_link_libraries(vx_core PUBLIC glm::glm EnTT::EnTT)
+vx_set_warnings(vx_core)

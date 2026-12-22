@@ -1,0 +1,89 @@
+# All third-party libraries, pinned (design 11.2). Each one belongs to exactly one module (4.2);
+# nothing enters vx_core except glm and EnTT.
+include(FetchContent)
+set(FETCHCONTENT_QUIET OFF)
+
+# --- system pieces -----------------------------------------------------------------------------
+
+# Headers are pinned below; only the loader itself comes from the system.
+find_library(VX_VULKAN_LOADER NAMES vulkan vulkan-1)
+if(NOT VX_VULKAN_LOADER)
+    message(FATAL_ERROR
+        "libvulkan was not found. Install the Vulkan loader development package:\n"
+        "  Fedora: sudo dnf install vulkan-loader-devel\n"
+        "  Ubuntu: sudo apt install libvulkan-dev")
+endif()
+
+# --- sources -----------------------------------------------------------------------------------
+
+function(vx_declare name repo tag)
+    FetchContent_Declare(${name}
+        GIT_REPOSITORY https://github.com/${repo}.git
+        GIT_TAG ${tag}
+        GIT_SHALLOW ON
+        GIT_PROGRESS ON
+        SYSTEM
+        ${ARGN})
+endfunction()
+
+vx_declare(glm            g-truc/glm                                1.0.3)
+vx_declare(entt           skypjack/entt                             v3.16.0)
+vx_declare(vulkan_headers KhronosGroup/Vulkan-Headers               v1.4.350)
+vx_declare(vk_bootstrap   charles-lunarg/vk-bootstrap               v1.4.350)
+vx_declare(vma            GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator v3.4.0)
+
+# stb has no releases, so it is pinned by commit (a hash cannot be cloned shallowly).
+FetchContent_Declare(stb
+    GIT_REPOSITORY https://github.com/nothings/stb.git
+    GIT_TAG 21866938dc8288aec83f31bb02e655a0d3847cd7
+    SYSTEM)
+
+FetchContent_MakeAvailable(glm entt vulkan_headers)
+
+# vk-bootstrap looks for Vulkan::Headers itself and uses the pinned ones made available above.
+set(VK_BOOTSTRAP_TEST OFF CACHE BOOL "" FORCE)
+set(VK_BOOTSTRAP_INSTALL OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(vk_bootstrap vma stb)
+
+add_library(vx_stb INTERFACE)
+target_include_directories(vx_stb SYSTEM INTERFACE "${stb_SOURCE_DIR}")
+
+add_library(vx_vulkan INTERFACE)
+target_link_libraries(vx_vulkan INTERFACE Vulkan::Headers "${VX_VULKAN_LOADER}")
+
+# --- window and GUI ----------------------------------------------------------------------------
+
+if(VX_ENABLE_PRESENT)
+    # SDL is only used for window, events, surface and base path, so the rest stays out of the build.
+    set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+    set(SDL_STATIC ON CACHE BOOL "" FORCE)
+    set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+    set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
+    foreach(subsystem AUDIO GPU RENDER CAMERA JOYSTICK HAPTIC HIDAPI POWER SENSOR DIALOG TRAY)
+        set(SDL_${subsystem} OFF CACHE BOOL "" FORCE)
+    endforeach()
+    foreach(unused X11_XSCRNSAVER X11_XTEST KMSDRM FRIBIDI LIBTHAI IBUS)
+        set(SDL_${unused} OFF CACHE BOOL "" FORCE)
+    endforeach()
+    vx_declare(sdl3 libsdl-org/SDL release-3.4.20)
+    FetchContent_MakeAvailable(sdl3)
+
+    vx_declare(imgui ocornut/imgui v1.93.1-docking)
+    FetchContent_MakeAvailable(imgui)  # no CMakeLists.txt upstream: this only downloads
+
+    # The core library is shared by vx_present and vx_editor; the backends belong to vx_present.
+    add_library(vx_imgui STATIC
+        "${imgui_SOURCE_DIR}/imgui.cpp"
+        "${imgui_SOURCE_DIR}/imgui_draw.cpp"
+        "${imgui_SOURCE_DIR}/imgui_tables.cpp"
+        "${imgui_SOURCE_DIR}/imgui_widgets.cpp"
+        "${imgui_SOURCE_DIR}/misc/cpp/imgui_stdlib.cpp")
+    target_include_directories(vx_imgui SYSTEM PUBLIC "${imgui_SOURCE_DIR}" "${imgui_SOURCE_DIR}/misc/cpp")
+    target_compile_definitions(vx_imgui PUBLIC IMGUI_DISABLE_OBSOLETE_FUNCTIONS)
+
+    add_library(vx_imgui_backends STATIC
+        "${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp"
+        "${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp")
+    target_include_directories(vx_imgui_backends SYSTEM PUBLIC "${imgui_SOURCE_DIR}/backends")
+    target_link_libraries(vx_imgui_backends PUBLIC vx_imgui vx_vulkan SDL3::SDL3-static)
+endif()

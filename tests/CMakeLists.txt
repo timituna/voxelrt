@@ -1,0 +1,43 @@
+add_executable(vx_tests main.cpp core_test.cpp app_test.cpp include_rules_test.cpp render_test.cpp)
+target_link_libraries(vx_tests PRIVATE vx_app_support)
+target_compile_definitions(vx_tests PRIVATE
+    VX_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    VX_SHADER_DIR="${VX_BIN_DIR}/shaders"
+    VX_TEST_OUTPUT_DIR="${CMAKE_BINARY_DIR}/test_output")
+add_dependencies(vx_tests vx_shaders)
+vx_set_warnings(vx_tests)
+
+# One CTest entry per group: vx_tests runs all tests whose name starts with the prefix.
+function(vx_add_test_group name)
+    add_test(NAME ${name} COMMAND vx_tests ${name}.)
+    set_tests_properties(${name} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300 ${ARGN})
+endfunction()
+vx_add_test_group(core)
+vx_add_test_group(app)
+vx_add_test_group(rules)
+# These use all cores on lavapipe.
+vx_add_test_group(gpu LABELS gpu)
+vx_add_test_group(render LABELS gpu PROCESSORS 4)
+vx_add_test_group(golden LABELS gpu PROCESSORS 4)
+if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+    # Dev builds only: the validation layer of Ubuntu 24.04 (1.3.275) rewrites the optimised release
+    # shader into one that never terminates. The same shader is fine with every other validation level.
+    vx_add_test_group(gpu_assisted LABELS gpu PROCESSORS 4)
+endif()
+
+add_test(NAME cli.version COMMAND vx_app --version)
+add_test(NAME cli.help COMMAND vx_app --help)
+add_test(NAME cli.bad_flag COMMAND vx_app --no-such-flag)
+set_tests_properties(cli.bad_flag PROPERTIES WILL_FAIL ON)
+
+# A scripted session through the real window loop. Needs a display; CI provides a virtual one.
+find_program(XVFB_RUN xvfb-run)
+if(VX_ENABLE_PRESENT AND XVFB_RUN)
+    set(window_command "${XVFB_RUN}" -a -s "-screen 0 1920x1080x24" $<TARGET_FILE:vx_app> --size 640x360 --validation sync)
+    add_test(NAME gui.session COMMAND ${window_command} --gui-test)
+    add_test(NAME gui.default_scene COMMAND ${window_command} --frames 8)
+    set_tests_properties(gui.session gui.default_scene PROPERTIES
+        LABELS "gpu;gui" PROCESSORS 4 TIMEOUT 300 ENVIRONMENT "SDL_VIDEODRIVER=x11")
+endif()
+add_test(NAME cli.self_test COMMAND vx_app --self-test --validation sync)
+set_tests_properties(cli.self_test PROPERTIES LABELS gpu PROCESSORS 4 TIMEOUT 300)
