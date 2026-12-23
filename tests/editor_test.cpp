@@ -206,7 +206,7 @@ public:
         addEntity(world, "camera", {Transform{{0, 5, 60}, {1, 0, 0, 0}}, Camera{}, ActiveCamera{}});
         CHECK(history.perform(world, {"Move", {SetComponent{crate, Transform{{20, 0, 0}, {1, 0, 0, 0}}}}, 0, true}).empty());
         updateDerived(world);
-        scripts = {{"move.lua", script::inspectScript(app::scriptLanguages(), "move.lua", [this](const std::string&) { return std::optional(kScript); })}};
+        scripts = {{"move.lua", script::inspectScript(app::scriptLanguages(), "move.lua", [](const std::string&) { return std::optional(kScript); })}};
         frames(5);
     }
 

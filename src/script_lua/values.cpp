@@ -1,9 +1,9 @@
 // Values between Lua and the engine, and the vectors.
 #include "script_lua/state.h"
 
-#include <algorithm>
 #include <cmath>
 #include <format>
+#include <map>
 #include <new>
 
 namespace vx::script::lua {
@@ -147,7 +147,7 @@ ScriptValue tableToValue(lua_State* L, int index, int depth) {
     luaL_checkstack(L, 4, "too many tables in each other");
     index = lua_absindex(L, index);
     ScriptList list;
-    ScriptRecord record;
+    std::map<std::string, ScriptValue> named;
     const lua_Unsigned length = lua_rawlen(L, index);
     for (lua_Unsigned i = 1; i <= length; ++i) {
         lua_rawgeti(L, index, lua_Integer(i));
@@ -156,13 +156,17 @@ ScriptValue tableToValue(lua_State* L, int index, int depth) {
     }
     lua_pushnil(L);
     while (lua_next(L, index) != 0) {
-        if (lua_type(L, -2) == LUA_TSTRING) record.push_back({lua_tostring(L, -2), toValue(L, -1, depth + 1)});
+        if (lua_type(L, -2) == LUA_TSTRING) named.emplace(lua_tostring(L, -2), toValue(L, -1, depth + 1));
         else if (!lua_isinteger(L, -2) || lua_Unsigned(lua_tointeger(L, -2)) - 1 >= length) luaL_error(L, "a table for the engine must be a list, or have only names");
         lua_pop(L, 1);
-        if (!list.empty() && !record.empty()) luaL_error(L, "a table for the engine must be a list, or have only names");
+        if (!list.empty() && !named.empty()) luaL_error(L, "a table for the engine must be a list, or have only names");
     }
-    if (record.empty()) return list;
-    std::sort(record.begin(), record.end(), [](const ScriptField& a, const ScriptField& b) { return a.name < b.name; });
+    if (named.empty()) return list;
+    ScriptRecord record;
+    for (auto& [name, value] : named) {
+        record.names.push_back(name);
+        record.values.push_back(std::move(value));
+    }
     return record;
 }
 
@@ -198,10 +202,10 @@ void pushValue(lua_State* L, const ScriptValue& value) {
         return;
     }
     if (const ScriptRecord* v = value.as<ScriptRecord>()) {
-        lua_createtable(L, 0, int(v->size()));
-        for (const ScriptField& field : *v) {
-            lua_pushlstring(L, field.name.data(), field.name.size());
-            pushValue(L, field.value);
+        lua_createtable(L, 0, int(v->names.size()));
+        for (std::size_t i = 0; i < v->names.size(); ++i) {
+            lua_pushlstring(L, v->names[i].data(), v->names[i].size());
+            pushValue(L, v->values[i]);
             lua_rawset(L, -3);
         }
         return;

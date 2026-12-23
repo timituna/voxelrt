@@ -15,10 +15,13 @@
 
 namespace vx::script {
 
-struct ScriptField;
 struct ScriptValue;
 using ScriptList = std::vector<ScriptValue>;
-using ScriptRecord = std::vector<ScriptField>; // several values with names
+struct ScriptRecord { // several values with names
+    std::vector<std::string> names; // in order
+    ScriptList values;              // as many
+    bool operator==(const ScriptRecord&) const;
+};
 
 struct ScriptValue {
     std::variant<std::monostate, bool, double, std::string, glm::vec2, glm::vec3, play::ObjectId, ScriptList, ScriptRecord> data;
@@ -44,12 +47,8 @@ private:
         return result;
     }
 };
-struct ScriptField {
-    std::string name;
-    ScriptValue value;
-    bool operator==(const ScriptField&) const = default;
-};
 inline bool ScriptValue::operator==(const ScriptValue& other) const { return data == other.data; }
+inline bool ScriptRecord::operator==(const ScriptRecord& other) const { return names == other.names && values == other.values; }
 
 // What went wrong, in words for whoever writes the script. The adapter of a language adds where it was.
 struct ScriptError : std::runtime_error {
