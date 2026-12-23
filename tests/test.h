@@ -1,6 +1,7 @@
 // A very small test harness: no library to adopt (design 11.2), good enough for CTest.
 #pragma once
 
+#include <cstdlib>
 #include <format>
 #include <stdexcept>
 #include <string>
@@ -36,6 +37,11 @@ template <class Exception, class F> bool throws(F&& f) {
         return true;
     }
     return false;
+}
+
+inline bool environmentFlag(const char* name) {
+    const char* value = std::getenv(name);
+    return value && *value && *value != '0';
 }
 
 } // namespace vxtest

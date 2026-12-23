@@ -26,7 +26,7 @@ std::string shortName(ApiType type) {
 
 std::string valueText(const ScriptValue& value) {
     if (const bool* v = value.as<bool>()) return *v ? "true" : "false";
-    if (const double* v = value.as<double>()) return std::format("{:.6g}", *v);
+    if (const double* v = value.as<double>()) return std::format("{:.5g}", *v);
     if (const std::string* v = value.as<std::string>()) return std::format("\"{}\"", *v);
     if (const glm::vec2* v = value.as<glm::vec2>()) return std::format("vec2({:.4g}, {:.4g})", v->x, v->y);
     if (const glm::vec3* v = value.as<glm::vec3>()) return std::format("vec3({:.4g}, {:.4g}, {:.4g})", v->x, v->y, v->z);
@@ -65,8 +65,8 @@ void addFields(std::string& text, std::string_view owner, const std::vector<Fiel
 std::string referenceMarkdown() {
     std::string text = std::format(
         "# Script reference\n\n"
-        "Made by the engine from its own list of functions (API version {}). Positions and distances are in voxels, angles in degrees and times in\n"
-        "seconds. A `?` marks values that can be left out.\n\n"
+        "Everything that the engine offers to scripts. Made by the engine from its own list (API version {}).\n\n"
+        "Positions and distances are in voxels, angles in degrees and times in seconds. A `?` marks values that can be left out.\n\n"
         "## Events\n\nFunctions that a script can have. The engine calls them.\n\n",
         kScriptApiVersion);
     for (std::size_t i = 0; i < kEventCount; ++i) {

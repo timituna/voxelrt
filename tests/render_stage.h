@@ -26,11 +26,6 @@ using namespace vx;
 inline constexpr VkExtent2D kSmall{160, 90};
 inline const std::filesystem::path kShaderDir = VX_SHADER_DIR;
 
-inline bool environmentFlag(const char* name) {
-    const char* value = std::getenv(name);
-    return value && *value && *value != '0';
-}
-
 [[noreturn]] inline void skipOrFail(const std::string& reason) {
     if (environmentFlag("VX_REQUIRE_GPU")) throw vxtest::Failure(reason);
     throw vxtest::Skipped(reason);

@@ -7,6 +7,9 @@
 
 #include <algorithm>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <set>
 #include <sstream>
 
@@ -732,6 +735,14 @@ VX_TEST("script.the_reference_is_complete") {
     // The definitions are Lua themselves.
     PlayStage stage;
     CHECK(script::inspectScript(stage.languages, "d.lua", [&](const std::string&) { return std::optional(definitions); }).error.empty());
+}
+
+VX_TEST("script.the_reference_in_the_documentation_is_current") { // VX_UPDATE_DOCS=1 writes it
+    const std::filesystem::path path = std::filesystem::path(VX_SOURCE_DIR) / "docs/script-reference.md";
+    if (environmentFlag("VX_UPDATE_DOCS")) std::ofstream(path, std::ios::binary) << script::referenceMarkdown();
+    std::ifstream file(path, std::ios::binary);
+    const std::string text{std::istreambuf_iterator<char>(file), {}};
+    CHECK_MSG(text == script::referenceMarkdown(), "{} is not what the engine offers now", path.string());
 }
 
 VX_TEST("script.voxels") { // design v3 5.3

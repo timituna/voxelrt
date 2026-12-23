@@ -11,7 +11,6 @@
 #include "io/project_file.h"
 
 #include <cmath>
-#include <cstdlib>
 #include <filesystem>
 #include <optional>
 
@@ -115,14 +114,14 @@ private:
 VX_TEST("example.lighthouse_is_what_was_built") {
     World built;
     buildLighthouse(built);
-    if (const char* write = std::getenv("VX_WRITE_EXAMPLES"); write && *write == '1') {
+    if (environmentFlag("VX_WRITE_EXAMPLES")) {
         io::SavedFiles saved;
         io::Storage storage;
         io::saveProject(kFolder, built, "Lighthouse", saved, storage);
     }
     const auto session = app::Session::open(kFolder);
     CHECK(session->warnings().empty() && session->name() == "Lighthouse");
-    CHECK(built.sceneEntities().size() == session->world().sceneEntities().size() && sameCells(built.looseVoxels(), session->world().looseVoxels()));
+    CHECK_MSG(capture(built) == capture(session->world()), "write it again, see above");
 }
 
 VX_TEST("example.lamp_sea_and_spray") {

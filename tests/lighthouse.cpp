@@ -315,7 +315,7 @@ void buildLighthouse(World& world) {
         return id(n);
     };
     const auto everywhere = [&](MaterialNumber (*at)(glm::ivec3, const Look&)) { return [&look, at](glm::ivec3 c) { return at(c, look); }; };
-    const Uuid door = define(300, "Door", shape({0, 0, -1}, {12, 25, 1}, [&](glm::ivec3 c) { return c.x >= 9 && c.x < 11 && c.y >= 11 && c.y < 13 ? look.metal : look.planks; })); // its hinges are at x = 0
+    const Uuid door = define(300, "Door", shape({-6, 0, -1}, {6, 25, 1}, [&](glm::ivec3 c) { return c.x >= 3 && c.x < 5 && c.y >= 11 && c.y < 13 ? look.metal : look.planks; }));
     const Uuid lift = define(301, "Lift", shape({-9, -2, -9}, {9, 0, 9}, [&](glm::ivec3 c) -> MaterialNumber {
         const float r = glm::length(glm::vec2(float(c.x) + 0.5f, float(c.z) + 0.5f));
         return r < 8.0f ? (r < 6.5f ? look.planks : look.metal) : kAir;
@@ -332,7 +332,7 @@ void buildLighthouse(World& world) {
     apply(CreateEntity{id(310), {Name{"Beam"}, Transform{{0, 0, -7.5f}, down}, beam}, lamp});
     apply(CreateEntity{id(311), {Name{"Beam to the other side"}, Transform{{0, 0, 7.5f}, glm::angleAxis(glm::pi<float>(), glm::vec3(0, 1, 0)) * down}, beam}, lamp});
 
-    apply(CreateEntity{id(320), {Name{"Door"}, at({-6, 0, 24}), GroupRef{door}}, tower});
+    apply(CreateEntity{id(320), {Name{"Door"}, at({0, 0, 24}), GroupRef{door}}, tower});
     apply(CreateEntity{id(321), {Name{"Lift"}, at({0, 0, 0}), GroupRef{lift}}, tower});
     apply(CreateEntity{id(322), {Name{"Lamp"}, at({0, kRoof + 22, 0}), GroupRef{lamp}}, tower});
     const PointLight warm{.color = {1.0f, 0.7f, 0.4f}, .intensity = 5.0f, .range = 70.0f};
