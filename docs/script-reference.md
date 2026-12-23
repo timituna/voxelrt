@@ -260,7 +260,7 @@ On cameras that stay with an object. The action "look" turns them while they are
 
 | Field | Type | At first | |
 |---|---|---|---|
-| `target` | object | nothing | what it follows; or nothing |
+| `target` | object | nothing | what it follows; nothing: the camera stays where it is |
 | `distance` | number | 40 | in voxels; 0: through its eyes; 0 to 10000 |
 | `height` | number | 16 | of the point it looks at, above the feet of the target; -1000 to 1000 |
 | `turn_speed` | number | 90 | per second at a normal movement of the mouse; 0 to 720 degrees |
@@ -302,7 +302,7 @@ On whatever makes particles: small coloured cubes for smoke, sparks or spray. At
 |---|---|---|---|
 | `source` | text | "point" | where they begin: at the object, in a box around it, or where waves of some water meet the land; "point", "box", "shore" |
 | `box_size` | vec3 | vec3(20, 20, 20) | of the box, in voxels |
-| `water` | object | nothing | whose shore it is; nothing: that of all water; or nothing |
+| `water` | object | nothing | whose shore it is; nothing: that of all water |
 | `emitting` | true/false | true | whether new ones appear; the others live on |
 | `rate` | number | 40 | how many per second; from the shore, how many for each contact of a wave; 0 to 100000 |
 | `burst` | number | 0 | how many appear at once when it begins; 0 to 16384 |

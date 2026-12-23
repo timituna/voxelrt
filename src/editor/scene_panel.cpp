@@ -192,9 +192,8 @@ private:
     }
     void handleKeys() {
         const std::vector<Uuid>& selected = c_.state.selection.entities;
-        if (selected.size() != 1 || !c_.state.renaming.isNull()) return;
-        if (!ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) || ImGui::GetIO().WantTextInput) return;
-        if (ImGui::IsKeyPressed(ImGuiKey_F2)) startRename(selected[0]);
+        if (selected.size() != 1 || !c_.state.renaming.isNull() || ImGui::GetIO().WantTextInput) return;
+        if (ImGui::Shortcut(ImGuiKey_F2, ImGuiInputFlags_RouteGlobal)) startRename(selected[0]); // also right after a click in the image
     }
     void drawRename(Uuid id) {
         if (c_.state.focusRename) ImGui::SetKeyboardFocusHere();

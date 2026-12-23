@@ -745,6 +745,35 @@ VX_TEST("script.the_reference_in_the_documentation_is_current") { // VX_UPDATE_D
     CHECK_MSG(text == script::referenceMarkdown(), "{} is not what the engine offers now", path.string());
 }
 
+VX_TEST("script.the_examples_in_the_guide_work") { // each of them on an object that has everything they may need
+    std::ifstream file(std::filesystem::path(VX_SOURCE_DIR) / "docs/scripting.md", std::ios::binary);
+    const std::string guide{std::istreambuf_iterator<char>(file), {}};
+    constexpr std::string_view kBegin = "```lua\n", kEnd = "\n```";
+    int count = 0;
+    for (std::size_t begin = guide.find(kBegin); begin != std::string::npos; begin = guide.find(kBegin, begin)) {
+        begin += kBegin.size();
+        const std::string text = guide.substr(begin, guide.find(kEnd, begin) + 1 - begin);
+        PlayStage stage;
+        VoxelVolume ground;
+        fillBox(ground, {-20, -4, -20}, {20, 0, 20}, addMaterial(stage.world, "Dirt", {}));
+        setVoxels(stage.world, {}, allRuns(ground));
+        addEntity(stage.world, "Water", {at({0, -2, 0}), Water{}});
+        const Uuid lamp = addEntity(stage.world, "Lamp", {at({5, 0, 5}), ParticleEmitter{}});
+        const Uuid figure = addDefinition(stage.world, solidBox({4, 16, 4}), "Walker");
+        mustApply(stage.world, SetComponent{figure, Character{}, figure});
+        const Uuid script = stage.addScript("example.lua", text);
+        mustApply(stage.world, SetComponent{figure, Scripts{{{script, {{"who", lamp}, {"target", lamp}}}}}, figure});
+        addGroup(stage.world, figure, {0, 6, 0});
+        stage.start();
+        stage.step(30);
+        for (const Key key : {Key::W, Key::Space, Key::E}) stage.input.press(key);
+        stage.step(60);
+        for (const ConsoleLine& line : stage.host->console()) CHECK_MSG(line.kind == ConsoleLine::Kind::Info, "line {}: {}, in\n{}", line.line, line.text, text);
+        ++count;
+    }
+    CHECK(count >= 10);
+}
+
 VX_TEST("script.voxels") { // design v3 5.3
     PlayStage stage;
     const Uuid box = addDefinition(stage.world, solidBox({4, 4, 4}), "Box");

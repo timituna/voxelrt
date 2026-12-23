@@ -134,7 +134,7 @@ struct Converter {
         return all;
     }
     static std::string limits(Color) { return "red, green and blue, 0 to 1 each"; }
-    static std::string limits(ObjectRef) { return "or nothing"; }
+    static std::string limits(ObjectRef) { return {}; }
     static std::string limits(Choices choices) {
         std::string all;
         for (const char* const name : choices.names) all += std::format("{}\"{}\"", all.empty() ? "" : ", ", lowerCase(name));
@@ -309,7 +309,7 @@ std::string_view fieldDescription(std::string_view component, std::string_view f
         {"collision", {{"solid", "characters collide with it"}}},
         {"character", {{"width", "of the box that bumps into things, in voxels"}, {"height", "of that box"}, {"jump_height", "in voxels"},
                        {"step_height", "it walks up steps that are not higher, in voxels"}}},
-        {"followcamera", {{"target", "what it follows"}, {"distance", "in voxels; 0: through its eyes"}, {"height", "of the point it looks at, above the feet of the target"},
+        {"followcamera", {{"target", "what it follows; nothing: the camera stays where it is"}, {"distance", "in voxels; 0: through its eyes"}, {"height", "of the point it looks at, above the feet of the target"},
                           {"turn_speed", "per second at a normal movement of the mouse"}, {"lowest_angle", "how far it can look down"}, {"highest_angle", "how far it can look up"}}},
         {"water", {{"width", "along x, in voxels"}, {"length", "along z, in voxels"}, {"depth", "from the surface at rest down, in voxels"}, {"material", "what it looks like"},
                    {"wave1_height", "of the first wave, from its lowest to its highest point, in voxels; 0: there is none"}, {"wave1_length", "from one to the next, in voxels"},
