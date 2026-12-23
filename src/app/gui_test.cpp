@@ -26,6 +26,13 @@ void GuiTest::expect(bool condition, const char* what) {
     if (!condition) failures_.push_back(what);
 }
 
+void GuiTest::whileHidden() {
+    if (waitsWhileHidden_++ == 0) samplesWhenHidden_ = renderer_.samples();
+    if (waitsWhileHidden_ < 4) return;
+    expect(renderer_.samples() == samplesWhenHidden_, "nothing is rendered while the window is hidden");
+    window_.setVisible(true);
+}
+
 bool GuiTest::step(const Actions& a) {
     if (++frame_ % kFramesPerStep != 0) return true;
     const auto model = [&]() -> const VoxelModel& { return *world_.assets().models.get(model_); };
@@ -37,7 +44,7 @@ bool GuiTest::step(const Actions& a) {
     const auto edit = [&](std::vector<Command> commands) { a.edits.push_back({"Test", std::move(commands), 0, true}); };
 
     // Each step checks the effect of the one before it.
-    const std::array<std::function<void()>, 15> steps{
+    const std::array<std::function<void()>, 17> steps{
         [&] { window_.resize(900, 700); },
         [&] {
             expect(swapchainFitsWindow(), "swapchain follows a smaller window");
@@ -101,6 +108,11 @@ bool GuiTest::step(const Actions& a) {
         },
         [&] {
             expect(isExtent(renderer_.extent(), 1280, 720), "back to 720p");
+            window_.setVisible(false);
+        },
+        [&] { window_.setVisible(true); }, // in case it was never reported as hidden
+        [&] {
+            expect(waitsWhileHidden_ >= 4, "a hidden window is noticed");
             window_.resize(320, 240);
         },
         [&] { expect(swapchainFitsWindow(), "the smallest window works"); },

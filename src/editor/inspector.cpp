@@ -45,6 +45,25 @@ void modelPosition(const World& world, Uuid id, Transform& transform, FieldEdito
     fields.changed = true;
 }
 
+// The sun only has a direction (its position would change nothing).
+void sunDirection(const PanelContext& c, Entity entity, Uuid id, Transform& transform, FieldEditor& fields) {
+    const WorldTransform* pose = c.world.registry().try_get<WorldTransform>(entity);
+    if (!pose) return;
+    const glm::vec3 towards = glm::normalize(glm::vec3(pose->worldFromLocal[2]));
+    SunCache& sun = c.state.sun;
+    if (sun.entity != id || glm::dot(towardsSun(sun.angles), towards) < 0.999999f) sun = {id, sunAngles(towards)};
+    rowLabel("Direction");
+    bool edited = ImGui::DragFloat("##direction", &sun.angles.direction, 0.5f, 0.0f, 360.0f, "%.1f°", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_WrapAround);
+    helpTooltip("Where the sun stands, seen from above: 0° is towards -z, 90° towards +x.");
+    rowLabel("Height");
+    edited |= ImGui::SliderFloat("##height", &sun.angles.height, -90.0f, 90.0f, "%.1f°", ImGuiSliderFlags_AlwaysClamp);
+    helpTooltip("Above the horizon: 0° is sunset, 90° is straight overhead.");
+    ImGui::TextDisabled("Or turn the rings in the image.");
+    if (!edited) return;
+    transform = sunTurnedTo(c.world, id, sun.angles);
+    fields.changed = true;
+}
+
 void drawComponent(const PanelContext& c, Entity entity, Uuid id, std::size_t type) {
     std::optional<AnyComponent> component = getComponent(c.world.registry(), entity, type);
     if (!component) return;
@@ -56,7 +75,8 @@ void drawComponent(const PanelContext& c, Entity entity, Uuid id, std::size_t ty
     if (open) {
         FieldEditor visitor(c.world, id, c.state.euler);
         Transform* transform = std::get_if<Transform>(&*component);
-        if (transform && c.world.registry().all_of<VoxelModelRef>(entity)) modelPosition(c.world, id, *transform, visitor);
+        if (transform && c.world.registry().all_of<SunLight>(entity)) sunDirection(c, entity, id, *transform, visitor);
+        else if (transform && c.world.registry().all_of<VoxelModelRef>(entity)) modelPosition(c.world, id, *transform, visitor);
         else std::visit([&](auto& value) { visit(value, visitor); }, *component);
         if (visitor.changed) c.change("Change " + lowerFirst(title), {SetComponent{id, *component}});
         drawNotes(c, entity, type);

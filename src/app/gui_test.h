@@ -28,6 +28,7 @@ public:
 
     // Call once per frame in the UI phase. Returns false when the script is over.
     bool step(const Actions& actions);
+    void whileHidden(); // called instead of step() while the window cannot be seen
     std::optional<render::PickRequest> pickRequest() const { return pick_; }
     void onPick(const render::Pick& pick) { picked_ = pick; }
     const std::vector<std::string>& failures() const { return failures_; }
@@ -47,6 +48,8 @@ private:
     std::optional<render::Pick> picked_;
     Uuid lamp_, model_;
     std::size_t entitiesAtStart_ = 0;
+    int waitsWhileHidden_ = 0;
+    uint32_t samplesWhenHidden_ = 0;
     std::vector<std::string> failures_;
 };
 

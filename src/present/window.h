@@ -25,7 +25,12 @@ public:
         bool escape = false;  // pressed, and the GUI has no use for it
     };
     Events pollEvents();   // phase 1: forwards everything to ImGui
-    void waitForEvent();   // sleeps until something happens; used while minimized
+    void waitForEvent(int milliseconds); // sleeps until something happens, but not longer than this
+
+    // Minimized, on another workspace or completely covered: nobody would see a new frame.
+    bool isHidden() const;
+    bool hasFocus() const;
+    void setVisible(bool visible);
 
     VkExtent2D pixelSize() const; // {0, 0} while minimized
     float displayScale() const;   // 1.0 = 96 dpi

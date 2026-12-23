@@ -275,12 +275,16 @@ private:
 
     void runFrame() {
         // ---- 1. platform: events, then everything that needs the device idle ---------------------
+        // In the background ten frames per second are enough. Any event ends the wait.
+        if (!isScripted() && !window_.hasFocus()) window_.waitForEvent(100);
         const present::Window::Events events = window_.pollEvents();
         if (events.quit || (events.escape && !kHasEditor)) quit();
         if (const auto action = std::exchange(atFrameStart_, nullptr)) action();
         if (!running_) return;
-        if (window_.pixelSize().width == 0) { // minimized
-            window_.waitForEvent();
+        if (window_.isHidden() || window_.pixelSize().width == 0) { // the GPU rests, but nothing gets lost
+            autosaveIfDue();
+            if (guiTest_) guiTest_->whileHidden();
+            window_.waitForEvent(250);
             return;
         }
         if (!ImGui::IsAnyItemActive()) settings_.saveIfChanged(); // not on every step of a drag
@@ -349,6 +353,8 @@ private:
         frames_.submit(slot, display_.renderDone(*image));
         display_.present(*image);
     }
+
+    bool isScripted() const { return options_.guiTest || options_.frames > 0; }
 
     void applyRenderSettings() {
         renderer_->apply(settings_.current().render);

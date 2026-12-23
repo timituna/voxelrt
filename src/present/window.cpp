@@ -88,8 +88,23 @@ Window::Events Window::pollEvents() {
     return events;
 }
 
-void Window::waitForEvent() {
-    SDL_WaitEventTimeout(nullptr, 100);
+void Window::waitForEvent(int milliseconds) {
+    SDL_WaitEventTimeout(nullptr, milliseconds); // the event stays in the queue
+}
+
+bool Window::isHidden() const {
+    // Wayland does not tell a program that its window is minimized. It says that the window is not
+    // visible at the moment, which SDL reports as occluded.
+    return (SDL_GetWindowFlags(window_) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_OCCLUDED | SDL_WINDOW_HIDDEN)) != 0;
+}
+
+bool Window::hasFocus() const {
+    return (SDL_GetWindowFlags(window_) & SDL_WINDOW_INPUT_FOCUS) != 0;
+}
+
+void Window::setVisible(bool visible) {
+    if (visible) SDL_ShowWindow(window_);
+    else SDL_HideWindow(window_);
 }
 
 VkExtent2D Window::pixelSize() const {

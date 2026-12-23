@@ -582,6 +582,54 @@ struct ActionFixture {
 };
 } // namespace
 
+VX_TEST("editor.sun_angles") {
+    const auto near = [](float a, float b) { return std::abs(a - b) < 0.01f; };
+    for (const editor::SunAngles angles : {editor::SunAngles{0.0f, 0.0f}, {90.0f, 30.0f}, {210.0f, 75.0f}, {359.0f, -20.0f}}) {
+        const editor::SunAngles back = editor::sunAngles(editor::towardsSun(angles));
+        CHECK(near(back.direction, angles.direction) && near(back.height, angles.height));
+        const glm::quat rotation = editor::sunRotation(angles);
+        CHECK(glm::distance(rotation * glm::vec3(0, 0, 1), editor::towardsSun(angles)) < 1e-5f); // the light travels along -z
+        CHECK(std::abs((rotation * glm::vec3(1, 0, 0)).y) < 1e-5f);                              // not tilted sideways
+    }
+    CHECK(glm::distance(editor::towardsSun({90.0f, 0.0f}), glm::vec3(1, 0, 0)) < 1e-5f);
+
+    // Below a rotated parent the sun still ends up where it was asked to.
+    World world;
+    const Uuid parent = addEntity(world, "Parent", {Transform{{1, 2, 3}, glm::angleAxis(1.0f, glm::normalize(glm::vec3(1, 2, 0)))}});
+    const Uuid sun = addEntity(world, "Sun", {Hierarchy{parent, 0}, Transform{{4, 5, 6}, {1, 0, 0, 0}}, SunLight{}});
+    propagateTransforms(world);
+    const Transform turned = editor::sunTurnedTo(world, sun, {120.0f, 40.0f});
+    CHECK(turned.position == glm::vec3(4, 5, 6));
+    CHECK(world.apply(SetComponent{sun, turned}).ok);
+    propagateTransforms(world);
+    const glm::vec3 towards(world.registry().get<WorldTransform>(world.find(sun)).worldFromLocal[2]);
+    CHECK(glm::distance(towards, editor::towardsSun({120.0f, 40.0f})) < 1e-5f);
+}
+
+// The sun has no position: the rings in the middle of the scene turn it, wherever the entity is.
+VX_TEST("editor.sun_is_turned_not_moved") {
+    ToolSession session;
+    const Transform before{{500, 0, 0}, editor::sunRotation({45.0f, 50.0f})}; // far outside the image
+    const Uuid sun = addEntity(session.world, "Sun", {before, SunLight{}});
+    session.editor.select(sun);
+    session.frames(3);
+    const auto now = [&] { return session.world.registry().get<Transform>(session.world.find(sun)); };
+
+    // The ring around the vertical axis is a circle in this view from above.
+    for (float radius = 2.0f; radius < 30.0f && now() == before; radius += 0.4f) {
+        const auto at = [&](float degrees) { return glm::vec3(std::cos(glm::radians(degrees)), 0, std::sin(glm::radians(degrees))) * radius; };
+        session.drag({at(200), at(205), at(210), at(215), at(220), at(225), at(230)});
+        session.editor.select(sun);
+    }
+    CHECK(now() != before);
+    CHECK(now().position == before.position);
+    const editor::SunAngles angles = editor::sunAngles(now().rotation * glm::vec3(0, 0, 1));
+    CHECK_MSG(std::abs(angles.height - 50.0f) < 0.1f && std::abs(angles.direction - 45.0f) > 15.0f, "direction {}, height {}", angles.direction, angles.height);
+    CHECK(session.history.undoName() == "Turn \"Sun\"");
+    session.history.undo(session.world); // one drag, one step
+    CHECK(now() == before);
+}
+
 VX_TEST("editor.make_unique") {
     ActionFixture f;
     const Uuid tree = f.entity("Tree"), model = f.modelOfEntity(tree);

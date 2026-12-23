@@ -57,7 +57,7 @@ void FieldEditor::operator()(const char* name, std::string& value) {
 void FieldEditor::operator()(const char* name, glm::vec3& value) {
     const char* id = begin(name);
     const float largest = std::max({std::abs(value.x), std::abs(value.y), std::abs(value.z)});
-    end(ImGui::DragFloat3(id, &value.x, std::max(0.05f, largest * 0.002f), 0.0f, 0.0f, "%.2f"));
+    end(ImGui::DragFloat3(id, &value.x, std::max(0.05f, largest * 0.002f), 0.0f, 0.0f, largest < 100.0f ? "%.2f" : "%.1f")); // has to fit into a narrow panel
 }
 
 void FieldEditor::operator()(const char* name, glm::vec3& value, Color) {

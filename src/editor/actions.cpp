@@ -149,6 +149,43 @@ std::optional<PlacedModel> placedModel(const World& world, Uuid entity) {
     return PlacedModel{ref->model, model, glm::vec3(transform->worldFromLocal[3]) - glm::vec3(model->pivot)};
 }
 
+std::optional<Box> voxelBounds(const World& world) {
+    std::optional<Box> all;
+    for (const auto [entity, id, ref] : world.registry().view<const PersistentId, const VoxelModelRef>(entt::exclude<Disabled>).each()) {
+        const std::optional<PlacedModel> placed = placedModel(world, id.value);
+        if (!placed) continue;
+        const Box box{placed->origin, placed->origin + glm::vec3(placed->model->dims)};
+        all = all ? Box{glm::min(all->lo, box.lo), glm::max(all->hi, box.hi)} : box;
+    }
+    return all;
+}
+
+// ---- the sun ------------------------------------------------------------------------------------
+
+SunAngles sunAngles(glm::vec3 towards) {
+    towards = glm::normalize(towards);
+    const float direction = glm::degrees(std::atan2(towards.x, -towards.z));
+    return {direction < 0.0f ? direction + 360.0f : direction, glm::degrees(std::asin(glm::clamp(towards.y, -1.0f, 1.0f)))};
+}
+
+glm::vec3 towardsSun(SunAngles angles) {
+    const float d = glm::radians(angles.direction), h = glm::radians(angles.height);
+    return {std::cos(h) * std::sin(d), std::sin(h), -std::cos(h) * std::cos(d)};
+}
+
+glm::quat sunRotation(SunAngles angles) { // light travels along -z, so +z points to the sun
+    return glm::angleAxis(glm::radians(180.0f - angles.direction), glm::vec3(0, 1, 0)) *
+           glm::angleAxis(glm::radians(-angles.height), glm::vec3(1, 0, 0));
+}
+
+Transform sunTurnedTo(const World& world, Uuid sun, SunAngles angles) {
+    const Entity entity = world.find(sun);
+    Transform result = world.registry().get<Transform>(entity);
+    const glm::quat parent = toTransform(parentMatrix(world.registry(), entity)).rotation;
+    result.rotation = glm::normalize(glm::inverse(parent) * sunRotation(angles));
+    return result;
+}
+
 // ---- models -------------------------------------------------------------------------------------
 
 std::string unusedModelName(const World& world, const std::string& wanted) {

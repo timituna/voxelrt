@@ -143,7 +143,11 @@ private:
         const entt::registry& registry = c_.world.registry();
         for (const auto [entity, id, transform] : registry.view<const PersistentId, const WorldTransform>(entt::exclude<Disabled, VoxelModelRef>).each()) {
             if (!registry.any_of<PointLight, SunLight, Camera>(entity) || id.value == image_.cameraEntity) continue;
-            if (const auto at = image_.onScreen(glm::vec3(transform.worldFromLocal[3]))) f(id.value, *at);
+            glm::vec3 place(transform.worldFromLocal[3]);
+            if (registry.all_of<SunLight>(entity)) // in the sky, where the light comes from
+                place = glm::vec3(image_.worldFromCamera[3]) + glm::normalize(glm::vec3(transform.worldFromLocal[2])) * 1000.0f;
+            const auto at = image_.onScreen(place);
+            if (at && at->x >= image_.min.x && at->x <= image_.max.x && at->y >= image_.min.y && at->y <= image_.max.y) f(id.value, *at);
         }
     }
 

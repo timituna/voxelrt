@@ -40,6 +40,22 @@ struct PlacedModel {
 };
 std::optional<PlacedModel> placedModel(const World& world, Uuid entity);
 
+struct Box {
+    glm::vec3 lo{0.0f}, hi{0.0f};
+};
+std::optional<Box> voxelBounds(const World& world); // of everything that is shown
+
+// ---- the sun ------------------------------------------------------------------------------------
+// It has a direction and no position. Where it stands in the sky, in degrees: `direction` clockwise from -z
+// as seen from above, `height` above the horizon.
+struct SunAngles {
+    float direction = 0.0f, height = 0.0f;
+};
+SunAngles sunAngles(glm::vec3 towardsSun);
+glm::vec3 towardsSun(SunAngles angles);
+glm::quat sunRotation(SunAngles angles); // in the world; never tilted sideways
+Transform sunTurnedTo(const World& world, Uuid sun, SunAngles angles);
+
 // ---- models -------------------------------------------------------------------------------------
 std::string unusedModelName(const World& world, const std::string& wanted);
 std::string unusedMaterialName(const World& world, const std::string& wanted);

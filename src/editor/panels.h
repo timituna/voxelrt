@@ -44,6 +44,11 @@ struct Stroke { // a drag with one of the brushes or box tools
     ImVec2 lastMouse;
 };
 
+struct SunCache { // like EulerCache: what was typed stays, also straight overhead, where every direction is the same
+    Uuid entity;
+    SunAngles angles;
+};
+
 struct VoxelRef { // one voxel of an entity's model
     Uuid entity;
     glm::ivec3 cell{0};
@@ -106,6 +111,7 @@ struct Editor::State {
     bool focusRename = false;
 
     EulerCache euler;
+    SunCache sun;
     CameraControl camera;
     ToolState tools;
     glm::ivec3 typedCell{0}; // in the Voxel Editor panel
@@ -178,6 +184,6 @@ void updateFlyCamera(const PanelContext& c, bool imageHovered, bool viewportFocu
 void drawToolButtons(const PanelContext& c);
 void updateTools(const PanelContext& c, const ViewportImage& image);
 void drawOverlay(const PanelContext& c, const ViewportImage& image);
-void updateGizmo(const PanelContext& c, const ViewportImage& image); // before updateTools: it comes first at a click
+void updateGizmo(const PanelContext& c, const ViewportImage& image); // the sun has rings instead of arrows. Before updateTools: it comes first at a click
 
 } // namespace vx::editor
