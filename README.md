@@ -1,28 +1,30 @@
 # voxel-app
 
 A voxel scene editor for Linux with a ray-traced view. You draw voxels with the mouse, group them into
-objects, give them materials such as metal, light or glass, and save the scene as a project. The image is
-traced by a Vulkan 1.3 compute shader while you work.
+objects, give them materials such as metal, light or glass, and bring them to life with small scripts: press
+**Play** and walk around in your scene. The image is traced by a Vulkan 1.3 compute shader while you work.
 
-![A village in the editor. The wall was just drawn and grouped; the arrows move it](docs/screenshot.jpg)
+![The example project while it is played: a lighthouse by the sea, and the script that turns its lamp](docs/screenshot.jpg)
 
 - **Projects** in ordinary folders, with undo for every change, automatic copies, and recovery after a crash
 - **Drawing anywhere** in one large voxel grid: place, erase, paint, fill boxes
 - **Groups** made from any voxels you select, to move, copy, nest, open and take apart again. Linked copies change
   together
-- **Materials** shared by the whole project: colour, roughness, metal, emission and tinted glass that casts
-  coloured shadows
+- **Materials** shared by the whole project: colour, images for each side, roughness, metal, emission and tinted
+  glass that casts coloured shadows
+- **Play** at any time: scripts in Lua, characters that walk and climb stairs, doors and lifts, water with waves,
+  particles. **Stop** brings the scene back exactly as it was
 - **Import** of MagicaVoxel `.vox` files
 
 - [Install and build](#install-and-build): [Fedora 45](#fedora-45), [Ubuntu 24.04](#ubuntu-2404)
-- [Using it](#using-it): [first steps](#first-steps), [tools](#tools-in-the-viewport), [projects](#projects), [command line](#command-line)
+- [Using it](#using-it): [example](#the-example), [first steps](#first-steps), [tools](#tools-in-the-viewport), [play and scripts](#play-and-scripts), [projects](#projects), [command line](#command-line)
 - [Developing](#developing)
 - [Troubleshooting](#troubleshooting)
 
 ## Install and build
 
 You need a GPU with a **Vulkan 1.3** driver. Without one, the app still runs on the CPU through Mesa's
-lavapipe, very slowly. You do **not** need CUDA or the Vulkan SDK. Libraries such as SDL3 and Dear ImGui
+lavapipe, very slowly. You do **not** need CUDA or the Vulkan SDK. Libraries such as SDL3, Dear ImGui and Lua
 are downloaded and built by CMake at fixed versions, so the first configure needs internet access.
 
 Follow the section for your distribution, then [build](#build-both-distributions).
@@ -115,7 +117,8 @@ There is nothing to install system-wide. To move the app, copy the whole `build/
 program loads its shader from the `shaders` folder next to it. To uninstall, delete the clone, and
 `~/.local/share/voxel-app` with your settings. Your projects are wherever you created them.
 
-**Updating later.** In the `voxelrt` folder, get the new source and compile it again:
+**Updating later.** In the `voxelrt` folder, get the new source and compile it again. The second step needs internet
+access when a new version uses a new library, as 0.5 does:
 
 ```bash
 git pull
@@ -150,6 +153,22 @@ Xvfb for the window tests. CI uses the same script on both distributions.
 
 ## Using it
 
+### The example
+
+`examples/lighthouse` shows most of what the program can do. Open a copy, so that you can change everything in it:
+
+```bash
+cp -r examples/lighthouse ~/lighthouse
+```
+
+```bash
+./build/release/bin/voxel-app --project ~/lighthouse
+```
+
+Press **Play** and click the image. Walk with `W` `A` `S` `D`, look around with the mouse, run with `Shift` and jump with
+`Space`. Follow the path to the door, which opens when you come near. Climb the stairs or stand on the round lift in the
+middle. Dig in the sand of the beach with `E`. `Esc` gives the mouse back, and `F5` stops.
+
 ### First steps
 
 1. Start the app. The launcher opens. Enter a name under **New project** and choose **Create project**.
@@ -163,6 +182,7 @@ Xvfb for the window tests. CI uses the same script on both distributions.
 5. **Move it:** drag the arrows. `Ctrl+D` makes a copy, and `Ctrl+Shift+D` one that is *linked*: a change to one of
    them changes both.
 6. Save with `Ctrl+S`.
+7. **Make it move:** [a lamp that turns, and a character that walks](docs/scripting.md) takes a quarter of an hour.
 
 ### Loose voxels and groups
 
@@ -222,8 +242,45 @@ themselves.
 | `Ctrl+A` | Select all loose voxels, or all of the open group |
 | `Ctrl+D`, `Ctrl+Shift+D` | Duplicate, duplicate linked |
 | `Delete`, `F2` | Delete, rename |
+| `F5` | Play, stop |
+| `F6`, `F7` | While playing: pause and resume, and go on by one frame |
 | `Esc` | One step back: cancel a box, close the group, deselect, go back to Select |
 | `Ctrl+Q` | Quit |
+
+### Play and scripts
+
+**Play** (`F5`) runs the scripts in a copy of the scene. Nothing that happens there can change your project, and **Stop**
+goes back to it. While it runs, you can change values in the Inspector and see the effect at once; they are lost on Stop,
+too. **Pause** (`F6`) stops the time and lets you fly around.
+
+A script is a text file that belongs to an object. This one turns a lamp:
+
+```lua
+properties = {
+    speed = 30,                         -- degrees per second; the Inspector shows it
+}
+
+function update(self, dt)
+    self.object:turn(self.speed * dt)
+end
+```
+
+**[The guide to scripts](docs/scripting.md)** begins with this lamp and a character that walks, and has recipes for doors,
+lifts, digging and more. The [reference](docs/script-reference.md) describes every function.
+
+| To get this | Do that |
+|---|---|
+| A script on an object | Select it, then **Add component → Script → New script...** in the Inspector |
+| Somebody who walks around | Group a figure, then **Add component → Character**. A script tells it where to go |
+| A camera that follows | Select the camera, then **Add component → Follow camera** |
+| A sea or a pool | **Add → Water** in the Scene panel. Voxels are always in front of it, so it fits any shore |
+| Smoke, sparks or spray | **Add → Particles**. With the source *Shore*, they come from where waves meet the land |
+| A light like a torch | **Add → Spotlight**. *Important* keeps it on when there are more lights than the settings allow |
+| A group to walk through | **Add component → Collision** and switch *Solid* off |
+| Other keys | The **Input** panel. Scripts ask for actions such as "jump", and you choose the keys |
+
+Scripts cannot reach files, the network or other programs, and one that hangs is stopped. Still, treat a project from
+somebody you do not know like a program from them: this reduces the risk, but does not exclude it.
 
 ### Panels
 
@@ -233,10 +290,14 @@ themselves.
 - **Materials:** editing one changes every voxel that has it. *Make unique* gives the selected voxels or the
   selected group a copy. Deleting one gives its voxels the *Default* material. For glass, raise *Transmission*;
   *Tint distance* is the thickness, in voxels, at which the glass has its full colour.
+  A material can have an *Image* (PNG or JPEG), or with another *Layout* several ones, such as grass above and earth at
+  the sides. *Image size* says how many voxels it covers.
 - **Blueprints:** groups to use again. Drag one into the image to place a linked copy.
 - **Voxels:** what new voxels belong to, which materials are in there, and editing by coordinates.
 - **Settings:** render resolution, reflections and other graphics options. They belong to you, not to the
-  project, and are remembered.
+  project, and are remembered. *Samples per pixel* makes edges smooth while something moves.
+- **Input:** which keys belong to which action of the game.
+- **Console:** what scripts write, and what goes wrong in them, with file and line.
 - **Stats:** frame rate, GPU times and memory.
 
 **View → Reset layout** puts the panels back.
@@ -262,11 +323,12 @@ project in the list has moved.
   becomes a group. There is no export.
 - **Limits:** the world has 8192 × 8192 voxels and is 2048 high; the editor shows its end when you come near. A project
   can have 4096 materials. The nearest 4096 groups are drawn; the Stats panel tells you when some are left out.
-- **Older projects** open as before. The first save converts them, and versions before 0.4 cannot open them afterwards.
-  The old files are kept in the project's folder, in `backup of version 1` or `backup of version 2`. Delete that when
+- **Older projects** open as before. The first save converts them, and versions before 0.5 cannot open them afterwards.
+  The old files are kept in the project's folder, in `backup of version 1`, `2` or `3`. Delete that when
   you no longer need it. In projects from version 0.2, the ground is a group: select it and press `Ctrl+Shift+G` to draw
   on it freely.
-- With git, put `.recovery/` into the project's `.gitignore`.
+- **Images** are copied into the project when you choose them, and **scripts** are in its folder `scripts`.
+- With git, put `.recovery/`, `.api/` and `.luarc.json` into the project's `.gitignore`. The program makes them by itself.
 
 ### Command line
 
@@ -279,6 +341,7 @@ project in the list has moved.
 | `--project FOLDER` | Opens this project instead of the launcher |
 | `--scene NAME` | A built-in scene to try things: `default` (a landscape 512 voxels wide), `test`, `models` (19 groups on some ground), `glass` or `village` (500 groups on 1024 × 1024 voxels) |
 | `--headless FILE.png` | Renders an image without a window, for example on a server |
+| `--play N` | Headless: plays the project for N frames of 1/60 second first |
 | `--size 720p`, `1080p`, `WxH` or `viewport` | Render resolution, for this run only |
 | `--samples N` | Headless: how many samples per pixel |
 | `--reflections` | Glossy reflections, for this run only |
@@ -318,6 +381,17 @@ them, and commit them:
 VX_UPDATE_GOLDEN=1 ./build/dev/tests/vx_tests golden.
 ```
 
+The script reference and the example project are made by tests, too. After changing what scripts can do, or
+`tests/lighthouse.cpp`:
+
+```bash
+VX_UPDATE_DOCS=1 ./build/dev/tests/vx_tests script.the_reference
+```
+
+```bash
+VX_WRITE_EXAMPLES=1 ./build/dev/tests/vx_tests example.lighthouse_is_what_was_built
+```
+
 **Shader changes.** Keep the dev build running, edit a file in `shaders/`, and rebuild only the shaders. A
 shader that does not compile leaves the running one in place.
 
@@ -341,23 +415,28 @@ design 4.2 and checked by the `rules` test.
 | Folder | Contents |
 |---|---|
 | `src/core` | World, components, assets, commands, undo, systems. No Vulkan, no GUI |
+| `src/play` | What happens while the scene is played: characters, cameras, particles, shores, rays |
+| `src/script` | Everything that scripts can do, as one list, and when they run. Knows no script language |
+| `src/script_lua` | Lua |
 | `src/gpu` | Vulkan device, memory, frames in flight, swapchain, timers |
 | `src/render` | Extracts the scene from the world, uploads it, dispatches the tracer and answers what is under a pixel |
 | `src/present` | Window, file dialogs and drawing the GUI (SDL3, ImGui backends) |
 | `src/editor` | Launcher, panels and tools. They read the world and return commands, and never change it themselves |
-| `src/io` | Project, settings and image files, `.vox` import |
-| `src/app` | The frame loop, the open project, options, headless mode, built-in scenes |
+| `src/io` | Project, settings, script and image files, `.vox` import |
+| `src/app` | The frame loop, the open project, the running game, options, headless mode, built-in scenes |
 | `shaders` | `trace.comp` and what it includes |
 | `tests` | Test program, golden images, and a sample project of every file version |
+| `examples` | The lighthouse |
 
 **Versions** follow [Semantic Versioning](https://semver.org). As long as the first number is 0, a new second number can
 also mean an incompatible change, such as a new version of the project files:
 [ADR-0037](docs/adr/0037-semantic-versioning.md).
 
-More: the design in three parts, [the renderer](docs/design.md), [the scene editor](docs/design-v2.md) and
-[free drawing and groups](docs/design-v2.5.md). Where they differ, the later one wins. What was decided on the way is in
-the notes to each part ([1](docs/v1-notes.md), [2](docs/v2-notes.md), [3](docs/v2.5-notes.md)) and in the
-[decision records](docs/adr). Measurements are in [performance](docs/perf.md).
+More: the design in four parts, [the renderer](docs/design.md), [the scene editor](docs/design-v2.md),
+[free drawing and groups](docs/design-v2.5.md) and [play and scripts](docs/design-v3.md). Where they differ, the later one
+wins. What was decided on the way is in the notes to each part ([1](docs/v1-notes.md), [2](docs/v2-notes.md),
+[3](docs/v2.5-notes.md), [4](docs/v3-notes.md)) and in the [decision records](docs/adr). Measurements are in
+[performance](docs/perf.md).
 
 ## Troubleshooting
 
@@ -387,7 +466,13 @@ dialog; in a minimal one, install `zenity`.
 that lost their place because of the damage are in the **Blueprints** panel. Saving keeps the damaged files and deletes
 no group. Restore the files from a backup and open the project again.
 
-**The picture is slow with glass or reflections.** Both cost extra rays. In the **Settings** panel, choose
-720p, turn reflections off, or lower *Max transparent surfaces*.
+**The picture is slow with glass, water or reflections.** They cost extra rays. In the **Settings** panel, choose
+720p, turn reflections off, or lower *Samples per pixel*, *Max transparent surfaces* or *Max lights*.
+
+**Nothing happens when I press Play.** Look into the **Console** panel: a script with a mistake stops, and the message
+says where. For the keyboard and the mouse, click the image first.
+
+**A script opens in the wrong program, or in none.** The desktop decides which one opens `.lua` files. Change that in your
+file manager, or open the file yourself: it is in the folder `scripts` of the project.
 
 **`no display available`.** There is no desktop session, for example over SSH. Use `--headless`.

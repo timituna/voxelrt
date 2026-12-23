@@ -27,7 +27,7 @@ same material* is on. Press `Ctrl+G`, then `F2`, and call it `Lamp`. Scripts can
 
 **3. Give it light.** Double-click the lamp to open the group. In the **Scene** panel, choose **Add → Spotlight**. In the
 **Inspector**, set its *Position* to 0, 3, -6 and its *Rotation* to -25, 0, 0: now it is in front of the lamp and shines
-down. Both count from the middle of the lamp's bottom. Press `Esc` twice: the light is deselected, and the group is
+down. The position counts from the middle of the lamp's bottom. Press `Esc` twice: the light is deselected, and the group is
 closed again.
 
 **4. Add a script.** Click the lamp. In the Inspector, choose **Add component → Script → New script...**, enter `lamp`
