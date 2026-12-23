@@ -49,6 +49,7 @@ private:
     void add(const PlayWorld& play, const ParticleEmitter& emitter, const glm::mat3& turn, glm::vec3 place, float born, float rise);
     void move(Particle& particle, Obstacles& obstacles) const;
     float random(); // from 0 to 1, without 1
+    glm::vec3 randomInBox(); // from -0.5 to 0.5 on each axis
 
     std::vector<Particle> all_; // the oldest ones first, more or less
     std::vector<ShoreContact> waiting_; // since the last step

@@ -77,6 +77,13 @@ float Particles::random() { // SplitMix64: the same numbers on every machine
     return float((z ^ (z >> 31)) >> 40) * 0x1p-24f;
 }
 
+// One after another: as arguments of one call, each compiler would take them in an order of its own.
+glm::vec3 Particles::randomInBox() {
+    glm::vec3 place;
+    for (int axis = 0; axis < 3; ++axis) place[axis] = random() - 0.5f;
+    return place;
+}
+
 bool Particles::needSolids(const PlayWorld& play) const {
     const auto touches = [](ParticleContact contact) { return contact != ParticleContact::PassThrough; };
     for (const auto [entity, emitter] : play.registry().view<const ParticleEmitter>().each())
@@ -139,15 +146,17 @@ void Particles::emit(PlayWorld& play, std::span<const ShoreContact> contacts, fl
             for (const ShoreContact& contact : contacts) {
                 if (water != entt::null && contact.water != water) continue;
                 state.due += double(emitter.rate);
-                for (; state.due >= 1.0; state.due -= 1.0)
-                    add(play, emitter, turn, contact.position + glm::vec3(random() - 0.5f, 0.0f, random() - 0.5f), random() * kStep, contact.strength);
+                for (; state.due >= 1.0; state.due -= 1.0) {
+                    const glm::vec3 inVoxel = randomInBox() * glm::vec3(1.0f, 0.0f, 1.0f);
+                    add(play, emitter, turn, contact.position + inVoxel, random() * kStep, contact.strength);
+                }
             }
             continue;
         }
 
         state.due = isOn ? state.due + double(emitter.rate) * double(kStep) : 0.0;
         const auto place = [&](float time) { // from 0 to 1 in this step
-            const glm::vec3 inside = emitter.source == ParticleSource::Box ? glm::abs(emitter.boxSize) * (glm::vec3(random(), random(), random()) - 0.5f) : glm::vec3(0.0f);
+            const glm::vec3 inside = emitter.source == ParticleSource::Box ? glm::abs(emitter.boxSize) * randomInBox() : glm::vec3(0.0f);
             return glm::mix(state.before, end, part + share * time) + turn * inside;
         };
         for (; count > 0 && all_.size() < kMostParticles; --count) add(play, emitter, turn, place(1.0f), 0.0f, 0.0f);

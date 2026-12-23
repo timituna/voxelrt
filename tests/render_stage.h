@@ -123,10 +123,8 @@ private:
     uint64_t nextPick_ = 1;
 };
 
-inline void checkGolden(app::SceneKind kind, const char* name, app::HeadlessDesc desc) {
+inline void checkGolden(World& world, const char* name, app::HeadlessDesc desc) {
     withGpu([&](gpu::Context& context) {
-        World world;
-        app::buildScene(world, kind);
         desc.shaderDir = kShaderDir;
         const io::ImageRgba8 image = app::renderHeadless(context, world, desc).image;
 
@@ -143,6 +141,12 @@ inline void checkGolden(app::SceneKind kind, const char* name, app::HeadlessDesc
         CHECK_MSG(false, "mean difference {:.3f}/255, {:.2f}% outliers, largest {}: compare {} with {}", difference.meanAbsolute,
                   difference.fractionOutliers * 100.0, difference.largest, actual.string(), golden.string());
     });
+}
+
+inline void checkGolden(app::SceneKind kind, const char* name, const app::HeadlessDesc& desc) {
+    World world;
+    app::buildScene(world, kind);
+    checkGolden(world, name, desc);
 }
 
 struct Stage { // a camera at (0, 0, 60) looking along -z, a sky, and three materials

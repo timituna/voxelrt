@@ -2,6 +2,9 @@
 // time (design v3 5). See render_test.cpp.
 #include "render_stage.h"
 
+#include "app/script_library.h"
+#include "app/session.h"
+
 #include "core/raycast.h"
 
 #include <glm/gtc/matrix_transform.hpp>
@@ -241,4 +244,12 @@ VX_TEST("render.a_played_scene_is_the_same_every_time") {
         CHECK(first.pixels != before.pixels);
         CHECK(still.pixels == before.pixels); // running copies look like the edited scene
     });
+}
+
+VX_TEST("golden.lighthouse_played") { // design v3 12.2: the example after two seconds, with everything that moves in it
+    const auto session = app::Session::open(std::filesystem::path(VX_SOURCE_DIR) / "examples/lighthouse");
+    updateDerived(session->world());
+    app::Game game(session->world(), {.scripts = app::ScriptLibrary(session->folder()).texts(), .graphics = {}});
+    checkGolden(session->world(), "lighthouse_played.png", {.extent = app::kGoldenExtent, .samples = app::kGoldenSamples, .game = &game, .playFrames = 120});
+    CHECK(game.console().empty());
 }
