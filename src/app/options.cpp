@@ -70,7 +70,8 @@ Options parseOptions(int argc, const char* const* argv) {
             else if (name == "test") options.scene = SceneKind::Test;
             else if (name == "models") options.scene = SceneKind::Models;
             else if (name == "glass") options.scene = SceneKind::Glass;
-            else throw std::invalid_argument(std::format("--scene: '{}' is not default, test, models or glass", name));
+            else if (name == "village") options.scene = SceneKind::Village;
+            else throw std::invalid_argument(std::format("--scene: '{}' is not default, test, models, glass or village", name));
         } else if (flag == "--project") options.project = value();
         else if (flag == "--device") options.device = value();
         else if (flag == "--size") parseSize(options, value());
@@ -102,7 +103,7 @@ std::string usage() {
            "\n"
            "What to open\n"
            "  --project FOLDER      open this project instead of the launcher\n"
-           "  --scene NAME          a built-in scene: default, test, models or glass.\n"
+           "  --scene NAME          a built-in scene: default, test, models, glass or village.\n"
            "                        Headless uses default\n"
            "\n"
            "Modes\n"

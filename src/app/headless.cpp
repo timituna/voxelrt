@@ -51,7 +51,7 @@ HeadlessResult renderHeadless(gpu::Context& context, World& world, const Headles
 
     // The same phases as the windowed loop, minus platform, UI and present.
     while (renderer.samples() < desc.samples) {
-        propagateTransforms(world);
+        updateDerived(world);
         const render::SceneView view = render::extract(world);
         renderer.prepare(view);
         if (!renderer.problem().empty()) throw gpu::Error(renderer.problem());

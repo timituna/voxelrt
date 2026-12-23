@@ -12,11 +12,13 @@
 #include <format>
 #include <utility>
 
+#include <glm/gtc/matrix_transform.hpp>
+
 namespace vx::render {
 namespace {
 
-constexpr VkDeviceSize kChunkBytes = kChunkCells;
-constexpr VkDeviceSize kBrickBytes = sizeof(Chunk::bricks);
+constexpr VkDeviceSize kChunkBytes = kChunkCells * sizeof(MaterialNumber);
+constexpr VkDeviceSize kBrickBytes = sizeof(Chunk::occupancy);
 
 constexpr VkDeviceSize kUploadPerFrame = 8ull << 20; // more than this is uploaded at once, waiting for the GPU
 constexpr VkDeviceSize kUploadBatch = 32ull << 20;
@@ -38,11 +40,11 @@ void packCells(const Chunk& chunk, std::byte* out) {
         for (uint32_t by = 0; by < kChunk; by += kBrick)
             for (uint32_t bx = 0; bx < kChunk; bx += kBrick)
                 for (uint32_t z = bz; z < bz + kBrick; ++z)
-                    for (uint32_t y = by; y < by + kBrick; ++y, out += kBrick)
-                        std::memcpy(out, &chunk.cells[bx + kChunk * (y + kChunk * z)], kBrick);
+                    for (uint32_t y = by; y < by + kBrick; ++y, out += kBrick * sizeof(MaterialNumber))
+                        std::memcpy(out, &chunk.cells[bx + kChunk * (y + kChunk * z)], kBrick * sizeof(MaterialNumber));
 }
 
-// Descriptor set 0, in binding order (design v2 6.2).
+// Descriptor set 0, in binding order.
 constexpr VkDescriptorType kBindings[]{
     VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  // 0 scene image
     VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  // 1 accumulation
@@ -51,12 +53,10 @@ constexpr VkDescriptorType kBindings[]{
     VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, // 4 scene
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, // 5 point lights
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, // 6 instances
-    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, // 7 palettes
-    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, // 8 materials
-    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, // 9 pick results
-    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, // 10 chunk tables
-    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, // 11 tree over the instances
-    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, // 12 selected cells
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, // 7 materials
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, // 8 pick results
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, // 9 chunk tables
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, // 10 tree over the instances
 };
 
 template <class T> bool sameBytes(const T& a, const T& b) {
@@ -86,12 +86,10 @@ Renderer::Renderer(gpu::Context& context, const RendererDesc& desc)
     };
     mirror(scene_, "scene", 1, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
     mirror(lights_, "point lights", gpu::kMaxPointLights);
-    mirror(materials_, "materials", gpu::kMaxMaterials);
+    mirror(materials_, "materials", 256);
     mirror(instances_, "instances", 64);
     mirror(nodes_, "tree", 128);
-    mirror(palettes_, "palettes", std::size_t(gpu::kPaletteSize) * 16);
     mirror(tables_, "chunk tables", 1024);
-    mirror(selection_, "selected cells", 1024);
     pickBuffer_ = gpu::Buffer(context_, {.size = sizeof(gpu::PickResult) * gpu::kFramesInFlight,
                                          .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                                          .memory = gpu::Memory::Readback,
@@ -178,8 +176,8 @@ void Renderer::writeDescriptors() {
     const std::array<VkDescriptorImageInfo, 2> images{{{VK_NULL_HANDLE, sceneImage_.view(), VK_IMAGE_LAYOUT_GENERAL},
                                                        {VK_NULL_HANDLE, accumulation_.view(), VK_IMAGE_LAYOUT_GENERAL}}};
     std::vector<VkDescriptorBufferInfo> buffers;
-    for (const gpu::Buffer* buffer : {&cells_, &bricks_, &scene_.buffer, &lights_.buffer, &instances_.buffer, &palettes_.buffer, &materials_.buffer,
-                                      &pickBuffer_, &tables_.buffer, &nodes_.buffer, &selection_.buffer})
+    for (const gpu::Buffer* buffer : {&cells_, &bricks_, &scene_.buffer, &lights_.buffer, &instances_.buffer, &materials_.buffer,
+                                      &pickBuffer_, &tables_.buffer, &nodes_.buffer})
         buffers.push_back({buffer->handle(), 0, VK_WHOLE_SIZE});
 
     std::vector<VkWriteDescriptorSet> writes;
@@ -244,10 +242,15 @@ template <class T> bool Renderer::update(Mirror<T>& mirror, std::vector<T> now) 
     return changed;
 }
 
+uint32_t Renderer::maxChunks() const {
+    const VkDeviceSize inOneBuffer = context_.limits().maxStorageBufferRange / kChunkBytes;
+    const VkDeviceSize inMemory = context_.memoryUsage().budget / 4 * 3 / kChunkBytes; // the rest is for the images and other programs
+    constexpr VkDeviceSize kCountable = 1u << 17; // by the shader, whose cells are numbered with 32 bits
+    return static_cast<uint32_t>(std::min({inOneBuffer, inMemory, kCountable}));
+}
+
 void Renderer::makeRoom(uint32_t chunks) {
-    const VkDeviceSize limit = std::min<VkDeviceSize>(context_.limits().maxStorageBufferRange / kChunkBytes, 1u << 19); // what the shader can count
-    const auto most = static_cast<uint32_t>(limit);
-    const uint32_t needed = std::min(chunks, most);
+    const uint32_t most = maxChunks(), needed = std::min(chunks, most);
     if (needed <= poolSize_) return;
     for (const uint32_t size : {std::min(std::max(needed, poolSize_ * 2), most), needed}) { // room for more if possible
         try {
@@ -273,72 +276,72 @@ void Renderer::makeRoom(uint32_t chunks) {
     }
 }
 
-void Renderer::release(GpuModel& model) {
-    for (const auto& [coord, slot] : model.chunks) poolFree_.push_back(slot);
-    model.chunks.clear();
+void Renderer::release(uint32_t entry) {
+    if (entry != 0 && (entry & gpu::kUniform) == 0) poolFree_.push_back(entry - 1);
 }
 
 bool Renderer::updateChunks(const SceneView& view) {
-    bool moved = false;
-    for (auto& [id, model] : models_) model.isPresent = false;
-    for (const ModelView& m : view.models) {
-        const auto known = models_.find(m.asset);
-        if (known != models_.end()) known->second.isPresent = known->second.handle == m.handle;
-    }
+    bool changed = false;
     const std::size_t freeBefore = poolFree_.size();
-    for (auto it = models_.begin(); it != models_.end();) {
+    for (auto& [id, known] : volumes_) known.isPresent = false;
+    for (const VolumeView& v : view.volumes)
+        if (const auto known = volumes_.find(v.volume->identity); known != volumes_.end()) known->second.isPresent = true;
+    for (auto it = volumes_.begin(); it != volumes_.end();) {
         if (it->second.isPresent) {
             ++it;
             continue;
         }
-        release(it->second);
-        it = models_.erase(it);
-        moved = true;
+        for (const auto& [coord, entry] : it->second.entries) release(entry);
+        it = volumes_.erase(it);
+        changed = true;
     }
 
     struct Wanted {
-        GpuModel* model;
+        GpuVolume* volume;
         ChunkCoord coord;
         const Chunk* chunk;
     };
-    std::vector<Wanted> added;
+    std::vector<Wanted> added; // chunks that need a slot of their own
     const auto write = [&](uint32_t slot, const Chunk& chunk) {
         writes_.push_back({&cells_, slot * kChunkBytes, kChunkBytes, nullptr, &chunk});
-        writes_.push_back({&bricks_, slot * kBrickBytes, kBrickBytes, &chunk.bricks});
+        writes_.push_back({&bricks_, slot * kBrickBytes, kBrickBytes, &chunk.occupancy});
     };
-    for (const ModelView& m : view.models) {
-        const auto [entry, isNew] = models_.try_emplace(m.asset);
-        GpuModel& model = entry->second;
+    const auto show = [&](GpuVolume& known, ChunkCoord coord, const Chunk* chunk) {
+        const auto stored = known.entries.find(coord);
+        const uint32_t before = stored == known.entries.end() ? 0 : stored->second;
+        if (chunk && !chunk->cells.empty()) {
+            if (before != 0 && (before & gpu::kUniform) == 0) write(before - 1, *chunk);
+            else added.push_back({&known, coord, chunk});
+            return;
+        }
+        const uint32_t now = chunk ? gpu::kUniform | chunk->uniform : 0u;
+        if (now == before) return;
+        release(before);
+        changed = true;
+        if (now == 0) known.entries.erase(stored);
+        else known.entries[coord] = now;
+    };
+    for (const VolumeView& v : view.volumes) {
+        const auto [entry, isNew] = volumes_.try_emplace(v.volume->identity);
         if (isNew) {
-            model.handle = m.handle;
-            for (const auto& [coord, chunk] : m.model->chunks) added.push_back({&model, coord, &chunk});
-            moved = true;
+            changed = true;
+            for (const auto& [coord, chunk] : v.volume->chunks) show(entry->second, coord, &chunk);
             continue;
         }
-        for (const ChunkCoord coord : m.dirtyChunks) {
-            const auto now = m.model->chunks.find(coord);
-            const auto stored = model.chunks.find(coord);
-            if (now == m.model->chunks.end()) {
-                if (stored == model.chunks.end()) continue;
-                poolFree_.push_back(stored->second);
-                model.chunks.erase(stored);
-                moved = true;
-            } else if (stored != model.chunks.end()) {
-                write(stored->second, now->second);
-            } else {
-                added.push_back({&model, coord, &now->second});
-            }
+        for (const ChunkCoord coord : v.dirtyChunks) {
+            const auto now = v.volume->chunks.find(coord);
+            show(entry->second, coord, now == v.volume->chunks.end() ? nullptr : &now->second);
         }
     }
     if (chunksLeftOut_ > 0 && poolFree_.size() > freeBefore) { // perhaps everything fits now: start again
-        models_.clear();
+        volumes_.clear();
         poolFree_.clear();
         poolUsed_ = chunksLeftOut_ = 0;
         writes_.clear();
         updateChunks(view);
         return true;
     }
-    if (added.empty()) return moved;
+    if (added.empty()) return changed;
 
     const std::size_t used = poolUsed_ - poolFree_.size();
     makeRoom(static_cast<uint32_t>(used + added.size()));
@@ -351,137 +354,99 @@ bool Renderer::updateChunks(const SceneView& view) {
             slot = poolUsed_++;
         } else {
             ++chunksLeftOut_;
+            wanted.volume->entries.erase(wanted.coord);
             continue;
         }
-        wanted.model->chunks.emplace(wanted.coord, slot);
+        wanted.volume->entries[wanted.coord] = slot + 1;
         write(slot, *wanted.chunk);
     }
     return true;
 }
 
-// Palettes, tables and boxes.
-void Renderer::updateModels(const SceneView& view, bool chunksMoved) {
-    const Assets& assets = *view.assets;
-    bool palettesChanged = chunksMoved;
-    for (const ModelView& m : view.models) {
-        GpuModel& model = models_.at(m.asset);
-        if (model.revision == m.revision && model.materialsRevision == assets.materialsRevision) continue;
-        if (model.revision != m.revision) model.box = solidBounds(*m.model).value_or(CellBox{});
-        model.revision = m.revision;
-        model.materialsRevision = assets.materialsRevision;
-        model.transparent = false;
-        model.materials.fill(assets.materials.find(kDefaultMaterial).index);
-        for (uint32_t slot = 1; slot < gpu::kPaletteSize; ++slot) {
-            if (m.model->palette[slot].isNull()) continue;
-            const AssetHandle<MaterialAsset> handle = assets.materials.find(m.model->palette[slot]);
-            const MaterialAsset* material = assets.materials.get(handle);
-            if (!material) continue;
-            model.materials[slot] = handle.index;
-            model.transparent |= m.model->usage[slot] > 0 && material->transmission > 0.0f && material->metallic < 1.0f;
-        }
-        palettesChanged = true;
+void Renderer::updateTables(const SceneView& view, bool chunksChanged) {
+    const auto isTransparent = [&](MaterialNumber number) {
+        return number < view.materials.size() && view.materials[number].transmission > 0.0f && view.materials[number].metallic < 1.0f;
+    };
+    for (const VolumeView& v : view.volumes) {
+        GpuVolume& known = volumes_.at(v.volume->identity);
+        if (known.revision == v.volume->revision && known.materialsRevision == view.materialsRevision) continue;
+        known.box = solidBounds(*v.volume).value_or(CellBox{});
+        known.revision = v.volume->revision;
+        known.materialsRevision = view.materialsRevision;
+        known.transparent = std::any_of(v.volume->usage.begin(), v.volume->usage.end(), [&](const auto& used) { return isTransparent(used.first); });
     }
-    if (palettesChanged) {
-        std::vector<uint32_t> palettes;
-        palettes.reserve(models_.size() * gpu::kPaletteSize);
-        for (auto& [id, model] : models_) {
-            model.palette = static_cast<uint32_t>(palettes.size());
-            palettes.insert(palettes.end(), model.materials.begin(), model.materials.end());
-        }
-        update(palettes_, std::move(palettes));
-    }
-    if (!chunksMoved) return;
+    if (!chunksChanged) return;
+    const std::size_t most = context_.limits().maxStorageBufferRange / sizeof(uint32_t);
     std::vector<uint32_t> tables;
-    for (auto& [id, model] : models_) {
-        if (model.chunks.empty()) continue;
-        glm::ivec3 lo(kReach), hi(-kReach);
-        for (const auto& [coord, slot] : model.chunks) {
+    for (auto& [id, known] : volumes_) {
+        known.tableSize = glm::uvec3(0);
+        if (known.entries.empty()) continue;
+        glm::ivec3 lo(known.entries.begin()->first.x, 0, 0), hi(known.entries.rbegin()->first.x + 1, 0, 0); // sorted by x first
+        lo.y = lo.z = kReach.x;
+        hi.y = hi.z = -kReach.x;
+        for (const auto& [coord, entry] : known.entries) {
             lo = glm::min(lo, glm::ivec3(coord.x, coord.y, coord.z));
             hi = glm::max(hi, glm::ivec3(coord.x, coord.y, coord.z) + 1);
         }
-        model.table = static_cast<uint32_t>(tables.size());
-        model.tableLo = lo;
-        model.tableSize = glm::uvec3(hi - lo);
-        const auto place = [&](ChunkCoord c) {
-            const glm::uvec3 at(glm::ivec3(c.x, c.y, c.z) - lo);
-            return model.table + at.x + std::size_t(model.tableSize.x) * (at.y + std::size_t(model.tableSize.y) * at.z);
-        };
-        tables.resize(tables.size() + std::size_t(model.tableSize.x) * model.tableSize.y * model.tableSize.z);
-        for (const auto& [coord, slot] : model.chunks) tables[place(coord)] = slot + 1;
+        const std::size_t first = tables.size(), count = std::size_t(hi.x - lo.x) * std::size_t(hi.y - lo.y) * std::size_t(hi.z - lo.z);
+        if (first + count > most) { // voxels that are extremely far apart
+            log::warn("some voxels are too far apart to be shown");
+            continue;
+        }
+        known.table = static_cast<uint32_t>(first);
+        known.tableLo = lo;
+        known.tableSize = glm::uvec3(hi - lo);
+        tables.resize(first + count);
+        for (const auto& [coord, entry] : known.entries) {
+            const glm::uvec3 at(glm::ivec3(coord.x, coord.y, coord.z) - lo);
+            tables[first + at.x + std::size_t(known.tableSize.x) * (at.y + std::size_t(known.tableSize.y) * at.z)] = entry;
+        }
     }
     update(tables_, std::move(tables));
 }
 
 void Renderer::updateInstances(const SceneView& view, gpu::Scene& scene) {
-    std::vector<gpu::Instance> instances;
+    std::vector<gpu::VolumeInstance> instances;
+    std::vector<CellBox> boxes;
     drawnEntities_.clear();
     hasTransparency_ = false;
-    scene.selectedInstance = gpu::kNone;
     for (const InstanceView& instance : view.instances) {
-        const auto found = models_.find(instance.model);
-        if (found == models_.end() || found->second.chunks.empty()) continue;
-        const GpuModel& model = found->second;
-        // Chunks may be left out for lack of memory: stay inside the table.
-        const glm::ivec3 tableLo = model.tableLo * int(gpu::kChunk), tableHi = tableLo + glm::ivec3(model.tableSize * gpu::kChunk);
-        gpu::Instance out{};
-        out.origin = instance.origin;
-        out.palette = model.palette;
-        out.lo = instance.origin + glm::max(model.box.lo, tableLo);
-        out.table = model.table;
-        out.hi = instance.origin + glm::min(model.box.hi, tableHi);
-        out.tableLo = model.tableLo;
-        out.tableSize = model.tableSize;
-        if (instance.entity == view.selection.entity) scene.selectedInstance = static_cast<uint32_t>(instances.size());
+        const GpuVolume& volume = volumes_.at(view.volumes[instance.volume].volume->identity);
+        if (volume.tableSize.x == 0) continue;
+        gpu::VolumeInstance out{};
+        out.localFromWorld = glm::translate(glm::mat4(1.0f), -glm::vec3(instance.origin));
+        out.worldFromLocal = glm::translate(glm::mat4(1.0f), glm::vec3(instance.origin));
+        out.chunkMin = volume.tableLo;
+        out.tableOffset = volume.table;
+        out.chunkDims = volume.tableSize;
+        out.priority = instance.priority;
+        out.flags = instance.flags;
         instances.push_back(out);
+        // Chunks may be left out for lack of memory: stay inside the table.
+        const CellBox table{volume.tableLo * int(gpu::kChunk), (volume.tableLo + glm::ivec3(volume.tableSize)) * int(gpu::kChunk)};
+        boxes.push_back(CellBox{glm::max(volume.box.lo, table.lo), glm::min(volume.box.hi, table.hi)}.movedBy(instance.origin));
         drawnEntities_.push_back(instance.entity);
-        hasTransparency_ |= model.transparent;
+        hasTransparency_ |= volume.transparent;
     }
-    if (update(instances_, std::move(instances))) update(nodes_, buildTree(instances_.contents));
-    scene.nodeCount = static_cast<uint32_t>(nodes_.contents.size());
-    if (instances_.contents.empty()) scene.nodeCount = 0;
-}
-
-// See isSelected() in shaders/include/dda.glsl.
-void Renderer::updateSelection(const SceneView& view) {
-    const SelectionView& selection = view.selection;
-    if (selection.entity == selectionEntity_ && selection.revision == selectionRevision_) return;
-    selectionEntity_ = selection.entity;
-    selectionRevision_ = selection.revision;
-    std::vector<uint32_t> words(7);
-    if (selection.cells && !selection.cells->empty()) {
-        glm::ivec3 lo(kReach), hi(-kReach);
-        for (const auto& [coord, bits] : selection.cells->chunks()) {
-            lo = glm::min(lo, glm::ivec3(coord.x, coord.y, coord.z));
-            hi = glm::max(hi, glm::ivec3(coord.x, coord.y, coord.z) + 1);
-        }
-        const glm::ivec3 size = hi - lo;
-        for (int i = 0; i < 3; ++i) {
-            words[std::size_t(i)] = static_cast<uint32_t>(lo[i]);
-            words[std::size_t(3 + i)] = static_cast<uint32_t>(size[i]);
-        }
-        words.resize(6 + std::size_t(size.x) * std::size_t(size.y) * std::size_t(size.z));
-        for (const auto& [coord, bits] : selection.cells->chunks()) {
-            const glm::ivec3 at = glm::ivec3(coord.x, coord.y, coord.z) - lo;
-            words[6 + std::size_t(at.x) + std::size_t(size.x) * (std::size_t(at.y) + std::size_t(size.y) * std::size_t(at.z))] = static_cast<uint32_t>(words.size());
-            words.insert(words.end(), bits.begin(), bits.end());
-        }
+    update(instances_, std::move(instances));
+    if (boxes != boxes_) {
+        boxes_ = std::move(boxes);
+        std::vector<gpu::Node> nodes = buildTree(boxes_);
+        if (!nodes.empty()) update(nodes_, std::move(nodes));
     }
-    update(selection_, std::move(words));
+    scene.nodeCount = boxes_.empty() ? 0u : static_cast<uint32_t>(nodes_.contents.size());
 }
 
 void Renderer::prepare(const SceneView& view) {
     assert(writes_.empty()); // record() or skip() came after the last call
-    updateModels(view, updateChunks(view));
-    updateSelection(view);
+    updateTables(view, updateChunks(view));
     gpu::Scene scene = view.scene;
     scene.maxSteps = settings_.maxSteps;
     scene.maxTransparentSurfaces = settings_.maxTransparentSurfaces;
     updateInstances(view, scene);
     update(scene_, {scene});
     update(lights_, {view.pointLights.begin(), view.pointLights.end()});
-    std::vector<gpu::Material> materials(gpu::kMaxMaterials);
-    std::copy(view.materials.begin(), view.materials.end(), materials.begin());
-    update(materials_, std::move(materials));
+    update(materials_, view.materials);
     problem_ = chunksLeftOut_ == 0 ? std::string() : std::format("The memory of the GPU is full: {} of {} chunks of voxels are not shown.",
                                                                  chunksLeftOut_, chunksLeftOut_ + poolUsed_);
 
@@ -557,8 +522,9 @@ std::optional<Pick> Renderer::collectPick(uint32_t frameSlot) {
     std::memcpy(&result, pickBuffer_.mapped() + frameSlot * sizeof(result), sizeof(result));
     Pick pick{.request = asked->request};
     if (result.hit == 0 || result.instance >= asked->entities.size()) return pick;
+    pick.hit = true;
     pick.entity = asked->entities[result.instance];
-    pick.voxel = result.voxel;
+    pick.cell = result.cell;
     pick.normal[static_cast<int>(result.face / 2)] = result.face % 2 == 1 ? 1 : -1;
     return pick;
 }

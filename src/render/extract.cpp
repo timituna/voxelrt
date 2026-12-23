@@ -5,8 +5,9 @@
 #include "core/world.h"
 
 #include <algorithm>
-#include <optional>
+#include <unordered_map>
 #include <utility>
+#include <vector>
 
 namespace vx::render {
 namespace {
@@ -68,54 +69,50 @@ void extractPointLights(const entt::registry& registry, SceneView& view) {
 }
 
 void extractMaterials(const World& world, SceneView& view) {
-    world.assets().materials.forEach([&](AssetHandle<MaterialAsset> handle, const AssetInfo&, const MaterialAsset& m) {
-        if (view.materials.size() <= handle.index) view.materials.resize(handle.index + 1);
-        view.materials[handle.index] = {.albedo = m.albedo, .roughness = m.roughness, .metallic = m.metallic,
-                                        .emission = m.emission, .transmission = m.transmission, .tintDistance = m.tintDistance};
+    view.materialsRevision = world.materialsRevision();
+    world.assets().materials.forEach([&](AssetHandle<MaterialAsset>, const AssetInfo& info, const MaterialAsset& m) {
+        if (view.materials.size() <= info.number) view.materials.resize(std::size_t(info.number) + 1);
+        view.materials[info.number] = {.albedo = m.albedo, .roughness = m.roughness, .metallic = m.metallic,
+                                       .emission = m.emission, .transmission = m.transmission, .tintDistance = m.tintDistance};
     });
 }
 
-void extractModels(World& world, const ViewOptions& options, SceneView& view) {
-    const Assets& assets = world.assets();
-    view.assets = &assets;
-    view.models.reserve(assets.models.count());
-    assets.models.forEach([&](AssetHandle<VoxelModel> handle, const AssetInfo& info, const VoxelModel& model) {
-        if (!info.missing) view.models.push_back({info.id, handle, info.revision, &model, world.takeDirtyChunks(handle)});
-    });
-
-    struct Candidate {
-        float distance;
-        InstanceView instance;
-    };
-    std::vector<Candidate> candidates;
-    const entt::registry& registry = world.registry();
-    for (const auto [entity, id, ref] : registry.view<const PersistentId, const VoxelModelRef>(entt::exclude<Hidden>).each()) {
-        const AssetHandle<VoxelModel> handle = assets.models.find(ref.model);
-        const VoxelModel* model = assets.models.get(handle);
-        const std::optional<glm::ivec3> origin = gridOrigin(registry, entity);
-        if (!model || assets.models.info(handle)->missing || model->chunks.empty() || !origin) continue;
-        candidates.push_back({0.0f, {id.value, ref.model, *origin}});
-    }
-    if (candidates.size() > gpu::kMaxInstances) {
-        for (Candidate& c : candidates) {
-            const CellBox box = *solidBounds(*assets.models.get(c.instance.model));
-            const glm::vec3 lo(box.lo + c.instance.origin), hi(box.hi + c.instance.origin);
-            c.distance = glm::distance(glm::clamp(view.camera.position, lo, hi), view.camera.position);
+void extractVolumes(World& world, const ViewOptions& options, SceneView& view) {
+    std::vector<PlacedVolume> placed = placedVolumes(world, options.openGroup);
+    std::erase_if(placed, [](const PlacedVolume& v) { return v.volume->chunks.empty(); });
+    const std::size_t room = gpu::kMaxInstances - (options.selection ? 1 : 0);
+    if (placed.size() > room) { // the ones nearest to the camera
+        struct Candidate {
+            float distance;
+            std::size_t index;
+            bool operator<(const Candidate& other) const { return std::pair(distance, index) < std::pair(other.distance, other.index); }
+        };
+        std::vector<Candidate> candidates;
+        for (std::size_t i = 0; i < placed.size(); ++i) {
+            const CellBox box = solidBounds(*placed[i].volume)->movedBy(placed[i].origin);
+            candidates.push_back({glm::distance(glm::clamp(view.camera.position, glm::vec3(box.lo), glm::vec3(box.hi)), view.camera.position), i});
         }
-        std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
-            return std::pair(a.distance, a.instance.entity) < std::pair(b.distance, b.instance.entity);
-        });
-        view.instancesLeftOut = static_cast<uint32_t>(candidates.size()) - gpu::kMaxInstances;
-        candidates.resize(gpu::kMaxInstances);
+        std::nth_element(candidates.begin(), candidates.begin() + std::ptrdiff_t(room), candidates.end());
+        std::vector<bool> isLeftOut(placed.size());
+        for (std::size_t i = room; i < candidates.size(); ++i) isLeftOut[candidates[i].index] = true;
+        view.instancesLeftOut = static_cast<uint32_t>(placed.size() - room);
+        std::size_t index = 0;
+        std::erase_if(placed, [&](const PlacedVolume&) { return isLeftOut[index++]; });
     }
-    for (const Candidate& candidate : candidates) view.instances.push_back(candidate.instance);
 
-    // Where several have a voxel in the same cell, the first one is seen: the one that is being edited, then
-    // the other groups in a stable order, also after a reload, and the loose voxels last.
-    const auto rank = [&](Uuid entity) { return entity == options.front ? 0 : entity == kLooseVoxels ? 2 : 1; };
-    std::sort(view.instances.begin(), view.instances.end(), [&](const InstanceView& a, const InstanceView& b) {
-        return std::pair(rank(a.entity), a.entity) < std::pair(rank(b.entity), b.entity);
-    });
+    const Entity open = options.openGroup.isNull() ? Entity{entt::null} : world.find(options.openGroup);
+    view.scene.dimSky = open != entt::null ? 1u : 0u;
+    std::unordered_map<Uuid, uint32_t> indices; // of the volumes, by owner
+    for (const PlacedVolume& v : placed) {
+        const auto [entry, isNew] = indices.try_emplace(v.owner, static_cast<uint32_t>(view.volumes.size()));
+        if (isNew) view.volumes.push_back({v.volume, world.takeDirtyChunks(v.owner)});
+        const bool isDimmed = open != entt::null && !isInside(world, world.find(v.entity), open);
+        view.instances.push_back({v.entity, entry->second, v.origin, v.priority, isDimmed ? gpu::kDimmed : 0u});
+    }
+    if (options.selection && !options.selection->chunks.empty()) {
+        view.instances.push_back({{}, static_cast<uint32_t>(view.volumes.size()), options.selectionOrigin, ~0u, gpu::kHighlighted});
+        view.volumes.push_back({options.selection, std::exchange(options.selection->dirtyChunks, {})});
+    }
 }
 
 } // namespace
@@ -126,8 +123,7 @@ SceneView extract(World& world, const ViewOptions& options) {
     extractEnvironment(world, view.scene);
     extractPointLights(world.registry(), view);
     extractMaterials(world, view);
-    view.selection = options.selection;
-    extractModels(world, options, view);
+    extractVolumes(world, options, view);
     return view;
 }
 

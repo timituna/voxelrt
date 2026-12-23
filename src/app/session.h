@@ -55,7 +55,7 @@ private:
     std::filesystem::path folder_;
     UndoStack history_;
 
-    io::SavedModels recovered_;                  // what the recovery copy contains
+    io::SavedFiles recovered_;                   // what the recovery copy contains
     std::optional<uint64_t> recoveredState_;     // of the history; empty = there is no copy of this session
     std::chrono::steady_clock::time_point lastAutosave_ = std::chrono::steady_clock::now();
 };

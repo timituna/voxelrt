@@ -10,6 +10,7 @@
 #include "app/self_test.h"
 #include "core/raycast.h"
 #include "core/systems.h"
+#include "core/volume_codec.h"
 #include "core/voxel_ops.h"
 #include "gpu/barrier.h"
 #include "gpu/frame_ring.h"
@@ -21,6 +22,7 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -77,7 +79,7 @@ public:
     render::Renderer& renderer() { return renderer_; }
 
     void frame(World& world, std::optional<render::PickRequest> pick = {}) {
-        propagateTransforms(world);
+        updateDerived(world);
         const render::SceneView view = render::extract(world, options);
         renderer_.prepare(view);
         gpu::FrameSlot& slot = frames_.waitForSlot();
@@ -126,9 +128,11 @@ private:
     std::optional<render::Pick> lastPick_;
 };
 
-Uuid findModel(const World& world) {
+Uuid definitionWithVoxels(const World& world) {
     Uuid id;
-    world.assets().models.forEach([&](AssetHandle<VoxelModel>, const AssetInfo& info, const VoxelModel&) { if (info.id != kLooseModel) id = info.id; });
+    world.assets().groups.forEach([&](AssetHandle<GroupDefinition>, const AssetInfo& info, const GroupDefinition& group) {
+        if (!group.voxels.chunks.empty()) id = info.id;
+    });
     return id;
 }
 
@@ -213,33 +217,49 @@ VX_TEST("render.incremental_uploads_equal_a_full_upload") {
     withGpu([](gpu::Context& context) {
         World world;
         app::buildScene(world, app::SceneKind::Test);
-        const Uuid model = findModel(world);
+        const Uuid model = definitionWithVoxels(world);
+        const MaterialNumber green = vxtest::addMaterial(world, "green", {.albedo = {0.1f, 0.9f, 0.2f}});
+        const MaterialNumber pink = vxtest::addMaterial(world, "pink", {.albedo = {0.9f, 0.4f, 0.6f}});
         Session session(context, kSmall);
         constexpr uint32_t kSamples = 3;
         std::vector<uint8_t> previous = session.image(world, kSamples);
 
         // Cells are counted from the middle of the model, which reaches from -24 to 23 and up to 40.
         std::vector<VoxelRun> diagonal, slab, block, wall;
-        for (int i = 0; i < 40; ++i) diagonal.push_back(runAt({i - 24, i, 27 - i}, 12));
+        for (int i = 0; i < 40; ++i) diagonal.push_back(runAt({i - 24, i, 27 - i}, green));
         for (int y = 0; y < 40; ++y) slab.push_back(runAt({-24, y, 2}, 0, 48));
-        for (int z = 12; z < 60; ++z) block.push_back(runAt({16, 10, z}, 14, 40));
-        for (int y = -3; y < 70; ++y) wall.push_back(runAt({-90, y, -40}, 11, 180)); // many new chunks
-        const Command commands[]{
-            SetVoxels{model, diagonal},
-            SetVoxels{model, slab},
-            SetVoxels{model, block},
-            SetVoxels{kLooseModel, wall},
-            SetPaletteSlot{kLooseModel, 11, kDefaultMaterial},
-            SetVoxels{model, {runAt({26, 14, 34}, 15, 30)}},
-            SetVoxels{kLooseModel, {runAt({-90, -3, -40}, 0, 180)}},
+        for (int z = 12; z < 60; ++z) block.push_back(runAt({16, 10, z}, pink, 40));
+        for (int y = -3; y < 70; ++y) wall.push_back(runAt({-90, y, -40}, green, 180)); // many new chunks
+        const auto wholeChunk = [](uint32_t material) { // next to the model
+            std::vector<VoxelRun> runs;
+            for (int z = -32; z < 0; ++z)
+                for (int y = 0; y < 32; ++y) runs.push_back(runAt({-64, y, z}, material, 32));
+            return runs;
         };
-        for (std::size_t i = 0; i < std::size(commands); ++i) {
-            apply(world, commands[i]);
+        struct Edit {
+            Uuid volume;
+            std::vector<VoxelRun> runs;
+        };
+        const Edit edits[]{
+            {model, diagonal},
+            {model, slab},
+            {model, block},
+            {{}, wall},
+            {model, {runAt({26, 14, 34}, pink, 30)}},
+            {{}, {runAt({-90, -3, -40}, 0, 180)}},
+            {{}, wholeChunk(green)}, // needs no cells on the GPU
+            {{}, wholeChunk(pink)},
+            {{}, {runAt({-64, 20, -1}, green, 32), runAt({-64, 21, -1}, 0, 32)}}, // now it does
+            {{}, wholeChunk(green)},
+            {{}, wholeChunk(0)},
+        };
+        for (std::size_t i = 0; i < std::size(edits); ++i) {
+            vxtest::setVoxels(world, edits[i].volume, edits[i].runs);
             const std::vector<uint8_t> incremental = session.image(world, kSamples);
             CHECK(session.renderer().problem().empty());
             const std::vector<uint8_t> fresh = Session(context, kSmall).image(world, kSamples);
-            CHECK_MSG(incremental == fresh, "stale voxels after command {}", i);
-            CHECK_MSG(i == 4 || incremental != previous, "command {} had no visible effect", i);
+            CHECK_MSG(incremental == fresh, "stale voxels after edit {}", i);
+            CHECK_MSG(incremental != previous, "edit {} had no visible effect", i);
             previous = incremental;
         }
     });
@@ -254,16 +274,17 @@ VX_TEST("render.large_edits_and_growing_memory") {
         const std::vector<uint8_t> empty = session.image(world, 2);
         const VkDeviceSize memory = session.renderer().voxelMemory();
 
-        const auto oneInEachChunk = [&](uint32_t slot, int perAxis) {
-            SetVoxels edit{kLooseModel, {}};
+        for (int i = 0; i < 2; ++i) vxtest::addMaterial(world, "m", {.albedo = glm::vec3(0.3f * float(i))});
+        const auto oneInEachChunk = [&](uint32_t material, int perAxis) {
+            std::vector<VoxelRun> runs;
             for (int i = 0; i < perAxis * perAxis * perAxis; ++i)
-                edit.runs.push_back(runAt({(i % perAxis - perAxis / 2) * 32 + 9, (i / perAxis % perAxis - perAxis / 2) * 32 + 9, (i / perAxis / perAxis - perAxis / 2) * 32 + 9}, slot));
-            return edit;
+                runs.push_back(runAt({(i % perAxis - perAxis / 2) * 32 + 9, (i / perAxis % perAxis - perAxis / 2) * 32 + 9, (i / perAxis / perAxis - perAxis / 2) * 32 + 9}, material));
+            vxtest::setVoxels(world, {}, runs);
         };
-        apply(world, oneInEachChunk(1, 4));
+        oneInEachChunk(1, 4);
         session.frame(world);
         CHECK(session.renderer().voxelMemory() == memory); // there is room for these
-        apply(world, oneInEachChunk(2, 8)); // 512 chunks, 16 MiB
+        oneInEachChunk(2, 8); // 512 chunks, 32 MiB
         session.frame(world);
         CHECK(session.renderer().voxelMemory() > memory && session.renderer().problem().empty());
         const VkDeviceSize grown = session.renderer().voxelMemory();
@@ -272,9 +293,9 @@ VX_TEST("render.large_edits_and_growing_memory") {
         CHECK(incremental == Session(context, kSmall).image(world, 2));
 
         for (int i = 0; i < 6; ++i) { // memory of chunks that are gone is used again
-            apply(world, oneInEachChunk(0, 8));
+            oneInEachChunk(0, 8);
             session.frame(world);
-            apply(world, oneInEachChunk(3, 8));
+            oneInEachChunk(3, 8);
             session.frame(world);
         }
         CHECK(session.renderer().voxelMemory() == grown);
@@ -285,25 +306,60 @@ VX_TEST("render.large_edits_and_growing_memory") {
 // When not everything fits, the rest is drawn, and there is a message.
 VX_TEST("render.too_many_voxels_for_the_device") {
     withGpu([](gpu::Context& context) {
-        const uint64_t most = context.limits().maxStorageBufferRange / kChunkCells;
+        const uint64_t most = context.limits().maxStorageBufferRange / (kChunkCells * sizeof(MaterialNumber));
         if (most > 5000) throw vxtest::Skipped("this device has room for more than this test can fill");
         World world;
         apply(world, CreateEntity{generateUuid(), {Name{"Camera"}, Transform{{0, 0, 60}, {1, 0, 0, 0}}, Camera{}, ActiveCamera{}}});
-        SetVoxels many{kLooseModel, {}};
+        std::vector<VoxelRun> many;
         for (uint64_t i = 0; i < most + 100; ++i)
-            many.runs.push_back(runAt({int(i % 100) * 32 - 1600, int(i / 100) * 32 - 1000, -200}, 1));
+            many.push_back(runAt({int(i % 100) * 32 - 1600, int(i / 100) * 32 - 1000, -200}, 1));
         const Command undo = [&] {
-            const ApplyResult result = world.apply(many);
+            const ApplyResult result = world.apply(voxelEdit(world, {}, many));
             CHECK_MSG(result.ok, "{}", result.error);
             return result.inverse;
         }();
         Session session(context, kSmall);
+        CHECK(session.renderer().maxChunks() <= most && world.mixedChunks() > session.renderer().maxChunks());
         session.frame(world);
         CHECK(!session.renderer().problem().empty());
         apply(world, undo);
         session.frame(world);
         CHECK_MSG(session.renderer().problem().empty(), "{}", session.renderer().problem());
         CHECK(session.image(world, 1) == Session(context, kSmall).image(world, 1));
+    });
+}
+
+VX_TEST("render.solid_chunks_take_no_memory") { // design v2.5 7.1: they are one entry in a table
+    withGpu([](gpu::Context& context) {
+        const uint32_t some = 2500;
+        World solid, hollow; // hollow: with another voxel inside each chunk, where it cannot be seen
+        VoxelVolume block, blockWithCore;
+        vxtest::fillBox(block, {-64, -64, -64}, {64, 64, 0}, 1);
+        for (World* world : {&solid, &hollow}) {
+            apply(*world, CreateEntity{generateUuid(), {Name{"Camera"}, Transform{{0, 0, 200}, {1, 0, 0, 0}}, Camera{}, ActiveCamera{}}});
+            apply(*world, CreateEntity{generateUuid(), {Name{"Sky"}, Environment{{0.2f, 0.4f, 0.9f}, {0.9f, 0.9f, 0.9f}, 0.8f}}});
+            vxtest::setVoxels(*world, {}, allRuns(block));
+        }
+        vxtest::addMaterial(hollow, "core");
+        std::vector<VoxelRun> cores;
+        for (int i = 0; i < 32; ++i) cores.push_back(runAt({(i % 4 - 2) * 32 + 16, (i / 4 % 4 - 2) * 32 + 16, (i / 16 - 2) * 32 + 16}, 2));
+        vxtest::setVoxels(hollow, {}, cores);
+        CHECK(solid.mixedChunks() == 0 && hollow.mixedChunks() == 32);
+        CHECK(Session(context, kSmall).image(solid, 2) == Session(context, kSmall).image(hollow, 2));
+
+        EditVolume large{{}, {}}; // more than a small device has room for
+        for (uint32_t i = 0; i < some; ++i) {
+            Chunk chunk;
+            chunk.uniform = 1;
+            settle(chunk);
+            large.chunks.push_back({{int(i % 50) - 25, -5 - int(i / 2500), -int(i / 50) - 3}, encodeChunk(chunk)});
+        }
+        std::ranges::sort(large.chunks, {}, &ChunkChange::coord);
+        apply(solid, large);
+        Session session(context, kSmall);
+        const VkDeviceSize memory = session.renderer().voxelMemory();
+        session.frame(solid);
+        CHECK(session.renderer().problem().empty() && session.renderer().voxelMemory() == memory);
     });
 }
 
@@ -328,7 +384,8 @@ VX_TEST("render.accumulation_restarts_when_anything_changes") {
                 if (n.value != name) continue;
                 AnyComponent component = *getComponent(world.registry(), entity, type);
                 edit(component);
-                apply(world, SetComponent{id.value, component});
+                const EntityKey key = keyOf(world.registry(), entity);
+                apply(world, SetComponent{key.id, component, key.owner});
                 return;
             }
             CHECK_MSG(false, "no entity {}", name);
@@ -361,7 +418,7 @@ VX_TEST("render.resolution_changes") { // F9
     });
 }
 
-VX_TEST("render.empty_world") { // no camera, no model, no lights: sky only, no errors
+VX_TEST("render.empty_world") { // no camera, no groups, no lights: sky only, no errors
     withGpu([](gpu::Context& context) {
         World world;
         Session session(context, kSmall);
@@ -369,44 +426,36 @@ VX_TEST("render.empty_world") { // no camera, no model, no lights: sky only, no 
     });
 }
 
-// ---- several models (design v2 6.1) --------------------------------------------------------------
+// ---- several groups (design v2.5 7) --------------------------------------------------------------
 
 namespace {
 struct Stage { // a camera at (0, 0, 60) looking along -z, a sky, and three materials
     Stage() {
         apply(world, CreateEntity{generateUuid(), {Name{"Camera"}, Transform{{0, 0, 60}, {1, 0, 0, 0}}, Camera{}, ActiveCamera{}}});
         apply(world, CreateEntity{sky, {Name{"Sky"}, Environment{{0.2f, 0.4f, 0.9f}, {0.9f, 0.9f, 0.9f}, 0.8f}}});
-        for (const glm::vec3 colour : {glm::vec3(0.8f, 0.1f, 0.1f), {0.1f, 0.8f, 0.1f}, {0.1f, 0.1f, 0.8f}}) {
-            materials.push_back(generateUuid());
-            apply(world, CreateMaterial{materials.back(), "m", {.albedo = colour}});
-        }
+        for (const glm::vec3 colour : {glm::vec3(0.8f, 0.1f, 0.1f), {0.1f, 0.8f, 0.1f}, {0.1f, 0.1f, 0.8f}})
+            materials.push_back(vxtest::addMaterial(world, "m", {.albedo = colour}));
     }
-    Uuid box(glm::ivec3 size, Uuid material) { // its position is in the middle
-        VoxelModel voxels;
-        voxels.palette[1] = material;
-        vxtest::fillBox(voxels, -(size / 2), size - size / 2, 1);
-        const Uuid id = generateUuid();
-        apply(world, CreateModel{id, "box", encodeModel(voxels)});
-        return id;
+    Uuid box(glm::ivec3 size, MaterialNumber material) { // its position is in the middle
+        VoxelVolume voxels;
+        vxtest::fillBox(voxels, -(size / 2), size - size / 2, material);
+        return vxtest::addDefinition(world, voxels, "box");
     }
-    Uuid place(Uuid model, glm::vec3 position) {
-        const Uuid id = generateUuid();
-        apply(world, CreateEntity{id, {Name{"Box"}, Transform{position, {1, 0, 0, 0}}, VoxelModelRef{model}}});
-        return id;
-    }
+    Uuid place(Uuid definition, glm::ivec3 position) { return vxtest::addGroup(world, definition, position); }
+    void set(MaterialNumber material, const MaterialAsset& value) { apply(world, SetMaterial{world.materialId(material), value}); }
     void darken() { apply(world, SetComponent{sky, Environment{glm::vec3(0.0f), glm::vec3(0.0f), 0.0f}}); }
 
     World world;
     Uuid sky = generateUuid();
-    std::vector<Uuid> materials;
+    std::vector<MaterialNumber> materials;
 };
 } // namespace
 
-VX_TEST("golden.models_scene") { // 19 groups that share 4 models, some overlapping
+VX_TEST("golden.models_scene") { // 19 groups that share 4 definitions, some overlapping
     checkGolden(app::SceneKind::Models, "models_scene.png", {.extent = app::kGoldenExtent, .samples = 4});
 }
 
-VX_TEST("render.instances_share_their_model") {
+VX_TEST("render.linked_copies_share_their_voxels") {
     withGpu([](gpu::Context& context) {
         Stage stage;
         const Uuid box = stage.box({8, 8, 8}, stage.materials[0]);
@@ -415,35 +464,35 @@ VX_TEST("render.instances_share_their_model") {
         const glm::uvec2 leftPixel(56, 45), rightPixel(103, 45);
         CHECK(session.pick(stage.world, leftPixel).entity == left && session.pick(stage.world, rightPixel).entity == right);
         const std::vector<uint8_t> before = session.image(stage.world, 2);
-        apply(stage.world, SetPaletteSlot{box, 2, stage.materials[1]});
-        apply(stage.world, SetVoxels{box, {{-4, -1, 3, 0, 8}, {-4, 0, 3, 0, 8}, {-4, -1, 2, 2, 8}, {-4, 0, 2, 2, 8}}}); // one edit changes both
+        const MaterialNumber green = stage.materials[1];
+        vxtest::setVoxels(stage.world, box, {{-4, -1, 3, 0, 8}, {-4, 0, 3, 0, 8}, {-4, -1, 2, green, 8}, {-4, 0, 2, green, 8}}); // one edit changes both
         const std::vector<uint8_t> after = session.image(stage.world, 2);
         const auto differsAt = [&](glm::uvec2 p) { return !std::equal(&before[(p.y * kSmall.width + p.x) * 4], &before[(p.y * kSmall.width + p.x) * 4] + 3, &after[(p.y * kSmall.width + p.x) * 4]); };
-        CHECK(session.pick(stage.world, leftPixel).voxel.z == 2 && session.pick(stage.world, rightPixel).voxel.z == 2);
+        CHECK(session.pick(stage.world, leftPixel).cell.z == 2 && session.pick(stage.world, rightPixel).cell.z == 2);
         CHECK(differsAt(leftPixel) && differsAt(rightPixel));
     });
 }
 
-VX_TEST("render.pick_names_entity_voxel_and_face") {
+VX_TEST("render.pick_names_entity_cell_and_face") {
     withGpu([](gpu::Context& context) {
         Stage stage;
         const Uuid back = stage.place(stage.box({40, 40, 4}, stage.materials[0]), {0, 0, -20});
         const Uuid front = stage.place(stage.box({8, 8, 8}, stage.materials[1]), {0, 0, 10});
         Session session(context, {200, 200});
         render::Pick pick = session.pick(stage.world, {100, 100});
-        CHECK(pick.entity == front && pick.voxel == glm::ivec3(0, -1, 3) && pick.normal == glm::ivec3(0, 0, 1));
+        CHECK(pick.entity == front && pick.cell == glm::ivec3(0, -1, 13) && pick.normal == glm::ivec3(0, 0, 1));
         pick = session.pick(stage.world, {65, 65});
-        CHECK(pick.entity == back && pick.voxel.z == 1 && pick.normal == glm::ivec3(0, 0, 1));
-        CHECK(session.pick(stage.world, {2, 2}).entity.isNull()); // sky
+        CHECK(pick.entity == back && pick.cell.z == -19 && pick.normal == glm::ivec3(0, 0, 1));
+        CHECK(!session.pick(stage.world, {2, 2}).hit); // sky
 
         apply(stage.world, SetComponent{front, Disabled{}});
         CHECK(session.pick(stage.world, {100, 100}).entity == back);
         apply(stage.world, SetComponent{back, Transform{{0, 30, -20}, {1, 0, 0, 0}}});
         pick = session.pick(stage.world, {100, 77});
-        CHECK(pick.entity == back && pick.voxel.y == -20);
+        CHECK(pick.entity == back && pick.cell.y == 10);
         const Uuid below = stage.place(stage.box({8, 8, 40}, stage.materials[2]), {0, -10, 0});
         pick = session.pick(stage.world, {100, 117});
-        CHECK(pick.entity == below && pick.voxel.y == 3 && pick.normal == glm::ivec3(0, 1, 0));
+        CHECK(pick.entity == below && pick.cell.y == -7 && pick.normal == glm::ivec3(0, 1, 0));
     });
 }
 
@@ -453,8 +502,8 @@ VX_TEST("render.cpu_rays_agree_with_the_image") {
         World world;
         app::buildScene(world, app::SceneKind::Test);
         Session session(context, {161, 90}); // an odd width, on purpose
-        const VoxelModel& model = *world.assets().models.get(findModel(world));
-        propagateTransforms(world);
+        const VoxelVolume& model = *world.volume(definitionWithVoxels(world));
+        updateDerived(world);
         glm::mat4 camera(1.0f);
         float fovY = 0.0f;
         for (const auto [entity, c, pose] : world.registry().view<const Camera, const WorldTransform>().each()) {
@@ -470,8 +519,8 @@ VX_TEST("render.cpu_rays_agree_with_the_image") {
                 ++count;
                 hits += hit.has_value();
                 // The image is jittered within a pixel, so the neighbouring voxel or the other side of an edge is fine.
-                const bool agrees = hit.has_value() != pick.entity.isNull() &&
-                                    (!hit || glm::all(glm::lessThanEqual(glm::abs(hit->cell - pick.voxel), glm::ivec3(1))));
+                const bool agrees = hit.has_value() == pick.hit &&
+                                    (!hit || glm::all(glm::lessThanEqual(glm::abs(hit->cell - pick.cell), glm::ivec3(1))));
                 differences += !agrees;
             }
         }
@@ -479,21 +528,21 @@ VX_TEST("render.cpu_rays_agree_with_the_image") {
     });
 }
 
-VX_TEST("render.models_come_and_go") { // memory is reused; the image is always that of a new renderer
+VX_TEST("render.groups_come_and_go") { // memory is reused; the image is always that of a new renderer
     withGpu([](gpu::Context& context) {
         Stage stage;
         Session session(context, kSmall);
         std::mt19937 rng(23);
-        std::vector<Uuid> models, entities;
+        std::vector<Uuid> definitions, entities;
         for (int step = 0; step < 60; ++step) {
             for (int i = 0; i < 3; ++i) {
-                const glm::vec3 position(float(rng() % 60) - 30.0f, float(rng() % 30) - 15.0f, float(rng() % 40) - 40.0f);
+                const glm::ivec3 position(int(rng() % 60) - 30, int(rng() % 30) - 15, int(rng() % 40) - 40);
                 switch (rng() % 6) {
                 case 0:
-                case 1: models.push_back(stage.box({1 + int(rng() % 40), 1 + int(rng() % 40), 1 + int(rng() % 20)}, stage.materials[rng() % 3])); break;
+                case 1: definitions.push_back(stage.box({1 + int(rng() % 40), 1 + int(rng() % 40), 1 + int(rng() % 20)}, stage.materials[rng() % 3])); break;
                 case 2:
                 case 3:
-                    if (!models.empty()) entities.push_back(stage.place(models[rng() % models.size()], position));
+                    if (!definitions.empty()) entities.push_back(stage.place(definitions[rng() % definitions.size()], position));
                     break;
                 case 4:
                     if (entities.empty()) break;
@@ -501,9 +550,9 @@ VX_TEST("render.models_come_and_go") { // memory is reused; the image is always 
                     entities.pop_back();
                     break;
                 default:
-                    if (models.empty()) break;
-                    if (stage.world.apply(DestroyModel{models.front()}).ok) models.erase(models.begin()); // unless it is in use
-                    else apply(stage.world, SetVoxels{models.front(), {{0, 0, 0, uint8_t(rng() % 2)}}});
+                    if (definitions.empty()) break;
+                    if (stage.world.apply(DestroyDefinition{definitions.front()}).ok) definitions.erase(definitions.begin()); // unless it is in use
+                    else vxtest::setVoxels(stage.world, definitions.front(), {{0, 0, 0, uint8_t(rng() % 2)}});
                 }
             }
             session.frame(stage.world);
@@ -511,7 +560,7 @@ VX_TEST("render.models_come_and_go") { // memory is reused; the image is always 
             CHECK(session.image(stage.world, 1) == Session(context, kSmall).image(stage.world, 1));
             CHECK(session.renderer().problem().empty());
         }
-        CHECK(models.size() > 5 && entities.size() > 5);
+        CHECK(definitions.size() > 5 && entities.size() > 5);
     });
 }
 
@@ -519,14 +568,14 @@ VX_TEST("render.many_groups") { // the tree over them must not lose or swap any
     withGpu([](gpu::Context& context) {
         Stage stage;
         std::mt19937 rng(77);
-        std::vector<Uuid> models;
-        for (int i = 0; i < 12; ++i) models.push_back(stage.box({1 + int(rng() % 9), 1 + int(rng() % 9), 1 + int(rng() % 9)}, stage.materials[std::size_t(i % 3)]));
+        std::vector<Uuid> definitions;
+        for (int i = 0; i < 12; ++i) definitions.push_back(stage.box({1 + int(rng() % 9), 1 + int(rng() % 9), 1 + int(rng() % 9)}, stage.materials[std::size_t(i % 3)]));
         for (int i = 0; i < 700; ++i)
-            stage.place(models[rng() % models.size()], {int(rng() % 130) - 65, int(rng() % 80) - 40, int(rng() % 70) - 50});
-        for (int x = -90; x < 90; x += 45) apply(stage.world, SetVoxels{kLooseModel, {runAt({x, -40, -60}, 1, 30)}}); // loose ones take part
+            stage.place(definitions[rng() % definitions.size()], {int(rng() % 130) - 65, int(rng() % 80) - 40, int(rng() % 70) - 50});
+        for (int x = -90; x < 90; x += 45) vxtest::setVoxels(stage.world, {}, {runAt({x, -40, -60}, 1, 30)}); // loose ones take part
         constexpr VkExtent2D kExtent{401, 225}; // voxels are larger than pixels
         Session session(context, kExtent);
-        propagateTransforms(stage.world);
+        updateDerived(stage.world);
         const render::SceneView view = render::extract(stage.world);
         CHECK(view.instances.size() == 701);
         int hits = 0, differences = 0;
@@ -541,14 +590,17 @@ VX_TEST("render.many_groups") { // the tree over them must not lose or swap any
                     float nearest = 1e9f;
                     Uuid seen;
                     glm::ivec3 cell(0);
+                    uint32_t priority = 0;
                     for (const render::InstanceView& instance : view.instances) {
-                        const auto hit = raycast(*stage.world.assets().models.get(instance.model), {ray.origin - glm::vec3(instance.origin), ray.direction});
-                        if (!hit || hit->distance >= nearest - 1e-3f) continue; // the first of several in the same place
+                        const auto hit = raycast(*view.volumes[instance.volume].volume, {ray.origin - glm::vec3(instance.origin), ray.direction});
+                        if (!hit || hit->distance > nearest + 1e-3f) continue;
+                        if (hit->distance > nearest - 1e-3f && instance.priority < priority) continue; // the last of several in the same place
+                        priority = instance.priority;
                         nearest = hit->distance;
                         seen = instance.entity;
-                        cell = hit->cell;
+                        cell = hit->cell + instance.origin;
                     }
-                    agrees |= seen == pick.entity && (seen.isNull() || cell == pick.voxel);
+                    agrees |= seen == pick.entity && (seen.isNull() || cell == pick.cell);
                 }
                 hits += !pick.entity.isNull();
                 differences += !agrees;
@@ -557,72 +609,121 @@ VX_TEST("render.many_groups") { // the tree over them must not lose or swap any
     });
 }
 
-VX_TEST("render.groups_that_overlap") { // they stay separate: one of them is seen, and it is always the same one
+VX_TEST("render.groups_that_overlap") { // design v2.5 3.3: the later one in the Scene panel is seen, loose voxels last
     withGpu([](gpu::Context& context) {
         Stage stage;
         const Uuid a = stage.place(stage.box({8, 8, 8}, stage.materials[0]), {0, 0, 0});
         const Uuid b = stage.place(stage.box({8, 8, 8}, stage.materials[1]), {0, 0, 0});
-        SetVoxels loose{kLooseModel, {}};
-        for (int z = -4; z < 4; ++z)
-            for (int y = -4; y < 4; ++y) loose.runs.push_back(runAt({-4, y, z}, 1, 8));
-        apply(stage.world, loose);
+        VoxelVolume loose;
+        vxtest::fillBox(loose, {-4, -4, -4}, {4, 4, 4}, stage.materials[2]);
+        vxtest::setVoxels(stage.world, {}, allRuns(loose));
         Session session(context, kSmall);
         const glm::uvec2 middlePixel(80, 45);
-        CHECK(session.pick(stage.world, middlePixel).entity == std::min(a, b));
-        const std::vector<uint8_t> normal = session.image(stage.world, 2);
-        for (const Uuid front : {a, b, kLooseVoxels}) { // the open group is seen
-            session.options.front = front;
-            CHECK(session.pick(stage.world, middlePixel).entity == front);
-            CHECK((session.image(stage.world, 2) == normal) == (front == std::min(a, b)));
+        CHECK(session.pick(stage.world, middlePixel).entity == b);
+        const std::vector<uint8_t> image = session.image(stage.world, 2);
+        for (const Uuid open : {a, b}) { // the open group is seen first
+            session.options.openGroup = open;
+            CHECK(session.pick(stage.world, middlePixel).entity == open);
         }
-        session.options.front = {};
-        apply(stage.world, SetComponent{std::min(a, b), Transform{{0, 0, -400}, {1, 0, 0, 0}}}); // what was below it is unharmed
-        CHECK(session.pick(stage.world, middlePixel).entity == std::max(a, b));
-        apply(stage.world, SetComponent{std::max(a, b), Disabled{}});
+        session.options = {};
+        CHECK(session.image(stage.world, 2) == image);
+        apply(stage.world, MoveEntity{b, 0});
+        CHECK(session.pick(stage.world, middlePixel).entity == a);
+        CHECK(session.image(stage.world, 2) != image);
+        apply(stage.world, SetComponent{a, vxtest::at({0, 0, -400})}); // what was below it is unharmed
+        CHECK(session.pick(stage.world, middlePixel).entity == b);
+        CHECK(session.image(stage.world, 2) == image);
+        apply(stage.world, SetComponent{b, Disabled{}});
         CHECK(session.pick(stage.world, middlePixel).entity == kLooseVoxels);
     });
 }
 
-VX_TEST("render.selected_voxels_are_highlighted") { // ADR-0033
+VX_TEST("render.many_volumes_in_one_cell_have_one_winner") { // whatever the tree over them looks like
     withGpu([](gpu::Context& context) {
         Stage stage;
-        const Uuid model = stage.box({40, 8, 8}, stage.materials[2]); // over two chunks
-        const Uuid left = stage.place(model, {0, 10, 0}), right = stage.place(model, {0, -10, 0});
+        std::mt19937 rng(5);
+        std::vector<Uuid> groups;
+        for (int i = 0; i < 40; ++i) { // of different sizes, but all have the face at z = 4 in the middle of the image
+            const glm::ivec3 lo(-1 - int(rng() % 9), -1 - int(rng() % 9), -1 - int(rng() % 9)), hi(1 + int(rng() % 9), 1 + int(rng() % 9), 4);
+            VoxelVolume voxels;
+            vxtest::fillBox(voxels, lo, hi, stage.materials[std::size_t(i % 3)]);
+            groups.push_back(stage.place(vxtest::addDefinition(stage.world, voxels), {0, 0, 0}));
+        }
+        Session session(context, kSmall);
+        while (!groups.empty()) {
+            const render::Pick pick = session.pick(stage.world, {80, 45});
+            CHECK(pick.entity == groups.back() && pick.cell.z == 3);
+            apply(stage.world, DestroyEntity{groups.back()});
+            groups.pop_back();
+        }
+    });
+}
+
+VX_TEST("render.everything_outside_the_open_group_is_dimmed") { // design v2.5 3.2
+    withGpu([](gpu::Context& context) {
+        Stage stage;
+        const Uuid inner = stage.box({8, 8, 8}, stage.materials[0]);
+        const Uuid outer = vxtest::addDefinition(stage.world, vxtest::solidBox({8, 8, 8}, stage.materials[1]), "outer",
+                                                 {{generateUuid(), {Name{"inner"}, vxtest::at({-14, 4, 4}), GroupRef{inner}}}});
+        const Uuid open = stage.place(outer, {-4, -4, -4});
+        stage.place(inner, {18, 0, 0});
         Session session(context, kSmall);
         const std::vector<uint8_t> plain = session.image(stage.world, 2);
-        const auto changedIn = [&](const std::vector<uint8_t>& image, uint32_t fromX, uint32_t toX, uint32_t fromY, uint32_t toY) {
+        session.options.openGroup = open;
+        const std::vector<uint8_t> image = session.image(stage.world, 2);
+        const auto brightness = [](const std::vector<uint8_t>& pixels, uint32_t x, uint32_t y) {
+            const uint8_t* pixel = &pixels[(y * kSmall.width + x) * 4];
+            return int(pixel[0]) + pixel[1] + pixel[2];
+        };
+        const auto differs = [&](uint32_t x, uint32_t y) { return brightness(image, x, y) != brightness(plain, x, y); };
+        CHECK(session.pick(stage.world, {80, 45}).entity == open);
+        CHECK(!differs(80, 45) && !differs(55, 45)); // the group itself and what is in it
+        CHECK(brightness(image, 111, 45) < brightness(plain, 111, 45) - 20); // the other group
+        CHECK(brightness(image, 80, 3) < brightness(plain, 80, 3) - 20);     // the sky
+        session.options = {};
+        CHECK(session.image(stage.world, 2) == plain); // never without the editor
+    });
+}
+
+VX_TEST("render.floating_voxels_are_over_everything_and_highlighted") { // design v2.5 7.3
+    withGpu([](gpu::Context& context) {
+        Stage stage;
+        stage.place(stage.box({40, 8, 8}, stage.materials[2]), {0, 0, 0});
+        Session session(context, kSmall);
+        const std::vector<uint8_t> plain = session.image(stage.world, 2);
+        const auto changedIn = [&](const std::vector<uint8_t>& image, uint32_t fromX, uint32_t toX) {
             int count = 0;
-            for (uint32_t y = fromY; y < toY; ++y)
+            for (uint32_t y = 0; y < kSmall.height; ++y)
                 for (uint32_t x = fromX; x < toX; ++x) count += !std::equal(&image[(y * kSmall.width + x) * 4], &image[(y * kSmall.width + x) * 4] + 3, &plain[(y * kSmall.width + x) * 4]);
             return count;
         };
-        CellSet cells; // the left half of one of the two that share the voxels
-        for (int y = -4; y < 4; ++y)
-            for (int z = -4; z < 4; ++z) cells.add({-20, y, z}, 20);
-        session.options.selection = {left, &cells, 1};
+        VoxelVolume floating = vxtest::solidBox({20, 8, 8}, stage.materials[2]); // in the same cells as the left half
+        session.options.selection = &floating;
+        session.options.selectionOrigin = {-20, -4, -4};
         const std::vector<uint8_t> selected = session.image(stage.world, 2);
-        CHECK(changedIn(selected, 0, 78, 0, 45) > 100);
-        CHECK(changedIn(selected, 83, 160, 0, 45) == 0 && changedIn(selected, 0, 160, 45, 90) == 0);
-        CHECK(selected == [&] { Session fresh(context, kSmall); fresh.options = session.options; return fresh.image(stage.world, 2); }());
+        CHECK(changedIn(selected, 0, 78) > 100 && changedIn(selected, 83, 160) == 0);
+        const render::Pick pick = session.pick(stage.world, {60, 45});
+        CHECK(pick.hit && pick.entity.isNull() && pick.cell.z == 3);
+        CHECK(!session.pick(stage.world, {100, 45}).entity.isNull());
 
-        cells = {};
-        cells.add({5, 0, 3}, 10);
-        session.options.selection = {right, &cells, 2};
-        const std::vector<uint8_t> other = session.image(stage.world, 2);
-        CHECK(changedIn(other, 0, 160, 0, 45) == 0 && changedIn(other, 0, 78, 45, 90) == 0 && changedIn(other, 83, 160, 45, 90) > 3);
-        session.options.selection = {};
+        session.options.selectionOrigin = {0, -4, -4};
+        const std::vector<uint8_t> moved = session.image(stage.world, 2);
+        CHECK(changedIn(moved, 0, 78) == 0 && changedIn(moved, 83, 160) > 100);
+        applyRuns(floating, std::vector{runAt({10, 0, 7}, stage.materials[0], 10)}); // edits arrive as well
+        CHECK(session.image(stage.world, 2) != moved);
+        session.options = {};
         CHECK(session.image(stage.world, 2) == plain);
     });
 }
 
-VX_TEST("render.changing_a_material_changes_every_model") {
+VX_TEST("render.changing_a_material_changes_all_its_voxels") {
     withGpu([](gpu::Context& context) {
         Stage stage;
         stage.place(stage.box({8, 8, 8}, stage.materials[0]), {-14, 0, 0});
         stage.place(stage.box({8, 8, 8}, stage.materials[0]), {14, 0, 0});
         Session session(context, kSmall);
         session.image(stage.world, 2);
-        apply(stage.world, SetMaterial{stage.materials[0], {.albedo = {0.0f, 1.0f, 0.0f}}});
+        stage.set(stage.materials[0], {.albedo = {0.0f, 1.0f, 0.0f}});
         const std::vector<uint8_t> image = session.image(stage.world, 2);
         for (const std::size_t x : {56u, 103u}) {
             const uint8_t* pixel = &image[(45 * kSmall.width + x) * 4];
@@ -647,7 +748,7 @@ VX_TEST("render.a_reopened_project_looks_the_same") { // E3
         const vxtest::TempDir dir;
         World world;
         app::buildScene(world, app::SceneKind::Test);
-        io::SavedModels saved;
+        io::SavedFiles saved;
         io::Storage storage;
         io::saveProject(dir.path(), world, "p", saved, storage);
         const app::HeadlessDesc desc{.shaderDir = kShaderDir, .extent = kSmall, .samples = 2};
@@ -679,12 +780,12 @@ glm::vec3 throughGlass(const MaterialAsset& glass, float thickness) {
 struct DarkStage : Stage {
     DarkStage() {
         darken();
-        apply(world, SetMaterial{materials[0], kRedGlass});
-        apply(world, SetMaterial{materials[1], kBlueGlass});
+        set(materials[0], kRedGlass);
+        set(materials[1], kBlueGlass);
         setWall(glm::vec3(1.0f));
         place(box({60, 40, 2}, materials[2]), {0, 0, -20});
     }
-    void setWall(glm::vec3 colour) { apply(world, SetMaterial{materials[2], {.albedo = colour, .roughness = 1.0f, .emission = 0.8f}}); }
+    void setWall(glm::vec3 colour) { set(materials[2], {.albedo = colour, .roughness = 1.0f, .emission = 0.8f}); }
 };
 
 std::array<int, 3> middle(const std::vector<uint8_t>& image) {
@@ -718,30 +819,25 @@ VX_TEST("render.glass_tints_with_its_thickness") {
 VX_TEST("render.touching_glass") {
     withGpu([](gpu::Context& context) {
         const glm::vec3 one = throughGlass(kRedGlass, 8.0f) * kNotReflected;
-        DarkStage models; // the same material in two models that touch
-        const Uuid pane = models.box({40, 30, 4}, models.materials[0]);
-        models.place(pane, {0, 0, 0});
-        models.place(pane, {0, 0, 4});
-        checkWallSeenAs(context, models.world, one, "two models of one material");
-
-        DarkStage slots; // the same material in two palette slots
-        const Uuid model = slots.box({40, 30, 8}, slots.materials[0]);
-        apply(slots.world, SetPaletteSlot{model, 2, slots.materials[0]});
-        SetVoxels half{model, {}};
-        for (int z = 0; z < 4; ++z)
-            for (int y = 0; y < 30; ++y) half.runs.push_back(runAt({-20, y - 15, z - 4}, 2, 40));
-        apply(slots.world, half);
-        slots.place(model, {0, 0, 0});
-        checkWallSeenAs(context, slots.world, one, "two slots of one material");
+        DarkStage groups; // the same material in two groups that touch
+        const Uuid pane = groups.box({40, 30, 4}, groups.materials[0]);
+        groups.place(pane, {0, 0, 0});
+        groups.place(pane, {0, 0, 4});
+        checkWallSeenAs(context, groups.world, one, "two groups of one material");
 
         const glm::vec3 both = throughGlass(kRedGlass, 4.0f) * throughGlass(kBlueGlass, 4.0f) * kNotReflected * kNotReflected;
-        apply(slots.world, SetPaletteSlot{model, 2, slots.materials[1]});
-        checkWallSeenAs(context, slots.world, both, "two materials in one model");
+        DarkStage half;
+        const Uuid definition = half.box({40, 30, 8}, half.materials[0]);
+        VoxelVolume other;
+        vxtest::fillBox(other, {-20, -15, -4}, {20, 15, 0}, half.materials[1]);
+        vxtest::setVoxels(half.world, definition, allRuns(other));
+        half.place(definition, {0, 0, 0});
+        checkWallSeenAs(context, half.world, both, "two materials in one group");
 
         DarkStage different;
         different.place(different.box({40, 30, 4}, different.materials[0]), {0, 0, 4});
         different.place(different.box({40, 30, 4}, different.materials[1]), {0, 0, 0});
-        checkWallSeenAs(context, different.world, both, "two materials in two models");
+        checkWallSeenAs(context, different.world, both, "two materials in two groups");
         apply(different.world, SetComponent{different.place(different.box({4, 4, 4}, different.materials[1]), {0, 0, 14}), Disabled{}});
         checkWallSeenAs(context, different.world, both, "with a hidden pane");
     });
@@ -750,7 +846,7 @@ VX_TEST("render.touching_glass") {
 VX_TEST("render.rays_pass_a_limited_number_of_surfaces") {
     withGpu([](gpu::Context& context) {
         DarkStage stage;
-        apply(stage.world, SetMaterial{stage.materials[0], {.albedo = glm::vec3(1.0f), .roughness = 0.1f, .transmission = 1.0f}});
+        stage.set(stage.materials[0], {.albedo = glm::vec3(1.0f), .roughness = 0.1f, .transmission = 1.0f});
         const Uuid pane = stage.box({30, 20, 1}, stage.materials[0]);
         for (int i = 0; i < 4; ++i) stage.place(pane, {0, 0, i * 3});
         Session session(context, kSmall);
@@ -769,10 +865,10 @@ VX_TEST("render.glass_colours_the_light_behind_it") {
             stage.darken();
             const Transform fromAbove{{0, 100, 0}, glm::angleAxis(glm::radians(-90.0f), glm::vec3(1, 0, 0))};
             apply(stage.world, CreateEntity{generateUuid(), {Name{"Sun"}, fromAbove, SunLight{sunColour, 3.0f}}});
-            apply(stage.world, SetMaterial{stage.materials[1], {.albedo = glm::vec3(0.8f), .roughness = 1.0f}});
+            stage.set(stage.materials[1], {.albedo = glm::vec3(0.8f), .roughness = 1.0f});
             stage.place(stage.box({40, 4, 40}, stage.materials[1]), {0, -8, 0});
             if (glass) {
-                apply(stage.world, SetMaterial{stage.materials[0], *glass});
+                stage.set(stage.materials[0], *glass);
                 stage.place(stage.box({40, 5, 40}, stage.materials[0]), {0, 40, 0});
             }
             Session session(context, kSmall);

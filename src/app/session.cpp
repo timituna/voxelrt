@@ -68,7 +68,7 @@ std::unique_ptr<Session> Session::open(const fs::path& folder, bool useRecovery)
         return session;
     }
     session->project_ = io::loadProject(session->folder_ / kRecoveryFolder);
-    session->project_.saved.clear(); // that was about the copy: the next save writes every model
+    session->project_.saved.clear(); // that was about the copy: the next save writes everything
     session->history_.markUnsaved();
     return session;
 }

@@ -23,7 +23,7 @@ vec3 directionAfter(vec3 direction, Hit hit) {
 void enter(inout Path path, Hit hit) {
     path.ray.origin = hit.position - hit.normal * surfaceBias(hit.position, path.ray.origin);
     path.ray.dir = directionAfter(path.ray.dir, hit);
-    path.medium = materialIndexOf(hit);
+    path.medium = hit.material;
     path.distance -= hit.t;
 }
 
@@ -36,8 +36,8 @@ bool nextSurface(inout Path path, inout vec3 light, out Hit hit) {
         const bool isHit = traceScene(path.ray, path.distance, path.medium, hit, leave);
         if (path.medium == kAir) {
             if (!isHit) return false;
-            // Two models of the same material that touch are one solid, too.
-            if (left == kAir || hit.t > 0.02 || materialIndexOf(hit) != left) return true;
+            // Two groups of the same material that touch are one solid, too.
+            if (left == kAir || hit.t > 0.02 || hit.material != left) return true;
             enter(path, hit);
             left = kAir;
             continue;

@@ -9,7 +9,7 @@ class World;
 
 namespace vx::render {
 
-// Not const: it takes the dirty-chunk list of the rendered model. Call after propagateTransforms.
+// Not const: it takes the dirty-chunk lists of what is visible. Call after updateDerived().
 SceneView extract(World& world, const ViewOptions& options = {});
 
 } // namespace vx::render
