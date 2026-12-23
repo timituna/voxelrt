@@ -1,11 +1,10 @@
 # v2 notes
 
 How the scene editor fills the gaps in [its design](design-v2.md) (draft 0.2), where it differs from it, and what
-was checked. **Version 0.3 changed how scenes are built**, after 0.2 was tried in practice: voxels are drawn
-anywhere and grouped later, and models have no size. Where the design talks about models, resizing or the Models
-panel, ADRs [0032](adr/0032-voxels-without-a-size.md), [0033](adr/0033-selecting-and-grouping.md) and
-[0034](adr/0034-chunk-pool.md) take precedence. Decisions with consequences for later are in [adr/](adr). If you disagree with a choice here, change
-it and move it into the design.
+was checked. **How scenes are built has changed since:** voxels are drawn anywhere and grouped later. Where this
+document or the design talks about models, palettes, resizing or the Models panel, [design v2.5](design-v2.5.md) and
+[its notes](v2.5-notes.md) take precedence. Decisions with consequences for later are in [adr/](adr). If you disagree
+with a choice here, change it and move it into the design.
 
 ## Differences from the design
 
@@ -37,11 +36,9 @@ it and move it into the design.
 **Editing**
 
 - *Place*, *Box fill* and *Box select* use the floor at y = 0 where nothing is under the mouse.
-- *Box fill* replaces what is in the box, but only in the grid it draws in: other groups stay as they are.
-  *Place* only fills cells in which nothing is seen.
 - Groups also snap when they are moved together with a parent.
 - Copies are placed next to the original, one voxel apart, because on top of it they could not be seen.
-- `Ctrl`+click and double-click go through the arrows of the gizmo to what is behind them.
+- A click with `Shift`, `Alt` or `Ctrl` and a double-click go through the arrows of the gizmo to what is behind them.
 - Undo keeps up to 512 MiB; the Stats panel shows how much is used.
 - Colours are shown and edited as they look on the screen, and stored linear.
 
@@ -61,7 +58,8 @@ it and move it into the design.
 
 ## Model files
 
-`.vxm`, format 2, little-endian. Undo uses the same encoding in memory.
+`.vxm`, format 2 (version 0.3), little-endian. Files of this format can still be read; the current one is described in
+the [v2.5 notes](v2.5-notes.md#files).
 
 | Bytes | Contents |
 |---|---|
@@ -74,7 +72,7 @@ it and move it into the design.
 A run is a length (variable: 7 bits per byte, lowest first) and a palette slot (1 byte). Cells go along x, then y,
 then z.
 
-Format 1 (versions before 0.3) had two more fields after the version: the size in cells (3 × 4) and the pivot (3 ×
+Format 1 (version 0.2) had two more fields after the version: the size in cells (3 × 4) and the pivot (3 ×
 4, signed), the cell at the position of the entity. Chunks were counted from the lowest corner. Reading it moves
 all cells by the pivot.
 
@@ -88,10 +86,10 @@ all cells by the pivot.
 | E2 | Launcher | Automatic: `editor`, `project`; by hand. The desktop's own folder dialog was not available |
 | E3 | Save and load | Automatic: `project` compares the World and the image, and damages files on purpose |
 | E4 | Prompt for unsaved changes | By hand; when there are any: `project`, `undo` |
-| E5 | Undo for every change | Automatic: `undo` with random commands, `editor` with a mixed session of 50 steps |
+| E5 | Undo for every change | Automatic: `undo` with random commands, `editor` with a long mixed session |
 | E6 | Several models | Automatic: `golden`, `render`, also with hundreds of overlapping groups |
 | E7, E8 | Selecting, move gizmo | Automatic: `editor`, `render`; by hand |
-| E9 | Models panel | Replaced by groups (ADR-0033). Automatic: `editor` groups, ungroups, opens, copies and moves with the mouse; by hand |
+| E9 | Models panel | Replaced by groups and the Blueprints panel (design v2.5 5). Automatic: `editor` groups, ungroups, opens, copies and moves with the mouse; by hand |
 | E10 | Brushes | Automatic: `editor`; by hand |
 | E11 | Material editor, make unique | Automatic: `editor`; by hand |
 | E12 | Transparency | Automatic: `render` compares glass with the formula, `golden` |
@@ -100,8 +98,7 @@ all cells by the pivot.
 | E15 | `.vox` import | Automatic: `vox`, with files built by hand after the format's description; by hand. On the laptop with a file from MagicaVoxel itself, `monu6` |
 | E16 | Changeable voxel size | Automatic: `project`, `render` (the image stays the same), `undo` |
 
-**Still open:** the performance target, 30 fps at 1080p with 20 models, has to be measured on the laptop with the
-RTX 4080. What speaks for it is in [perf.md](perf.md).
+The performance target of this design, 30 fps with 20 models, is replaced by the one in design v2.5 7.4.
 
 The checks of `.vox` files were also run on 25,000 damaged files for each of four seeds, with AddressSanitizer and
 UndefinedBehaviorSanitizer:

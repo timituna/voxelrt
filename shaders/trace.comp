@@ -40,8 +40,14 @@ vec3 highlight(vec3 radiance, Hit hit, float pixel) {
     const vec3 inCell = fract(hit.position);
     const vec3 border = min(inCell, 1.0 - inCell) + abs(hit.normal);
     const float line = hit.t * pixel * 1.2;
-    const bool onLine = line < 0.2 && min(border.x, min(border.y, border.z)) < line;
-    return mix(radiance, vec3(1.0, 0.36, 0.03), onLine ? 0.9 : 0.42);
+    const bool onLine = min(border.x, min(border.y, border.z)) < line;
+    const float lineStrength = mix(0.9, 0.42, smoothstep(0.06, 0.2, line)); // fades out with the distance
+    return mix(radiance, vec3(1.0, 0.36, 0.03), onLine ? lineStrength : 0.42);
+}
+
+// What is outside of the group that is being edited.
+vec3 dimmed(vec3 radiance) {
+    return mix(radiance, vec3(dot(radiance, vec3(0.2126, 0.7152, 0.0722))), 0.45) * 0.45;
 }
 
 void main() {
@@ -55,7 +61,9 @@ void main() {
     Hit first;
     vec3 radiance = sampleRadiance(ray, rng, found, first);
     if (uvec2(pixel) == frame.cursor) reportPick(found, first);
-    if (found && isSelected(first)) radiance = highlight(radiance, first, 2.0 * frame.tanHalfFovY / float(size.y));
+    const uint flags = found ? instances[first.instance].flags : scene.dimSky * kDimmed;
+    if ((flags & kHighlighted) != 0u) radiance = highlight(radiance, first, 2.0 * frame.tanHalfFovY / float(size.y));
+    if ((flags & kDimmed) != 0u) radiance = dimmed(radiance);
 
     // Running average over the samples since the last reset.
     if (frame.resetAccum == 0u) {
@@ -68,8 +76,8 @@ void main() {
 #ifdef VX_DEBUG_PRINTF
     // --debug-printf: extend as needed while debugging; this variant is never used otherwise.
     if (pixel == size / 2 && frame.sampleIndex == 0u) {
-        debugPrintfEXT("frame %u centre pixel: hit %d t %f slot %u radiance %v3f", frame.frameIndex, int(found),
-                       found ? first.t : -1.0, found ? first.slot : 0u, radiance);
+        debugPrintfEXT("frame %u centre pixel: hit %d t %f material %u radiance %v3f", frame.frameIndex, int(found),
+                       found ? first.t : -1.0, found ? first.material : 0u, radiance);
     }
 #endif
 }

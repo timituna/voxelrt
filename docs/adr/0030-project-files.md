@@ -15,5 +15,7 @@ never moves files. A full disk or a crash while writing leaves the previous save
   small project per version stays in `tests/projects` and is opened by a test.
 - Loading trusts nothing. A missing or damaged model becomes a placeholder that keeps its references and its
   file; an unknown material becomes Default. Both are listed for the user.
+- A project that was damaged when it was opened never loses files by saving: see
+  [damaged projects](../v2.5-notes.md#damaged-projects).
 - The model files use the encoder that undo uses ([layout](../v2-notes.md#model-files)).
 - The automatic copy in `.recovery/` is a complete project written by the same code.

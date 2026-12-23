@@ -2,6 +2,7 @@
 # Commands: it only ever gets a const World& (design 4.2).
 add_library(vx_editor STATIC
     actions.cpp
+    blueprints_panel.cpp
     camera_controller.cpp
     editor.cpp
     field_editor.cpp

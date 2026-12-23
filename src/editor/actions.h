@@ -3,9 +3,9 @@
 
 #include "core/cell_set.h"
 #include "core/raycast.h"
+#include "core/systems.h"
 #include "core/world.h"
 
-#include <map>
 #include <optional>
 #include <span>
 #include <string>
@@ -13,114 +13,107 @@
 
 namespace vx::editor {
 
-struct Plan { // what an action would do
-    std::vector<Command> commands;
-    Uuid created;        // the new entity or material, if there is one
-    std::string problem; // non-empty: it is not possible, and this is why
-};
-
 std::string quoted(const std::string& name);
 
-// ---- entities -----------------------------------------------------------------------------------
-// An entity with voxels, or with others that have some, is a group (ADR-0032).
-bool holdsActiveCamera(const World& world, Uuid entity); // it or one of its descendants
-bool isBelow(const World& world, Uuid entity, Uuid ancestor); // also true for the ancestor itself
-Uuid parentOf(const World& world, Uuid entity);
-std::vector<Command> deleteEntity(const World& world, Uuid entity); // with its descendants
-// With its descendants, below the same parent. Linked: the copies share their voxels with the originals.
-// Otherwise nothing that is done to one of them changes the other. Groups are placed next to the original.
-Plan duplicateEntity(const World& world, Uuid entity, bool linked);
-uint32_t nextOrder(const World& world, Uuid parent);       // after the last child
-std::string unusedEntityName(const World& world, const std::string& wanted);
+// ---- levels (design v2.5 3) -----------------------------------------------------------------------
+// Everything is edited on one level: the scene itself, or the open group. What is in a closed group belongs to
+// another level and is out of reach.
+struct Level {
+    Uuid group;           // the open group; null = the scene
+    Uuid owner;           // for commands: its definition; null = the scene
+    glm::ivec3 origin{0}; // where its cell (0, 0, 0) is in the world
+    const VoxelVolume* voxels = nullptr; // its own ones; valid until the World changes
 
-// A pose in front of the active camera, so that new things appear in view.
-Transform inFrontOfCamera(const World& world, float distance);
+    Uuid voxelEntity() const { return group.isNull() ? kLooseVoxels : group; }
+};
+std::optional<Level> levelOf(const World& world, Uuid group); // nullopt: there is no such group, or its file is missing
+std::vector<Uuid> membersOf(const World& world, const Level& level); // the entities directly on it, in order
+Uuid memberId(const Level& level, Uuid record); // the entity that shows a record of the level's owner
+Uuid groupAround(const World& world, Uuid entity); // null: it is in the scene itself
+// The member of the level that is or contains this entity. Null: it is on no lower level.
+Uuid memberWith(const World& world, const Level& level, Uuid entity);
 
-// Groups snap to whole voxels, and with them everything that has one below it (design v2 6.5).
-bool snapsToVoxels(const World& world, Uuid entity);
-// The entity's own Transform after moving it to this place in the world.
-Transform movedTo(const World& world, Uuid entity, glm::vec3 worldPosition);
+// What is selected; all of it is on one level.
+struct Selection {
+    CellSet cells;              // of the level's own voxels, in its own coordinates
+    std::vector<Uuid> entities; // members of the level, in no particular order
+
+    bool empty() const { return cells.empty() && entities.empty(); }
+    bool contains(Uuid entity) const;
+    bool operator==(const Selection&) const = default;
+};
+
+struct Plan { // what an action would do
+    std::vector<Command> commands;
+    std::string problem;     // non-empty: it is not possible, and this is why
+    Selection result;        // what should be selected afterwards
+    MaterialNumber material = kAir; // the new one, if there is one
+};
 
 // ---- voxels in the world --------------------------------------------------------------------------
-// All of these use the cells of the world. An entity's own cells are `origin` lower.
-struct PlacedVoxels {
-    Uuid entity, model;
-    const VoxelModel* voxels = nullptr;
-    glm::ivec3 origin{0};
-    CellBox box; // of everything solid; empty if there is nothing
+struct VisibleVolume : PlacedVolume {
+    CellBox box; // in the world, of everything solid
 };
-std::optional<PlacedVoxels> placedVoxels(const World& world, Uuid entity); // also hidden ones
-// Everything that is shown, in the order of the renderer: where several have a voxel in the same cell, the
-// first one is seen. `front` comes first, the loose voxels last.
-std::vector<PlacedVoxels> visibleVoxels(const World& world, Uuid front);
-std::optional<CellBox> boundsOf(const World& world, Uuid entity); // with everything below it
-std::optional<CellBox> boundsOfScene(const World& world);
+std::vector<VisibleVolume> visibleVolumes(const World& world, Uuid openGroup); // lowest priority first; without empty ones
 
 struct SceneHit {
     Uuid entity;
-    glm::ivec3 cell{0}, normal{0};
+    glm::ivec3 cell{0}, normal{0}; // of the world
     float distance = 0.0f;
 };
-std::optional<SceneHit> raycast(std::span<const PlacedVoxels> voxels, const Ray& ray);
-const PlacedVoxels* seenAt(std::span<const PlacedVoxels> voxels, glm::ivec3 cell); // nullptr: nothing is there
+std::optional<SceneHit> raycast(std::span<const VisibleVolume> volumes, const Ray& ray);
+const VisibleVolume* seenAt(std::span<const VisibleVolume> volumes, glm::ivec3 cell); // nullptr: nothing is there
 
-// Collects changes to the voxels of any number of entities. Creates what is missing on the way: palette
-// slots, and the voxel model of a group that had no voxels so far.
-class VoxelChanges {
-public:
-    explicit VoxelChanges(const World& world) : world_(world) {}
+std::optional<CellBox> boundsOf(const World& world, Uuid entity); // with everything in it, also what is hidden
+std::optional<CellBox> boundsOf(const World& world, const Level& level, const Selection& selection); // in the world
+std::optional<CellBox> boundsOfContents(const World& world, Uuid definition); // in its own coordinates, with inner groups
+std::optional<CellBox> boundsOfScene(const World& world);
+// What a box select finds: voxels of the level, and what is completely inside the box. Nothing that is hidden.
+Selection selectionIn(const World& world, const Level& level, const CellBox& box);
+// The part of this movement that keeps the box inside the world.
+glm::ivec3 movementWithinWorld(const CellBox& box, glm::ivec3 movement);
 
-    // `length` cells along +x. False if that is not possible; problem() then says why.
-    bool set(Uuid entity, glm::ivec3 cell, Uuid material, int length = 1);
-    bool erase(Uuid entity, glm::ivec3 cell, int length = 1);
+EditVolume setCells(const World& world, Uuid owner, const CellSet& cells, MaterialNumber material);
+// The contents of `cells`, as a volume that stands `offset` cells farther.
+VoxelVolume copyOf(const VoxelVolume& volume, const CellSet& cells, glm::ivec3 offset = {});
 
-    bool empty() const { return edits_.empty(); }
-    const std::string& problem() const { return problem_; }
-    std::vector<Command> take();
+// ---- entities ---------------------------------------------------------------------------------------
+bool isGroup(const World& world, Uuid entity);
+std::string unusedEntityName(const World& world, const std::string& wanted);
+Transform inFrontOfCamera(const World& world, const Level& level, float distance); // so that new things appear in view
+Plan addEntity(const World& world, const Level& level, const std::string& name, std::vector<AnyComponent> components);
+Plan renameEntity(const World& world, Uuid entity, const std::string& name);
+// To another place in the order or into another group (null = the scene), where they stay where they are in the
+// world. `index` counts all entities that are there now.
+Plan moveInTree(const World& world, std::span<const Uuid> entities, Uuid group, uint32_t index);
 
-private:
-    struct Target {
-        glm::ivec3 origin{0};
-        Uuid model;
-    };
-    struct Palette {
-        std::map<Uuid, uint8_t> slots; // by material
-        std::array<bool, gpu::kPaletteSize> taken{};
-    };
-    Target* targetFor(Uuid entity);
-    bool add(const Target& target, glm::ivec3 cell, uint8_t slot, int length);
+// ---- groups (design v2.5 5) -------------------------------------------------------------------------
+Plan groupSelection(const World& world, const Level& level, const Selection& selection);
+Plan addToGroup(const World& world, const Level& level, const Selection& selection, Uuid group);
+Plan takeOut(const World& world, const Level& level, const Selection& selection); // of the open group, one level up
+Plan ungroup(const World& world, const Level& level, std::span<const Uuid> groups);
+Plan deleteSelection(const World& world, const Level& level, const Selection& selection);
+// The selected entities only: copied voxels float first, see Editor. Linked: the copies share their contents with
+// the originals. Otherwise nothing that is done to one of them changes the other.
+Plan duplicateEntities(const World& world, const Level& level, const Selection& selection, bool linked);
+glm::ivec3 besideIt(const World& world, const Level& level, const Selection& selection); // where its copy goes, relative to it
 
-    const World& world_;
-    std::map<Uuid, Target> targets_;       // by entity; linked copies share the rest
-    std::map<Uuid, Palette> palettes_;     // by model
-    std::vector<Command> before_;          // what has to exist first
-    std::map<Uuid, SetVoxels> edits_;      // by model
-    std::string problem_;
+std::size_t linkedCopies(const World& world, Uuid definition); // everything in the scene that shows it
+bool isShared(const World& world, Uuid group); // it, or a group in it, has the same contents as something outside of it
+Plan makeIndependent(const World& world, std::span<const Uuid> groups);
+
+// ---- blueprints (design v2.5 5.2) -------------------------------------------------------------------
+struct Blueprint { // a definition with linked copies, or one that was saved
+    Uuid id;
+    std::string name;
+    std::size_t uses = 0; // by the scene and by other definitions
+    bool isSaved = false, isMissing = false;
 };
+std::vector<Blueprint> blueprints(const World& world); // by name
+Plan placeBlueprint(const World& world, const Level& level, Uuid definition, glm::ivec3 position); // in the world
+Plan deleteBlueprint(const World& world, Uuid definition, bool deleteCopies); // or make them independent
 
-// ---- groups -------------------------------------------------------------------------------------
-struct VoxelSelection { // some voxels of one entity
-    Uuid entity;
-    CellSet cells;         // of the entity
-    uint64_t revision = 0; // changes with the cells
-};
-
-// What a click on a voxel of `hit` selects while `open` is open: the outermost group that contains it.
-// Null: that is not in the open group at all.
-Uuid groupToSelect(const World& world, Uuid hit, Uuid open);
-
-Plan groupVoxels(const World& world, const VoxelSelection& selection, bool keepOriginals = false); // into a new group
-Plan moveVoxels(const World& world, const VoxelSelection& selection, Uuid to);           // into another group or kLooseVoxels
-Plan shiftVoxels(const World& world, const VoxelSelection& selection, glm::ivec3 offset); // they replace what is there
-Plan paintVoxels(const World& world, const VoxelSelection& selection, Uuid material);
-Plan eraseVoxels(const World& world, const VoxelSelection& selection);
-// Gives the voxels to the group above, or to the loose voxels, and moves the groups inside it one level up.
-Plan ungroup(const World& world, Uuid entity);
-
-std::size_t linkedCopies(const World& world, Uuid entity); // others that share its voxels
-Plan makeIndependent(const World& world, Uuid entity);     // gives it voxels of its own
-
-// ---- the sun ------------------------------------------------------------------------------------
+// ---- the sun ------------------------------------------------------------------------------------------
 // It has a direction and no position. Where it stands in the sky, in degrees: `direction` clockwise from -z
 // as seen from above, `height` above the horizon.
 struct SunAngles {
@@ -128,15 +121,14 @@ struct SunAngles {
 };
 SunAngles sunAngles(glm::vec3 towardsSun);
 glm::vec3 towardsSun(SunAngles angles);
-glm::quat sunRotation(SunAngles angles); // in the world; never tilted sideways
-Transform sunTurnedTo(const World& world, Uuid sun, SunAngles angles);
+glm::quat sunRotation(SunAngles angles); // never tilted sideways
 
-// ---- materials ----------------------------------------------------------------------------------
+// ---- materials ----------------------------------------------------------------------------------------
 std::string unusedMaterialName(const World& world, const std::string& wanted);
-Plan duplicateMaterial(const World& world, Uuid material);
-std::vector<Command> deleteMaterial(const World& world, Uuid material); // palettes switch to Default
-// A copy of the material, for all voxels of an entity or for the selected ones that have it (design v2 4.2).
-Plan makeMaterialUnique(const World& world, Uuid entity, Uuid material);
-Plan makeMaterialUnique(const World& world, const VoxelSelection& selection, Uuid material);
+Plan newMaterial(const World& world);
+Plan duplicateMaterial(const World& world, MaterialNumber material);
+Plan deleteMaterial(const World& world, MaterialNumber material); // its voxels get the Default material
+// A copy of the material for the voxels of a volume that have it, or only for these cells (design v2.5 6.2).
+Plan makeMaterialUnique(const World& world, Uuid owner, MaterialNumber material, const CellSet* cells = nullptr);
 
 } // namespace vx::editor

@@ -7,17 +7,16 @@
   #include <cstdint>
   #include <glm/glm.hpp>
   namespace vx::gpu {
-  using vec2 = glm::vec2; using vec3 = glm::vec3; using vec4 = glm::vec4; using ivec3 = glm::ivec3;
+  using vec2 = glm::vec2; using vec3 = glm::vec3; using vec4 = glm::vec4; using ivec3 = glm::ivec3; using mat4 = glm::mat4;
   using uvec2 = glm::uvec2; using uvec3 = glm::uvec3; using uint = std::uint32_t;
   #define VX_CONST inline constexpr
 #else
   #define VX_CONST const
 #endif
 
-VX_CONST uint kPaletteSize    = 256u;  // slots per model; slot 0 is air
-VX_CONST uint kMaxMaterials   = 1024u; // per project
 VX_CONST uint kChunk          = 32u;   // edge of a chunk, in cells: what is stored, uploaded and skipped as one
 VX_CONST uint kBrick          = 8u;    // edge of a brick, in cells: what is skipped inside a chunk
+VX_CONST uint kRegion         = 8u;    // edge of a region, in chunks: what is skipped where nothing is
 VX_CONST uint kMaxPointLights = 4u;
 VX_CONST uint kMaxInstances   = 4096u; // visible groups
 VX_CONST uint kLocalSize      = 8u;
@@ -37,17 +36,25 @@ struct Scene {                         // uniform buffer
     vec3 skyTop;       float ambient;
     vec3 skyBottom;    uint  maxSteps;
     uint nodeCount;    uint  maxTransparentSurfaces;
-    uint selectedInstance; uint _r0;   // whose selected cells are highlighted; kNone = nobody's
+    uint dimSky;       uint  _r0;      // while a group is open, everything outside of it is dimmed
 };
 
-// One visible group of voxels. All cells of all groups lie on the grid of the world, so where two of them
-// share a face, rays reach both at exactly the same distance.
-struct Instance {
-    ivec3 origin;    uint palette;     // the world cell of its cell (0, 0, 0); first entry in palettes[]
-    ivec3 lo;        uint table;       // everything solid lies in the world cells [lo, hi); first entry in chunkTable[]
-    ivec3 hi;        uint _r0;
-    ivec3 tableLo;   uint _r1;         // the table covers tableSize chunks from this one on
-    uvec3 tableSize; uint _r2;
+// Where a volume's chunks are (design v2.5 7.1). Its directory has an entry for every region of kRegion^3 chunks in its
+// bounds: 0 = there is nothing, anything else = where the region's page begins, in the same buffer. A page has an entry
+// for each chunk: 0 = there is nothing, kUniform | m = all of it is material m, anything else = one more than the slot
+// in the pool. So voxels that are far apart cost no more than voxels that are close together.
+VX_CONST uint kUniform        = 0x80000000u;
+
+VX_CONST uint kDimmed         = 1u;    // outside of the group that is being edited
+VX_CONST uint kHighlighted    = 2u;    // selected
+
+// One visible volume: a group or the loose voxels. All cells lie on the grid of the world, so where two of them
+// share a face, rays reach both at exactly the same distance; the higher priority is seen then.
+struct VolumeInstance {                // 176 B
+    mat4  localFromWorld; mat4 worldFromLocal;  // so far only translations by whole cells
+    ivec3 regionMin;      uint directory;       // where it begins; it covers regionDims regions from this one on
+    uvec3 regionDims;     uint priority;
+    uint  flags;          uint _r0; uint _r1; uint _r2;
 };
 
 // The instances' boxes as a tree in depth-first order. `next` is the node after everything below this one.
@@ -57,7 +64,7 @@ struct Node {
 };
 
 struct PickResult {                    // what the ray through the cursor pixel hit first
-    ivec3 voxel; uint face;            // face = 2 * axis + (1 if the normal points up the axis)
+    ivec3 cell; uint face;             // of the world; face = 2 * axis + (1 if the normal points up the axis)
     uint  instance; uint hit;
 };
 
@@ -73,9 +80,9 @@ struct Frame {                         // push constants, 96 B
 #ifdef __cplusplus
   static_assert(sizeof(Material) == 32 && sizeof(PointLight) == 32);
   static_assert(sizeof(Scene) == 80);
-  static_assert(sizeof(Instance) == 80 && sizeof(Node) == 32 && sizeof(PickResult) == 24);
+  static_assert(sizeof(VolumeInstance) == 176 && sizeof(Node) == 32 && sizeof(PickResult) == 24);
   static_assert(sizeof(Frame) == 96);
-  static_assert(kChunk % kBrick == 0);
+  static_assert(kChunk == 32 && kBrick == 8 && kRegion == 8); // the shader shifts by their logarithms
   }  // namespace vx::gpu
 #endif
 #endif

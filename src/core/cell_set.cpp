@@ -18,10 +18,14 @@ uint32_t rowMask(int begin, int end) { // bits begin .. end - 1
     return upTo & ~((1u << begin) - 1u);
 }
 
-// One bit per cell for which f(palette slot) holds.
+// One bit per cell for which f(material) holds.
 template <class F> CellSet::Bits bitsWhere(const Chunk& chunk, F&& f) {
     CellSet::Bits bits{};
-    const uint8_t* at = chunk.cells.data();
+    if (chunk.cells.empty()) {
+        bits.fill(f(chunk.uniform) ? ~0u : 0u);
+        return bits;
+    }
+    const MaterialNumber* at = chunk.cells.data();
     for (uint32_t& row : bits)
         for (int x = 0; x < kSide; ++x, ++at) row |= uint32_t(f(*at)) << x;
     return bits;
@@ -80,6 +84,21 @@ void CellSet::add(glm::ivec3 cell, int length) {
     }
 }
 
+void CellSet::add(const CellBox& box) {
+    if (box.isEmpty()) return;
+    const ChunkCoord first = chunkOf(box.lo), last = chunkOf(box.hi - 1);
+    ChunkCoord coord;
+    for (coord.x = first.x; coord.x <= last.x; ++coord.x)
+        for (coord.y = first.y; coord.y <= last.y; ++coord.y)
+            for (coord.z = first.z; coord.z <= last.z; ++coord.z) {
+                const glm::ivec3 lo = glm::max(box.lo - firstCell(coord), 0), hi = glm::min(box.hi - firstCell(coord), kSide);
+                Bits& bits = chunks_[coord];
+                const uint32_t mask = rowMask(lo.x, hi.x);
+                for (int z = lo.z; z < hi.z; ++z)
+                    for (int y = lo.y; y < hi.y; ++y) bits[std::size_t(y + kSide * z)] |= mask;
+            }
+}
+
 void CellSet::add(const CellSet& other) {
     for (const auto& [coord, bits] : other.chunks_) {
         const auto [mine, isNew] = chunks_.try_emplace(coord, bits);
@@ -115,33 +134,44 @@ std::optional<CellBox> CellSet::bounds() const {
 
 CellSet CellSet::movedBy(glm::ivec3 offset) const {
     CellSet moved;
+    if (glm::all(glm::equal(offset & (kSide - 1), glm::ivec3(0)))) { // whole chunks
+        const ChunkCoord by = chunkOf(offset);
+        for (const auto& [coord, bits] : chunks_) moved.chunks_.emplace(ChunkCoord{coord.x + by.x, coord.y + by.y, coord.z + by.z}, bits);
+        return moved;
+    }
     forEachRun([&](glm::ivec3 cell, int length) { moved.add(cell + offset, length); });
     return moved;
 }
 
-CellSet solidCells(const VoxelModel& model, CellBox box) {
+CellSet solidCells(const VoxelVolume& volume, CellBox box) {
     CellSet cells;
-    if (glm::any(glm::lessThanEqual(box.hi, box.lo))) return cells;
-    for (const auto& [coord, chunk] : model.chunks) {
+    if (box.isEmpty()) return cells;
+    for (const auto& [coord, chunk] : volume.chunks) {
         const glm::ivec3 base = firstCell(coord);
-        const glm::ivec3 lo = glm::max(box.lo - base, glm::ivec3(chunk.lo)), hi = glm::min(box.hi - base, glm::ivec3(chunk.hi));
-        for (int z = lo.z; z < hi.z && lo.x < hi.x; ++z)
-            for (int y = lo.y; y < hi.y; ++y)
-                for (int x = lo.x; x < hi.x;) {
-                    const uint8_t* row = &chunk.cells[std::size_t(kSide) * std::size_t(y + kSide * z)];
+        const CellBox part{glm::max(box.lo - base, glm::ivec3(chunk.lo)), glm::min(box.hi - base, glm::ivec3(chunk.hi))};
+        if (part.isEmpty()) continue;
+        if (chunk.filled == uint32_t((chunk.hi.x - chunk.lo.x) * (chunk.hi.y - chunk.lo.y) * (chunk.hi.z - chunk.lo.z))) {
+            cells.add(part.movedBy(base)); // no holes
+            continue;
+        }
+        for (int z = part.lo.z; z < part.hi.z; ++z)
+            for (int y = part.lo.y; y < part.hi.y; ++y) {
+                const MaterialNumber* row = &chunk.cells[std::size_t(kSide) * std::size_t(y + kSide * z)]; // a uniform chunk has no holes
+                for (int x = part.lo.x; x < part.hi.x;) {
                     const int start = x;
-                    while (x < hi.x && row[x] != 0) ++x;
+                    while (x < part.hi.x && row[x] != kAir) ++x;
                     if (x > start) cells.add(base + glm::ivec3(start, y, z), x - start);
                     else ++x;
                 }
+            }
     }
     return cells;
 }
 
-CellSet connectedCells(const VoxelModel& model, glm::ivec3 start, bool sameSlot) {
+CellSet connectedCells(const VoxelVolume& volume, glm::ivec3 start, bool sameMaterial) {
     CellSet result;
-    const uint8_t slot = cellAt(model, start);
-    if (slot == 0) return result;
+    const MaterialNumber material = cellAt(volume, start);
+    if (material == kAir) return result;
     result.add(start);
 
     std::map<ChunkCoord, CellSet::Bits> allowed; // of the chunks that were reached
@@ -149,9 +179,9 @@ CellSet connectedCells(const VoxelModel& model, glm::ivec3 start, bool sameSlot)
     const auto allowedIn = [&](ChunkCoord coord) -> const CellSet::Bits* {
         const auto known = allowed.find(coord);
         if (known != allowed.end()) return &known->second;
-        const auto chunk = model.chunks.find(coord);
-        if (chunk == model.chunks.end()) return nullptr;
-        return &allowed.emplace(coord, bitsWhere(chunk->second, [&](uint8_t s) { return sameSlot ? s == slot : s != 0; })).first->second;
+        const auto chunk = volume.chunks.find(coord);
+        if (chunk == volume.chunks.end()) return nullptr;
+        return &allowed.emplace(coord, bitsWhere(chunk->second, [&](MaterialNumber m) { return sameMaterial ? m == material : m != kAir; })).first->second;
     };
     while (!waiting.empty()) {
         const ChunkCoord coord = *waiting.begin();
@@ -192,25 +222,18 @@ CellSet connectedCells(const VoxelModel& model, glm::ivec3 start, bool sameSlot)
     return result;
 }
 
-CellSet cellsWithSlot(const VoxelModel& model, uint8_t slot) {
-    CellSet cells;
-    for (const VoxelRun& run : allRuns(model))
-        if (run.material == slot) cells.add({run.x, run.y, run.z}, run.length);
-    return cells;
-}
-
-std::vector<VoxelRun> runsIn(const VoxelModel& model, const CellSet& cells) {
+std::vector<VoxelRun> runsIn(const VoxelVolume& volume, const CellSet& cells) {
     std::vector<VoxelRun> runs;
     cells.forEachRun([&](glm::ivec3 first, int length) {
-        const auto chunk = model.chunks.find(chunkOf(first)); // a run stays within one chunk
-        if (chunk == model.chunks.end()) return;
-        const uint8_t* row = &chunk->second.cells[indexInChunk(first)];
+        const auto chunk = volume.chunks.find(chunkOf(first)); // a run stays within one chunk
+        if (chunk == volume.chunks.end()) return;
+        const uint32_t row = indexInChunk(first);
         for (int i = 0; i < length;) {
-            const uint8_t slot = row[i];
+            const MaterialNumber material = chunk->second.at(row + uint32_t(i));
             const int start = i++;
-            if (slot == 0) continue;
-            while (i < length && row[i] == slot) ++i;
-            runs.push_back(runAt(first + glm::ivec3(start, 0, 0), slot, i - start));
+            if (material == kAir) continue;
+            while (i < length && chunk->second.at(row + uint32_t(i)) == material) ++i;
+            runs.push_back(runAt(first + glm::ivec3(start, 0, 0), material, i - start));
         }
     });
     return runs;

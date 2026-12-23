@@ -38,7 +38,12 @@ std::vector<std::byte> readFile(const std::filesystem::path& file) {
     if (!std::filesystem::is_regular_file(file, error)) fail("open", file, "no such file");
     std::ifstream stream(file, std::ios::binary | std::ios::ate);
     if (!stream) fail("open", file);
-    std::vector<std::byte> bytes(static_cast<std::size_t>(stream.tellg()));
+    std::vector<std::byte> bytes;
+    try {
+        bytes.resize(static_cast<std::size_t>(stream.tellg()));
+    } catch (const std::exception&) {
+        fail("read", file, "it is too large for the memory");
+    }
     stream.seekg(0);
     stream.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
     if (!stream) fail("read", file);

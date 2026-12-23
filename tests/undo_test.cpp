@@ -9,7 +9,7 @@ namespace {
 struct Fixture {
     World world;
     UndoStack history;
-    Uuid model = addModel(world);
+    Uuid group = addDefinition(world);
     Uuid entity = addEntity(world, "thing", {Transform{}});
 
     void perform(Edit edit) {
@@ -65,11 +65,20 @@ VX_TEST("undo.a_gesture_is_one_step") {
     for (int i = 0; i < 4; ++i) f.history.undo(f.world);
     CHECK(capture(f.world) == start);
 
-    // A stroke: many voxel edits, some over the same cells.
-    for (int i = 0; i < 30; ++i) f.perform({"Paint", {SetVoxels{f.model, {runAt({i, 0, 0}, 1u + uint32_t(i) % 3, 5)}}}, 9, true});
-    CHECK(f.history.stepCount() == 1 && f.history.undoName() == "Paint");
+    // A stroke: many voxel edits, some over the same cells. The old contents of a chunk are kept once.
+    std::size_t before = 0;
+    for (int i = 0; i < 300; ++i) {
+        const Uuid owner = i % 2 ? f.group : Uuid{};
+        f.perform({"Paint", {voxelEdit(f.world, owner, std::vector{runAt({i / 2, (i / 7) % 40, 0}, i % 3 ? 1u : 0u, 5)}), SetVoxelSize{0.1f + float(i)}}, 9, true});
+        if (i == 150) before = f.history.memoryUsed();
+    }
+    CHECK(f.history.stepCount() == 1 && f.history.undoName() == "Paint" && f.history.memoryUsed() < before + 2000);
+    const WorldState painted = capture(f.world);
     f.history.undo(f.world);
     CHECK(capture(f.world) == start);
+    f.history.redo(f.world);
+    CHECK(capture(f.world) == painted);
+    f.history.undo(f.world);
 
     // After an undo the same gesture must not continue the old step.
     f.move(1, 10);
@@ -86,7 +95,7 @@ VX_TEST("undo.new_edits_drop_the_redo_steps") {
     f.move(2, 0);
     f.history.undo(f.world);
     CHECK(f.history.canRedo());
-    f.perform({"Rename", {RenameAsset{f.model, "x"}}, 0, true});
+    f.perform({"Rename", {RenameAsset{f.group, "x"}}, 0, true});
     CHECK(!f.history.canRedo() && f.history.stepCount() == 2 && f.history.undoName() == "Rename");
 }
 
@@ -103,7 +112,7 @@ VX_TEST("undo.rejected_edits_leave_no_trace") {
     Fixture f;
     const WorldState start = capture(f.world);
     const std::string error = f.history.perform(
-        f.world, {"Bad", {RenameAsset{f.model, "changed"}, SetVoxels{f.model, {{0, 0, 0, 1}}}, DestroyEntity{generateUuid()}}, 0, true});
+        f.world, {"Bad", {RenameAsset{f.group, "changed"}, voxelEdit(f.world, f.group, std::vector{runAt({0, 0, 0}, 1)}), DestroyEntity{generateUuid()}}, 0, true});
     CHECK(!error.empty() && capture(f.world) == start && f.history.stepCount() == 0 && !f.history.hasUnsavedChanges());
 }
 
@@ -133,16 +142,83 @@ VX_TEST("undo.knows_whether_there_are_unsaved_changes") {
 
 VX_TEST("undo.memory_is_limited") {
     World world;
-    const Uuid model = addModel(world);
-    UndoStack history(200'000);
+    for (int i = 0; i < 9; ++i) addMaterial(world, "m");
+    UndoStack history(2'000'000);
     for (int step = 0; step < 100; ++step) {
-        SetVoxels noise{model, {}};
-        for (int i = 0; i < 2000; ++i) noise.runs.push_back(runAt({i % 64, i / 64, step % 64}, uint32_t(1 + (i + step) % 9)));
-        CHECK(history.perform(world, {"Noise", {noise}, 0, true}).empty());
-        CHECK(history.memoryUsed() <= 200'000 || history.stepCount() == 1);
+        std::vector<VoxelRun> noise;
+        for (int i = 0; i < 2000; ++i) noise.push_back(runAt({i % 64, i / 64, step % 64}, uint32_t(1 + (i + step) % 9)));
+        CHECK(history.perform(world, {"Noise", {voxelEdit(world, {}, noise)}, 0, true}).empty());
+        CHECK(history.memoryUsed() <= 2'000'000 || history.stepCount() == 1);
     }
     CHECK(history.stepCount() > 1 && history.stepCount() < 100);
     while (history.canUndo()) history.undo(world); // the steps that are left still work
     while (history.canRedo()) history.redo(world);
-    CHECK(countSolidCells(modelOf(world, model)) == 64u * 2000u);
+    CHECK(countVoxels(world.looseVoxels()) == 64u * 2000u);
+}
+
+VX_TEST("undo.deleted_groups_leave_the_memory") {
+    World world;
+    for (int i = 0; i < 9; ++i) addMaterial(world, "m");
+    const auto noise = [](uint32_t seed) {
+        VoxelVolume volume;
+        std::vector<VoxelRun> runs;
+        std::mt19937 rng(seed);
+        for (int i = 0; i < 9000; ++i) runs.push_back(runAt({int(rng() % 64), int(rng() % 64), int(rng() % 64)}, uint32_t(1 + rng() % 9)));
+        applyRuns(volume, runs);
+        return volume;
+    };
+    const Uuid inner = addDefinition(world, noise(1)), outer = addDefinition(world, noise(2)), kept = addDefinition(world, noise(3));
+    addGroup(world, inner, {}, outer);
+    const Uuid first = addGroup(world, outer), second = addGroup(world, outer), other = addGroup(world, kept);
+    mustApply(world, SaveBlueprint{kept, true});
+    UndoStack history(1'000'000);
+    const auto perform = [&](Command command) { CHECK(history.perform(world, {"Edit", {std::move(command)}, 0, true}).empty()); };
+    const WorldState start = capture(world);
+
+    perform(DestroyEntity{first}); // a linked copy is left
+    CHECK(world.assets().groups.count() == 3 && world.mixedChunks() == 24);
+    perform(DestroyEntity{second});
+    CHECK(world.assets().groups.count() == 1 && world.mixedChunks() == 8); // the group inside went with it
+    CHECK(history.memoryUsed() > 2 * 9000 && history.memoryUsed() < 200'000); // the history has them, compressed
+    perform(DestroyEntity{other});
+    CHECK(world.assets().groups.count() == 1); // a blueprint
+    perform(SaveBlueprint{kept, false});
+    CHECK(world.assets().groups.count() == 0 && world.mixedChunks() == 0);
+    const WorldState empty = capture(world);
+    for (int i = 0; i < 2; ++i) {
+        while (history.canUndo()) history.undo(world);
+        CHECK(capture(world) == start);
+        while (history.canRedo()) history.redo(world);
+        CHECK(capture(world) == empty);
+    }
+
+    // However many groups come and go, the memory limit of the history holds for all of it.
+    for (uint32_t i = 0; i < 40; ++i) {
+        const Uuid definition = generateUuid(), group = generateUuid();
+        CHECK(history.perform(world, {"Add", {CreateDefinition{definition, "g", encodeVolume(noise(i)), {}}, CreateEntity{group, {Name{"g"}, GroupRef{definition}}}}, 0, true}).empty());
+        perform(DestroyEntity{group});
+        CHECK(world.assets().groups.count() == 0 && world.mixedChunks() == 0 && history.memoryUsed() <= 1'000'000);
+    }
+    while (history.canUndo()) history.undo(world);
+    CHECK(definitionsInUse(world).size() == world.assets().groups.count());
+}
+
+VX_TEST("undo.edits_that_do_not_fit_on_the_gpu_are_refused") { // design v2.5 7.1
+    Fixture f;
+    f.history.setChunkLimit(3);
+    const auto speck = [&](Uuid owner, int chunk, uint32_t material = 1) { return voxelEdit(f.world, owner, std::vector{runAt({chunk * 32, 0, 0}, material)}); };
+    f.perform({"Draw", {speck({}, 0), speck({}, 1)}, 0, true});
+    f.perform({"Draw", {speck(f.group, 0), speck(f.group, 1)}, 0, true}); // nothing shows this group, so it does not count
+    f.perform({"Draw", {speck({}, 2)}, 0, true});
+    const WorldState full = capture(f.world);
+    CHECK(!f.history.perform(f.world, {"Draw", {speck({}, 3)}, 0, true}).empty() && capture(f.world) == full);
+    CHECK(!f.history.perform(f.world, {"Place", {CreateEntity{generateUuid(), {Name{"g"}, GroupRef{f.group}}}, speck({}, 9)}, 0, true}).empty());
+    CHECK(capture(f.world) == full);
+    CellSet solid;
+    solid.add(CellBox{{0, 64, 0}, {320, 96, 320}});
+    VolumeDraft draft(&f.world.looseVoxels());
+    draft.set(solid, 1);
+    f.perform({"Fill", {EditVolume{{}, draft.changes()}}, 0, true}); // chunks of one material need no room
+    f.perform({"Erase", {speck({}, 0, 0)}, 0, true});
+    f.perform({"Draw", {speck({}, 3)}, 0, true});
 }

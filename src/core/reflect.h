@@ -16,17 +16,13 @@ namespace vx {
 template <class V> void visit(Name& c, V& v) {
     v("value", c.value);
 }
-template <class V> void visit(Hierarchy& c, V& v) {
-    v("parent", c.parent, EntityRef{});
-    v("order", c.order);
-}
 template <class V> void visit(Transform& c, V& v) {
     v("position", c.position);
     v("rotation", c.rotation);
 }
 template <class V> void visit(Disabled&, V&) {}
-template <class V> void visit(VoxelModelRef& c, V& v) {
-    v("model", c.model, AssetRef{});
+template <class V> void visit(GroupRef& c, V& v) {
+    v("definition", c.definition, AssetRef{});
 }
 template <class V> void visit(Camera& c, V& v) {
     v("fovY", c.fovY, Angle{0.0175f, 3.0f});
@@ -61,10 +57,9 @@ template <class V> void visit(MaterialAsset& m, V& v) {
 // ---- names --------------------------------------------------------------------------------------
 template <class T> constexpr std::string_view componentName() = delete;
 template <> constexpr std::string_view componentName<Name>() { return "Name"; }
-template <> constexpr std::string_view componentName<Hierarchy>() { return "Hierarchy"; }
 template <> constexpr std::string_view componentName<Transform>() { return "Transform"; }
 template <> constexpr std::string_view componentName<Disabled>() { return "Disabled"; }
-template <> constexpr std::string_view componentName<VoxelModelRef>() { return "VoxelModelRef"; }
+template <> constexpr std::string_view componentName<GroupRef>() { return "GroupRef"; }
 template <> constexpr std::string_view componentName<Camera>() { return "Camera"; }
 template <> constexpr std::string_view componentName<ActiveCamera>() { return "ActiveCamera"; }
 template <> constexpr std::string_view componentName<SunLight>() { return "SunLight"; }

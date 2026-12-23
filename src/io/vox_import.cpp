@@ -1,8 +1,8 @@
 // MagicaVoxel's z points up, ours is y: (x, y, z) becomes (x, z, -y). Its objects can be rotated and ours
-// cannot, so every rotation of a model that occurs becomes a model of its own.
+// cannot, so every rotation of a model that occurs becomes a definition of its own.
 #include "io/vox_import.h"
 
-#include "core/model_codec.h"
+#include "core/volume_codec.h"
 #include "core/voxel_ops.h"
 #include "io/files.h"
 
@@ -11,10 +11,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <format>
-#include <limits>
 #include <map>
 #include <memory>
 #include <new>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <unordered_map>
@@ -206,7 +206,7 @@ private:
 
 std::unordered_map<void*, std::size_t> g_blocks;
 std::size_t g_allocated = 0;
-constexpr std::size_t kMostMemory = std::size_t(4) << 30;
+constexpr std::size_t kMostMemory = kMostMixedChunks * kChunkCells; // one byte per cell
 
 void* allocate(std::size_t size) {
     if (g_allocated + size > kMostMemory) throw std::runtime_error("the scene is too large");
@@ -267,22 +267,22 @@ Placement placementOf(const ogt_vox_transform& t) {
 }
 
 // The voxels around the point that the file rotates and positions, turned.
-VoxelModel rotated(const ogt_vox_model& source, const Rotation& rotation) {
+VoxelVolume rotated(const ogt_vox_model& source, const Rotation& rotation) {
     const glm::ivec3 size(source.size_x, source.size_y, source.size_z);
     const glm::ivec3 center = size / 2;
     // A cell reaches from its corner to the next one; in our space, the lower of the two is the corner.
     const glm::ivec3 first = glm::min(rotation * (-center), rotation * (1 - center));
-    VoxelModel model;
+    VoxelVolume volume;
     std::size_t i = 0;
     for (int z = 0; z < size.z; ++z)
         for (int y = 0; y < size.y; ++y)
             for (int x = 0; x < size.x; ++x, ++i) {
                 if (source.voxel_data[i] == 0) continue;
                 const glm::ivec3 cell = first + rotation * glm::ivec3(x, y, z);
-                model.chunks[chunkOf(cell)].cells[indexInChunk(cell)] = source.voxel_data[i];
+                writableCells(volume.chunks[chunkOf(cell)])[indexInChunk(cell)] = source.voxel_data[i];
             }
-    rebuildDerived(model);
-    return model;
+    rebuildDerived(volume);
+    return volume;
 }
 
 float linear(uint8_t srgb) {
@@ -325,22 +325,25 @@ bool isHidden(const ogt_vox_scene& scene, const ogt_vox_instance& instance) {
 
 } // namespace
 
-VoxImport importVox(std::span<const std::byte> bytes, const std::string& name, uint32_t rootOrder) {
+VoxImport importVox(std::span<const std::byte> bytes, const std::string& name, const World& world, std::size_t mostMixed) {
     const std::vector<uint8_t> checked = Checker().run(bytes);
     const VoxScene scene(checked);
     if (!scene.get() || scene->num_instances == 0) throw std::runtime_error("the file contains no voxels");
 
     VoxImport result;
-    std::vector<Command> entities;
-    std::array<Uuid, gpu::kPaletteSize> materials{};
+    std::vector<Command> definitions;
+    std::vector<MaterialNumber> numbers(256); // of the colours in the file; 0 = not used so far
+    MaterialNumber last = 0;
     struct Imported {
         Uuid id;
-        int lowest = 0;
+        glm::ivec3 origin{0}; // where the group stands in the space of the file's model
+        CellBox box;          // relative to that
     };
     std::map<std::pair<uint32_t, std::array<int, 9>>, Imported> models;
-    int lowest = std::numeric_limits<int>::max();
+    std::vector<EntityRecord> objects;
+    std::optional<CellBox> everything;
+    std::size_t mixed = world.mixedChunks(); // every rotation of a model is one more, so a small file can become very much
 
-    result.root = generateUuid();
     for (uint32_t i = 0; i < scene->num_instances; ++i) {
         const ogt_vox_instance& instance = scene->instances[i];
         const Placement at = placementOf(ogt_vox_sample_instance_transform_global(&instance, 0, scene.get()));
@@ -349,48 +352,58 @@ VoxImport importVox(std::span<const std::byte> bytes, const std::string& name, u
         const auto [entry, isNew] = models.try_emplace({instance.model_index, rotation});
         Imported& imported = entry->second;
         if (isNew) {
-            VoxelModel model = rotated(*scene->models[instance.model_index], at.rotation);
-            for (uint32_t slot = 1; slot < gpu::kPaletteSize; ++slot) {
-                if (model.usage[slot] == 0) continue;
-                if (materials[slot].isNull()) {
-                    materials[slot] = generateUuid();
-                    result.commands.push_back(CreateMaterial{materials[slot], std::format("{} {}", name, slot),
-                                                             materialOf(scene->palette.color[slot], scene->materials.matl[slot])});
-                }
-                model.palette[slot] = materials[slot];
+            VoxelVolume volume = rotated(*scene->models[instance.model_index], at.rotation);
+            for (const auto& [color, cells] : volume.usage) {
+                if (numbers[color] != kAir) continue;
+                last = world.nextMaterialNumber(uint32_t(last) + 1);
+                if (last == kAir) throw std::runtime_error("the project cannot hold more materials");
+                numbers[color] = last;
+                result.commands.push_back(CreateMaterial{generateUuid(), std::format("{} {}", name, color), last,
+                                                         materialOf(scene->palette.color[color], scene->materials.matl[color])});
             }
-            const std::optional<CellBox> box = solidBounds(model);
-            imported = {generateUuid(), box ? box->lo.y : 0};
-            result.commands.push_back(CreateModel{imported.id, models.size() == 1 ? name : std::format("{} {}", name, models.size()), encodeModel(model)});
+            const CellBox box = solidBounds(volume).value_or(CellBox{});
+            imported = {generateUuid(), bottomCentre(box), box.movedBy(-bottomCentre(box))};
+            std::vector<VoxelRun> runs = allRuns(volume);
+            for (VoxelRun& run : runs) run = runAt(run.cell() - imported.origin, numbers[run.material], run.length);
+            VoxelVolume moved;
+            applyRuns(moved, runs);
+            if (mixed += countMixed(moved); mixed > mostMixed) throw std::runtime_error("the scene needs too much memory");
+            definitions.push_back(CreateDefinition{imported.id, models.size() == 1 ? name : std::format("{} {}", name, models.size()), encodeVolume(moved), {}});
         }
-        lowest = std::min(lowest, at.position.y + imported.lowest);
-
-        CreateEntity entity{generateUuid(),
-                            {Name{instance.name && *instance.name ? instance.name : std::format("Object {}", i + 1)},
-                             Hierarchy{result.root, i}, Transform{glm::vec3(at.position), {1.0f, 0.0f, 0.0f, 0.0f}}, VoxelModelRef{imported.id}}};
-        if (isHidden(*scene.get(), instance)) entity.components.push_back(Disabled{});
-        entities.push_back(std::move(entity));
+        const glm::ivec3 position = at.position + imported.origin;
+        const CellBox box = imported.box.movedBy(position);
+        everything = everything ? together(*everything, box) : box;
+        EntityRecord& object = objects.emplace_back(EntityRecord{generateUuid(),
+            {Name{instance.name && *instance.name ? instance.name : std::format("Object {}", i + 1)},
+             Transform{glm::vec3(position), {1.0f, 0.0f, 0.0f, 0.0f}}, GroupRef{imported.id}}});
+        if (isHidden(*scene.get(), instance)) object.components.push_back(Disabled{});
     }
-    result.objects = entities.size();
-    if (entities.size() == 1) { // no need for a group around a group
-        CreateEntity& only = std::get<CreateEntity>(entities.front());
-        only.id = result.root;
-        only.components[0] = Name{name};
-        only.components[1] = Hierarchy{{}, rootOrder};
-        std::get<Transform>(only.components[2]).position.y -= float(lowest);
-        result.commands.push_back(std::move(entities.front()));
+    for (Command& definition : definitions) result.commands.push_back(std::move(definition));
+    result.objects = objects.size();
+
+    // The lowest voxel stands on y = 0, wherever the scene was in the file.
+    const glm::ivec3 origin = bottomCentre(*everything);
+    const Transform place{{float(origin.x), 0.0f, float(origin.z)}, {1.0f, 0.0f, 0.0f, 0.0f}};
+    if (objects.size() == 1) { // no need for a group around a group
+        std::vector<AnyComponent>& only = objects.front().components;
+        only[0] = Name{name};
+        only[1] = place;
+        result.root = objects.front().id;
+        result.commands.push_back(CreateEntity{result.root, std::move(only)});
         return result;
     }
-    // The lowest voxel stands on y = 0, wherever the scene was in the file.
-    result.commands.push_back(CreateEntity{result.root, {Name{name}, Hierarchy{{}, rootOrder}, Transform{{0.0f, float(-lowest), 0.0f}, {1.0f, 0.0f, 0.0f, 0.0f}}}});
-    for (Command& entity : entities) result.commands.push_back(std::move(entity));
+    for (EntityRecord& object : objects) std::get<Transform>(object.components[1]).position -= glm::vec3(origin);
+    const Uuid definition = generateUuid();
+    result.root = generateUuid();
+    result.commands.push_back(CreateDefinition{definition, name, encodeVolume({}), std::move(objects)});
+    result.commands.push_back(CreateEntity{result.root, {Name{name}, place, GroupRef{definition}}});
     return result;
 }
 
-VoxImport importVox(const std::filesystem::path& file, uint32_t rootOrder) {
+VoxImport importVox(const std::filesystem::path& file, const World& world) {
     const std::vector<std::byte> bytes = readFile(file);
     try {
-        return importVox(bytes, file.stem().string(), rootOrder);
+        return importVox(bytes, file.stem().string(), world);
     } catch (const std::exception& error) {
         throw std::runtime_error(std::format("{} could not be imported: {}", file.filename().string(), error.what()));
     }

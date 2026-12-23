@@ -1,0 +1,141 @@
+#include "io/project_reader.h"
+
+#include "io/files.h"
+
+#include <algorithm>
+#include <stdexcept>
+
+namespace vx::io {
+
+namespace fs = std::filesystem;
+
+void throwDamaged(const fs::path& file) {
+    throw std::runtime_error(std::format("{} is damaged", file.string()));
+}
+
+Json readJson(const fs::path& file) {
+    const std::vector<std::byte> bytes = readFile(file);
+    const auto* text = reinterpret_cast<const char*>(bytes.data());
+    Json root;
+    try {
+        root = Json::parse(text, text + bytes.size());
+    } catch (const Json::exception&) {
+        throwDamaged(file);
+    }
+    const auto version = root.is_object() ? root.find("version") : root.end();
+    if (!root.is_object() || version == root.end() || !version->is_number_integer() || version->get<double>() < 1.0) throwDamaged(file);
+    if (version->get<double>() > kProjectFormatVersion)
+        throw std::runtime_error(std::format("{} was written by a newer version of this program", file.string()));
+    return root;
+}
+
+int versionOf(const Json& root) {
+    return root["version"].get<int>();
+}
+
+const Json* arrayIn(const Json& object, const char* name) {
+    const auto it = object.is_object() ? object.find(name) : object.end();
+    return it != object.end() && it->is_array() ? &*it : nullptr;
+}
+
+std::optional<Uuid> idIn(const Json& object) {
+    const auto it = object.is_object() ? object.find("id") : object.end();
+    if (it == object.end() || !it->is_string()) return std::nullopt;
+    const std::optional<Uuid> id = parseUuid(it->get_ref<const std::string&>());
+    return id && !id->isNull() ? id : std::nullopt;
+}
+
+std::string nameIn(const Json& object, const char* fallback) {
+    const auto it = object.find("name");
+    return it != object.end() && it->is_string() && !it->get_ref<const std::string&>().empty() ? it->get<std::string>() : fallback;
+}
+
+void ProjectReader::warn(std::string text) {
+    constexpr std::size_t kMost = 50; // one more line says that there are others
+    if (out_.warnings.size() < kMost) out_.warnings.push_back(std::move(text));
+    else if (out_.warnings.size() == kMost) out_.warnings.push_back("There are more problems than are listed here.");
+}
+
+bool ProjectReader::apply(const Command& command, std::string* error) {
+    ApplyResult result = world_.apply(command);
+    if (!result.ok && error) *error = result.error;
+    return result.ok;
+}
+
+void ProjectReader::readSettings(const Json& project) {
+    out_.name = nameIn(project, "Untitled");
+    const auto size = project.find("voxelSize");
+    if (size == project.end() || !size->is_number() || !apply(SetVoxelSize{size->get<float>()}))
+        warn(std::format("The voxel size is damaged; using {} m.", world_.voxelSize()));
+}
+
+void ProjectReader::readMaterials(bool numbered) {
+    const Json root = readJson(folder_ / kMaterialsFile);
+    const Json* materials = arrayIn(root, "materials");
+    if (!materials) throwDamaged(folder_ / kMaterialsFile);
+    struct Entry {
+        Uuid id;
+        std::string name;
+        MaterialAsset value;
+    };
+    std::vector<Entry> withoutNumber; // they get one when all others have theirs
+    const auto create = [&](const Entry& entry, MaterialNumber number) {
+        std::string error;
+        if (apply(CreateMaterial{entry.id, entry.name, number, entry.value}, &error)) return;
+        warn(std::format("Material \"{}\": {}.", entry.name, error));
+        apply(CreateMaterial{entry.id, entry.name, number, {}}); // keep the voxels that use it together
+    };
+    for (const Json& json : *materials) {
+        const std::optional<Uuid> id = idIn(json);
+        if (!id) {
+            warn("A material without a valid id was skipped.");
+            continue;
+        }
+        Entry entry{*id, nameIn(json, "Material"), {}};
+        JsonReader reader(json);
+        visit(entry.value, reader);
+        if (!reader.problem().empty()) warn(std::format("Material \"{}\": {}; using the default.", entry.name, reader.problem()));
+        if (*id == kDefaultMaterial) { // every World has it from the start
+            std::string error;
+            apply(RenameAsset{*id, entry.name});
+            if (!apply(SetMaterial{*id, entry.value}, &error)) warn(std::format("Material \"{}\": {}.", entry.name, error));
+            continue;
+        }
+        const auto number = json.find("number");
+        if (numbered && number != json.end() && number->is_number_integer() && number->get<double>() >= 1.0 && number->get<double>() <= 65535.0 &&
+            world_.materialId(number->get<MaterialNumber>()).isNull()) {
+            create(entry, number->get<MaterialNumber>());
+        } else {
+            if (numbered) warn(std::format("Material \"{}\" has no valid number. Voxels that had it may be shown as Default.", entry.name));
+            withoutNumber.push_back(std::move(entry));
+        }
+    }
+    for (const Entry& entry : withoutNumber) create(entry, world_.nextMaterialNumber());
+}
+
+fs::path ProjectReader::scenePath(const Json& project) {
+    const Json* scenes = arrayIn(project, "scenes");
+    if (!scenes || scenes->empty() || !scenes->front().is_string()) throwDamaged(folder_ / kProjectFileName);
+    const fs::path relative = scenes->front().get<std::string>();
+    if (relative.is_absolute() || relative.lexically_normal().string().starts_with(".."))
+        throw std::runtime_error("the project names a scene file outside its folder");
+    return relative;
+}
+
+void ProjectReader::createEntity(Uuid owner, Uuid id, const std::vector<AnyComponent>& components) {
+    std::string error;
+    const std::string& name = nameOf(components);
+    if (id == kLooseVoxels && owner.isNull()) {
+        if (std::any_of(components.begin(), components.end(), [](const AnyComponent& c) { return std::holds_alternative<Disabled>(c); }))
+            apply(SetComponent{id, Disabled{}});
+        return;
+    }
+    if (!apply(CreateEntity{id, {components.front()}, owner}, &error)) {
+        warn(std::format("\"{}\" was left out: {}.", name, error));
+        return;
+    }
+    for (std::size_t i = 1; i < components.size(); ++i)
+        if (!apply(SetComponent{id, components[i], owner}, &error)) warn(std::format("\"{}\": {}.", name, error));
+}
+
+} // namespace vx::io

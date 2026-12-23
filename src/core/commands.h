@@ -2,8 +2,9 @@
 // entities and assets by Uuid, so an inverse stays valid after its target was deleted and recreated.
 #pragma once
 
+#include "core/assets.h"
 #include "core/components.h"
-#include "core/model_codec.h"
+#include "core/volume_draft.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -13,63 +14,78 @@
 
 namespace vx {
 
-struct VoxelRun { // `length` cells starting at (x, y, z), along +x; one voxel by default
-    int16_t x, y, z;
-    uint8_t material; // palette slot; 0 = erase
-    uint16_t length = 1;
-    bool operator==(const VoxelRun&) const = default;
-};
+// ---- entities (design v2.5 6.4) -----------------------------------------------------------------
+// `owner` says whose entities are meant: null = the scene, otherwise a group definition. A change to a
+// definition shows in all of its copies.
+inline constexpr uint32_t kAtTheEnd = ~0u;
 
-// ---- entities -----------------------------------------------------------------------------------
 struct CreateEntity { // must contain a Name; at most one component per type
     Uuid id;
     std::vector<AnyComponent> components;
+    Uuid owner{};
+    uint32_t index = kAtTheEnd; // its place in the order of the Scene panel
 };
-struct DestroyEntity { // rejected while the entity has children; inverse = CreateEntity with a snapshot
+struct DestroyEntity { // inverse = CreateEntity with a snapshot
     Uuid id;
+    Uuid owner{};
+};
+struct MoveEntity { // to another place in the order; `index` counts without the entity itself
+    Uuid id;
+    uint32_t index;
+    Uuid owner{};
 };
 struct SetComponent { // adds or replaces; inverse = old value or RemoveComponent
     Uuid id;
     AnyComponent value;
+    Uuid owner{};
 };
 struct RemoveComponent {
     Uuid id;
     std::size_t type; // AnyComponent index
+    Uuid owner{};
 };
 
 // ---- voxels -------------------------------------------------------------------------------------
-struct SetVoxels { // inverse = previous values
-    Uuid model;
-    std::vector<VoxelRun> runs;
-};
-struct SetPaletteSlot { // inverse = previous material
-    Uuid model;
-    uint32_t slot;  // 1..255
-    Uuid material;  // null = unassigned
+struct EditVolume { // inverse = what the chunks contained before
+    Uuid volume; // a group definition; null = the loose voxels
+    std::vector<ChunkChange> chunks; // each at most once
 };
 
-// ---- assets and project (design v2 5.1) -----------------------------------------------------------
-struct CreateModel { // new, duplicated, imported, loaded or brought back by undo. Replaces kLooseModel
+// ---- groups (design v2.5 6.3) -------------------------------------------------------------------
+struct EntityRecord {
+    Uuid id;
+    std::vector<AnyComponent> components; // in AnyComponent order
+};
+struct CreateDefinition { // the contents of a group: new, duplicated, imported, loaded or brought back by undo
     Uuid id;
     std::string name;
-    EncodedModel model; // null = the file is missing: a placeholder that keeps references alive
+    EncodedBytes voxels; // as in a .vxm file; null = the file is missing: a placeholder that keeps references alive
+    std::vector<EntityRecord> children;
+    bool savedAsBlueprint = false;
 };
-struct DestroyModel { // rejected while entities use it; inverse = CreateModel with the contents
+struct DestroyDefinition { // rejected while groups use it
     Uuid id;
 };
+struct SaveBlueprint { // keep the definition in the project even without copies
+    Uuid id;
+    bool saved;
+};
+
+// ---- materials and project ----------------------------------------------------------------------
 struct CreateMaterial {
     Uuid id;
     std::string name;
+    MaterialNumber number; // World::nextMaterialNumber() for a new one
     MaterialAsset value;
 };
-struct DestroyMaterial { // rejected while palettes use it, and for the Default material
+struct DestroyMaterial { // rejected while voxels have it, and for the Default material
     Uuid id;
 };
 struct SetMaterial {
     Uuid id;
     MaterialAsset value;
 };
-struct RenameAsset { // a model or a material
+struct RenameAsset { // a group definition or a material
     Uuid id;
     std::string name;
 };
@@ -77,9 +93,9 @@ struct SetVoxelSize { // how large one voxel is; changes no other number (design
     float metres;
 };
 
-using Command = std::variant<CreateEntity, DestroyEntity, SetComponent, RemoveComponent, SetVoxels,
-                             SetPaletteSlot, CreateModel, DestroyModel, CreateMaterial, DestroyMaterial, SetMaterial,
-                             RenameAsset, SetVoxelSize>;
+using Command = std::variant<CreateEntity, DestroyEntity, MoveEntity, SetComponent, RemoveComponent, EditVolume,
+                             CreateDefinition, DestroyDefinition, SaveBlueprint, CreateMaterial, DestroyMaterial,
+                             SetMaterial, RenameAsset, SetVoxelSize>;
 
 struct ApplyResult {
     bool ok = false;

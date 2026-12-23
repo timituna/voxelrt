@@ -68,7 +68,7 @@ std::unique_ptr<Session> Session::open(const fs::path& folder, bool useRecovery)
         return session;
     }
     session->project_ = io::loadProject(session->folder_ / kRecoveryFolder);
-    session->project_.saved.clear(); // that was about the copy: the next save writes every model
+    session->project_.saved.states.clear(); // that was about the copy: the next save writes everything
     session->history_.markUnsaved();
     return session;
 }
@@ -90,20 +90,33 @@ std::optional<Session::Recovery> Session::newerRecovery(const fs::path& folder) 
     return Recovery{saved, recovered};
 }
 
-bool Session::autosaveIfDue(std::chrono::steady_clock::time_point now, io::Storage& storage) {
+bool Session::autosaveIfDue(std::chrono::steady_clock::time_point now, io::Storage& storage, const std::optional<Edit>& unfinished) {
     if (!hasUnsavedChanges() || recoveredState_ == history_.state() || now - lastAutosave_ < kAutosaveInterval) return false;
     lastAutosave_ = now;
-    autosave(storage);
+    autosave(storage, unfinished);
     return true;
 }
 
-void Session::autosave(io::Storage& storage) {
+void Session::autosave(io::Storage& storage, const std::optional<Edit>& unfinished) {
+    struct Performed { // until the end of this function, also after an error
+        World& world;
+        std::vector<Command> inverses;
+        ~Performed() {
+            while (!inverses.empty()) {
+                world.apply(inverses.back());
+                inverses.pop_back();
+            }
+        }
+    } performed{world(), {}};
+    if (unfinished)
+        for (const Command& command : unfinished->commands)
+            if (ApplyResult result = world().apply(command); result.ok) performed.inverses.push_back(std::move(result.inverse));
     io::saveProject(folder_ / kRecoveryFolder, world(), project_.name, recovered_, storage);
     recoveredState_ = history_.state();
 }
 
 void Session::discardRecovery() {
-    recovered_.clear();
+    recovered_ = {};
     recoveredState_.reset();
     std::error_code error; // best effort: a copy that is older than the save is ignored anyway
     if (!folder_.empty()) fs::remove_all(folder_ / kRecoveryFolder, error);

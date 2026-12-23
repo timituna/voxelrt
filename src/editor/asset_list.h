@@ -1,4 +1,4 @@
-// The list of the Materials panel: one line per asset, renamed in place.
+// The list of the Materials and Blueprints panels: one line per asset, renamed in place.
 #pragma once
 
 #include "editor/panels.h"

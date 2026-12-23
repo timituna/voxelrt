@@ -4,11 +4,10 @@
 
 #include "core/gpu_shared.h"
 #include "core/uuid.h"
+#include "core/voxel_volume.h"
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
-#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -17,7 +16,6 @@
 #include <vector>
 
 #include <glm/glm.hpp>
-#include <glm/gtc/type_precision.hpp>
 
 namespace vx {
 
@@ -29,8 +27,8 @@ template <class T> struct AssetHandle {
     bool isValid() const { return index != ~0u; } // may still be stale: get() decides
 };
 
-// ---- materials (design v2 4.2, ADR-0026) --------------------------------------------------------
-// A voxel holds a palette slot, the slot names a material, and materials are shared by the project.
+// ---- materials (design v2 4.2, ADR-0026, ADR-0035) ----------------------------------------------
+// Shared by the whole project. A voxel names its material by number (AssetInfo::number).
 struct MaterialAsset {
     glm::vec3 albedo{0.8f};     // surface colour; also the tint of transparent materials
     float roughness = 0.8f;
@@ -42,48 +40,14 @@ struct MaterialAsset {
 };
 static_assert(sizeof(MaterialAsset) == sizeof(gpu::Material));
 
-// Always exists and cannot be deleted; unassigned palette slots show it.
-inline constexpr Uuid kDefaultMaterial{0xdefa017000004000ull, 0x8000000000000001ull};
-
-// ---- voxel models (ADR-0032) --------------------------------------------------------------------
-// The voxels of one group, or the loose voxels. They have no size: cells exist wherever something is drawn.
-inline constexpr int kReach = 2048;           // cells -kReach .. kReach - 1 per axis
-inline constexpr uint32_t kChunkCells = gpu::kChunk * gpu::kChunk * gpu::kChunk;
-inline constexpr uint32_t kBricksPerChunk = gpu::kChunk / gpu::kBrick; // per axis
-
-struct ChunkCoord { // in units of kChunk
-    int x = 0, y = 0, z = 0;
-    auto operator<=>(const ChunkCoord&) const = default;
-};
-
-struct Chunk {
-    std::array<uint8_t, kChunkCells> cells{}; // x + 32 * (y + 32 * z); 0 = air, 1..255 = palette slot
-
-    // Derived from the cells:
-    uint64_t bricks = 0;       // which kBrick^3 bricks contain something: bit bx + 4 * (by + 4 * bz)
-    uint32_t solid = 0;        // cells that are not air
-    glm::u8vec3 lo{0}, hi{0};  // all of them lie in [lo, hi)
-};
-
-struct VoxelModel {
-    std::map<ChunkCoord, Chunk> chunks; // only those that contain something
-    std::array<Uuid, gpu::kPaletteSize> palette{}; // null = unassigned; slot 0 is unused
-
-    // Derived from the cells:
-    std::array<uint32_t, gpu::kPaletteSize> usage{}; // cells per slot; usage[0] stays 0
-    std::vector<ChunkCoord> dirtyChunks; // changed, new or gone; sorted and unique; drained by World::takeDirtyChunks()
-};
-
-// Always exist: the voxels that belong to no group, and the entity that shows them. It stands at the origin
-// of the world and cannot be moved, deleted or copied.
-inline constexpr Uuid kLooseVoxels{0x100c017000004000ull, 0x8000000000000001ull};
-inline constexpr Uuid kLooseModel{0x100c017000004000ull, 0x8000000000000002ull};
+inline constexpr Uuid kDefaultMaterial{0xdefa017000004000ull, 0x8000000000000001ull}; // its number is kDefaultNumber
+inline constexpr std::size_t kMaxMaterials = 4096; // per project; numbers may be higher after many deletions
 
 // ---- registry -----------------------------------------------------------------------------------
 struct AssetInfo {
     Uuid id;
     std::string name;
-    uint64_t revision = 0; // changes with the contents (not the name); unique within the World
+    MaterialNumber number = 0; // materials only: what their voxels contain
     bool missing = false;  // its file could not be read: known by name only, never drawn or changed
 };
 
@@ -158,12 +122,6 @@ private:
 
     std::vector<Slot> slots_;
     std::unordered_map<Uuid, AssetHandle<T>> byId_;
-};
-
-struct Assets {
-    AssetTable<VoxelModel> models;
-    AssetTable<MaterialAsset> materials; // at most gpu::kMaxMaterials; the slot index is the GPU index
-    uint64_t materialsRevision = 0;      // changes when any material does, or when one comes or goes
 };
 
 } // namespace vx

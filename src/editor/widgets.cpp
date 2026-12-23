@@ -1,7 +1,5 @@
 #include "editor/widgets.h"
 
-#include "core/systems.h"
-
 #include <cmath>
 #include <format>
 #include <string>
@@ -58,29 +56,6 @@ bool escapePressed() {
 ImVec4 toImGui(const glm::vec3& c) {
     const auto encode = [](float v) { return std::pow(glm::clamp(v, 0.0f, 1.0f), 1.0f / 2.2f); };
     return {encode(c.r), encode(c.g), encode(c.b), 1.0f};
-}
-
-bool entityCombo(const char* id, const World& world, Uuid& value, Uuid exclude) {
-    const Entity current = world.find(value);
-    const std::string preview = current == entt::null ? "(none)" : nameOf(world.registry(), current);
-    bool changed = false;
-    if (!ImGui::BeginCombo(id, preview.c_str())) return false;
-    if (ImGui::Selectable("(none)", value.isNull())) {
-        value = {};
-        changed = true;
-    }
-    for (const Entity entity : sceneOrder(world.registry())) {
-        const Uuid candidate = idOf(world.registry(), entity);
-        if (candidate == exclude) continue;
-        ImGui::PushID(static_cast<int>(entt::to_integral(entity)));
-        if (ImGui::Selectable(nameOf(world.registry(), entity).c_str(), candidate == value)) {
-            value = candidate;
-            changed = true;
-        }
-        ImGui::PopID();
-    }
-    ImGui::EndCombo();
-    return changed;
 }
 
 } // namespace vx::editor

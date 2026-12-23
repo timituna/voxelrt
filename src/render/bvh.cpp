@@ -7,18 +7,18 @@ namespace vx::render {
 namespace {
 
 struct Builder {
-    std::span<const gpu::Instance> instances;
+    std::span<const CellBox> boxes;
     std::vector<gpu::Node> nodes;
 
-    glm::ivec3 middle(uint32_t i) const { return instances[i].lo + instances[i].hi; } // times two
+    glm::ivec3 middle(uint32_t i) const { return boxes[i].lo + boxes[i].hi; } // times two
 
     void add(std::span<uint32_t> members) {
         const std::size_t at = nodes.size();
-        glm::ivec3 lo = instances[members[0]].lo, hi = instances[members[0]].hi;
+        glm::ivec3 lo = boxes[members[0]].lo, hi = boxes[members[0]].hi;
         glm::ivec3 first = middle(members[0]), last = first;
         for (const uint32_t i : members) {
-            lo = glm::min(lo, instances[i].lo);
-            hi = glm::max(hi, instances[i].hi);
+            lo = glm::min(lo, boxes[i].lo);
+            hi = glm::max(hi, boxes[i].hi);
             first = glm::min(first, middle(i));
             last = glm::max(last, middle(i));
         }
@@ -40,12 +40,12 @@ struct Builder {
 
 } // namespace
 
-std::vector<gpu::Node> buildTree(std::span<const gpu::Instance> instances) {
-    if (instances.empty()) return {};
-    std::vector<uint32_t> members(instances.size());
+std::vector<gpu::Node> buildTree(std::span<const CellBox> boxes) {
+    if (boxes.empty()) return {};
+    std::vector<uint32_t> members(boxes.size());
     std::iota(members.begin(), members.end(), 0u);
-    Builder builder{instances, {}};
-    builder.nodes.reserve(instances.size() * 2);
+    Builder builder{boxes, {}};
+    builder.nodes.reserve(boxes.size() * 2);
     builder.add(members);
     return std::move(builder.nodes);
 }

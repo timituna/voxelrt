@@ -1,9 +1,9 @@
 // What the renderer sees of the world: plain data, rebuilt every frame by extract (design 4.1).
 #pragma once
 
-#include "core/assets.h"
-#include "core/cell_set.h"
 #include "core/gpu_shared.h"
+#include "core/uuid.h"
+#include "core/voxel_volume.h"
 
 #include <array>
 #include <cstdint>
@@ -20,30 +20,24 @@ struct CameraView {
     bool operator==(const CameraView&) const = default;
 };
 
-struct ModelView { // one voxel model of the project
-    Uuid asset;
-    AssetHandle<VoxelModel> handle;      // another one = a model that was deleted and came back
-    uint64_t revision = 0;               // AssetInfo::revision
-    const VoxelModel* model = nullptr;   // valid until the World changes
-    std::vector<ChunkCoord> dirtyChunks; // taken from the model: now the renderer's responsibility
+struct VolumeView { // voxels that at least one instance shows
+    const VoxelVolume* volume = nullptr; // valid until the World changes
+    std::vector<ChunkCoord> dirtyChunks; // taken from the volume: now the renderer's responsibility
 };
 
-struct InstanceView { // one visible entity with voxels
-    Uuid entity;
-    Uuid model;
+struct InstanceView { // one visible group, the loose voxels, or the selected ones
+    Uuid entity;          // null: the selected ones
+    uint32_t volume = 0;  // index into SceneView::volumes; linked copies share one
     glm::ivec3 origin{0}; // the cell of the world where its cell (0, 0, 0) is
-    bool operator==(const InstanceView&) const = default;
+    uint32_t priority = 0; // the highest is seen where several have a voxel in the same cell
+    uint32_t flags = 0;    // gpu::kDimmed, gpu::kHighlighted
 };
 
-// What the editor adds to the picture.
-struct SelectionView {
-    Uuid entity;                    // whose cells these are; null = nothing is highlighted
-    const CellSet* cells = nullptr;
-    uint64_t revision = 0;          // changes with the cells
-};
+// What the editor adds to the picture. Headless images never have it (design v2.5 3.3, 7.3).
 struct ViewOptions {
-    Uuid front; // this entity wins where several have a voxel in the same cell
-    SelectionView selection;
+    Uuid openGroup; // it and everything in it is seen first, and the rest is dimmed; null = no group is open
+    VoxelVolume* selection = nullptr; // drawn over everything else, highlighted. Not const: its dirty chunks are taken
+    glm::ivec3 selectionOrigin{0};
 };
 
 struct SceneView {
@@ -51,12 +45,11 @@ struct SceneView {
     CameraView camera;
     gpu::Scene scene{};
     std::array<gpu::PointLight, gpu::kMaxPointLights> pointLights{};
-    std::vector<ModelView> models;        // all of them, so that hidden ones stay up to date on the GPU
-    std::vector<InstanceView> instances;  // at most gpu::kMaxInstances; the first one wins where they overlap
+    std::vector<VolumeView> volumes;
+    std::vector<InstanceView> instances;  // at most gpu::kMaxInstances
     uint32_t instancesLeftOut = 0;        // beyond that limit
-    std::vector<gpu::Material> materials;
-    const Assets* assets = nullptr;       // to look up the materials of the palettes
-    SelectionView selection;
+    std::vector<gpu::Material> materials; // by number; [0] is unused
+    uint64_t materialsRevision = 0;       // changes with them
 };
 
 } // namespace vx::render

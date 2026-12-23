@@ -2,7 +2,6 @@
 // touches files or the GPU: it returns requests, and vx_app carries them out (design v2 9).
 #pragma once
 
-#include "core/cell_set.h"
 #include "core/settings.h"
 #include "core/undo.h"
 #include "core/world.h"
@@ -29,8 +28,9 @@ struct ProjectInfo {
 struct PickAnswer {
     uint64_t id = 0;       // of the question
     glm::uvec2 pixel{0};
-    Uuid entity;           // null: only the sky
-    glm::ivec3 voxel{0};
+    bool hit = false;      // false: only the sky
+    Uuid entity;           // the group or the loose voxels; null: the selected voxels, see ViewAdditions
+    glm::ivec3 cell{0};    // of the world
     glm::ivec3 normal{0};
 };
 struct PickQuestion {
@@ -79,12 +79,11 @@ struct Output {
     std::optional<PickQuestion> pick;
 };
 
-// What the renderer adds to the picture for the editor (ADR-0033).
-struct Highlight {
-    Uuid front;                     // the open group: it is seen where others have a voxel in the same cell
-    Uuid entity;                    // whose cells are selected; null = nothing is
-    const CellSet* cells = nullptr; // valid until the next call to the editor
-    uint64_t revision = 0;          // changes with the cells
+// What the renderer adds to the picture for the editor (design v2.5 3.3, 7.3).
+struct ViewAdditions {
+    Uuid openGroup;                    // seen first; everything else is dimmed
+    VoxelVolume* selection = nullptr;  // the selected voxels, also while they are moved; null = there are none
+    glm::ivec3 selectionOrigin{0};
 };
 
 class Editor {
@@ -103,18 +102,26 @@ public:
     void onVoxFileChosen(std::string path);             // the answer to BrowseForVoxFile
     void onEntityDestroyed(const EntityDestroyed& event); // connected to World::events()
 
+    // The app could not perform one of the edits.
+    void onEditRefused(const Edit& edit, const std::string& reason);
+
     // True while a drag is in progress: not a moment for undo or autosave.
     bool isBusy() const;
+
+    // Voxels that are being moved are missing from the World until they are put down. This edit would do that: an
+    // automatic copy of the project has to include it.
+    std::optional<Edit> unfinishedMove(const World& world) const;
+    std::optional<Edit> finishMove(const World& world); // the caller has to perform it
 
     // Size of the viewport panel's image area in framebuffer pixels, for "match viewport".
     glm::uvec2 viewportPixels() const;
 
-    Highlight highlight() const;
+    ViewAdditions additions(const World& world); // valid until the next draw()
 
-    void select(Uuid entity); // closes the open group
-    Uuid selection() const;
+    void select(Uuid entity); // of the scene itself: closes the open group
 
     struct State; // internal, see panels.h
+    const State& state() const { return *state_; } // for tests
 
 private:
     std::unique_ptr<State> state_;

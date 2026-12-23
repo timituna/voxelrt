@@ -2,17 +2,45 @@
 #include "editor/panels.h"
 #include "editor/widgets.h"
 
-#include <imgui_internal.h> // GetHoveredID
 
 #include <algorithm>
 #include <format>
 #include <string>
+#include <vector>
 
 namespace vx::editor {
 namespace {
 
-void drawToolbar(const PanelContext& c) {
-    drawToolButtons(c);
+// Which level is edited, and the way back (design v2.5 3.2). Then the camera's speed.
+void drawPath(const PanelContext& c) {
+    std::vector<Uuid> path; // from the scene to the open group
+    for (Uuid group = c.state.openGroup; !group.isNull(); group = groupAround(c.world, group)) path.insert(path.begin(), group);
+    path.insert(path.begin(), Uuid{});
+    ImGui::AlignTextToFramePadding();
+    for (std::size_t i = 0; i < path.size(); ++i) {
+        const std::string name = path[i].isNull() ? "Scene" : nameOf(c.world.registry(), c.world.find(path[i]));
+        ImGui::PushID(int(i));
+        if (i + 1 == path.size()) ImGui::TextUnformatted(name.c_str());
+        else {
+            if (ImGui::Button(name.c_str())) openGroup(c, path[i]);
+            ImGui::SetItemTooltip("Go back to this level");
+            ImGui::SameLine();
+            ImGui::TextDisabled(">");
+            ImGui::SameLine();
+        }
+        ImGui::PopID();
+    }
+    if (path.size() > 1) {
+        helpTooltip("This group is open: what you draw belongs to it, and only what is in it can be selected. "
+                    "Esc, or a double-click outside, closes it.");
+        if (const std::size_t copies = linkedCopies(c.world, c.level().owner); copies > 1) {
+            ImGui::SameLine();
+            ImGui::TextColored(kWarningColor, "Editing %zu linked copies", copies);
+            helpTooltip("They share their contents: a change to one of them is a change to all. "
+                        "To change only this one, close it and choose Make independent.");
+        }
+    }
+
     const std::string info = std::format("{} x {}, {} samples", c.frame.renderSize.x, c.frame.renderSize.y, c.frame.samples);
     const float speedWidth = ImGui::GetFontSize() * 7.0f;
     const float width = speedWidth + ImGui::GetStyle().ItemSpacing.x + ImGui::GetFontSize() * 14.0f;
@@ -39,7 +67,7 @@ void drawMessages(const PanelContext& c, ImVec2 imageMin, ImVec2 imageMax) {
     const auto add = [&](const std::string& line) { text += (text.empty() ? "" : "\n") + line; };
     const auto activeCameras =
         c.world.registry().view<const Camera, const ActiveCamera, const Transform>(entt::exclude<Disabled>);
-    if (activeCameras.begin() == activeCameras.end()) add("No active camera: select an entity with Camera and Transform and add ActiveCamera.");
+    if (activeCameras.begin() == activeCameras.end()) add("No active camera: right-click a camera in the Scene panel and make it the active one.");
     if (!c.frame.renderProblem.empty()) add(c.frame.renderProblem);
     constexpr double kNoticeSeconds = 8.0;
     if (ImGui::GetTime() - c.state.notice.time < kNoticeSeconds) add(c.state.notice.text);
@@ -54,63 +82,61 @@ void drawMessages(const PanelContext& c, ImVec2 imageMin, ImVec2 imageMax) {
                                         IM_COL32(255, 214, 170, 255), text.c_str(), nullptr, wrap);
 }
 
-// Over the upper left corner: which group is open, what the active tool can be told, and what can be done
-// with the selected voxels.
-void drawSelectionBar(const PanelContext& c, ImVec2 imageMin) {
+// Over the upper left corner: what is selected, and what can be done with that. Returns whether the mouse is on it.
+bool drawSelectionBar(const PanelContext& c, ImVec2 imageMin) {
     ToolState& tools = c.state.tools;
-    const bool isOpen = c.world.find(c.state.openGroup) != entt::null, voxels = hasSelectedVoxels(c.state), same = tools.active == Tool::SelectSame;
-    if (!isOpen && !voxels && !same) return;
+    const Selection& selection = c.state.selection;
+    const bool connected = tools.active == Tool::Connected;
+    if (selection.empty() && !connected) return false;
     const float padding = ImGui::GetFontSize() * 0.6f;
     ImDrawList& list = *ImGui::GetWindowDrawList();
     list.ChannelsSplit(2); // the size is known afterwards
     list.ChannelsSetCurrent(1);
     ImGui::SetCursorScreenPos({imageMin.x + padding * 2.0f, imageMin.y + padding * 1.75f});
     ImGui::BeginGroup();
-    if (isOpen) {
-        std::string path = nameOf(c.world.registry(), c.world.find(c.state.openGroup));
-        for (Uuid up = parentOf(c.world, c.state.openGroup); !up.isNull(); up = parentOf(c.world, up))
-            path = nameOf(c.world.registry(), c.world.find(up)) + " > " + path;
-        const std::size_t copies = linkedCopies(c.world, c.state.openGroup);
-        if (copies > 0) path += std::format("  (changes {} linked {} too)", copies, copies == 1 ? "copy" : "copies");
+    if (connected) ImGui::Checkbox("Only the same material", &tools.sameMaterial);
+    if (tools.choosesGroup) {
         ImGui::AlignTextToFramePadding();
-        ImGui::Text("In the group %s", path.c_str());
+        ImGui::Text("Click the group that gets %s.", describeSelection(c).c_str());
         ImGui::SameLine();
-        if (ImGui::Button("Done")) leaveGroup(c, false);
-        ImGui::SetItemTooltip("Leaves the group: new voxels are loose again, or belong to the group around it.\nKey: Esc, when nothing is selected");
-    }
-    if (same) {
-        ImGui::Checkbox("Only the same material", &tools.sameMaterial);
-        ImGui::SameLine();
-        ImGui::Checkbox("Only connected voxels", &tools.connected);
-    }
-    if (voxels) {
-        const std::size_t count = tools.selected.cells.count();
-        const bool toGroup = isTargetGroup(c);
-        const std::string group = toGroup ? "Add to " + quoted(nameOf(c.world.registry(), c.world.find(c.state.selection))) : "Group";
+        if (ImGui::Button("Cancel")) tools.choosesGroup = false;
+    } else if (!selection.empty()) {
+        const auto button = [](const char* name, const char* help) {
+            ImGui::SameLine();
+            const bool pressed = ImGui::Button(name);
+            ImGui::SetItemTooltip("%s", help);
+            return pressed;
+        };
         ImGui::AlignTextToFramePadding();
-        ImGui::Text("%zu %s", count, count == 1 ? "voxel" : "voxels");
-        ImGui::SameLine();
-        if (ImGui::Button((group + "###group").c_str())) groupSelection(c);
-        ImGui::SetItemTooltip("%s", toGroup ? "Ctrl+G: moves the voxels into the selected group"
-                                            : "Ctrl+G: makes one object of them, which can be moved, copied and hidden.\nCtrl+click a group first to add them to that one.");
-        ImGui::SameLine();
-        if (ImGui::Button("Paint##selected")) c.act("Paint selection", paintVoxels(c.world, tools.selected, tools.material));
-        ImGui::SetItemTooltip("Gives all of them the active material");
-        ImGui::SameLine();
-        if (ImGui::Button("Delete##selected")) deleteSelection(c);
+        ImGui::TextUnformatted(describeSelection(c).c_str());
+        if (button("Group", "Ctrl+G: makes one object of the selection, which can be moved, copied and hidden")) groupSelected(c);
+        if (button("Add to group...", "Then click the group in the image or in the Scene panel")) {
+            tools.choosesGroup = true;
+            tools.active = Tool::Select;
+        }
+        if (!c.state.openGroup.isNull() && button("Take out", "Ctrl+Shift+G: moves the selection out of the open group, to the level above")) takeOutSelected(c);
+        const Uuid group = selectedGroup(c);
+        if (!group.isNull() && button("Open", "A double-click in the image does the same: then you can change what is inside")) openGroup(c, group);
+        if (hasSelectedGroup(c) && button("Ungroup", "Ctrl+Shift+G: moves the contents one level up")) ungroupSelected(c);
+        if (!selection.cells.empty() && button("Paint##selected", "Gives the selected voxels the active material")) paintSelected(c);
+        if (button("Delete##selected", "Del")) deleteSelected(c);
     }
     ImGui::EndGroup();
-    const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
+    ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
+    lo = {lo.x - padding, lo.y - padding * 0.75f};
+    hi = {hi.x + padding, hi.y + padding * 0.75f};
     list.ChannelsSetCurrent(0);
-    panelBehind({lo.x - padding, lo.y - padding * 0.75f}, {hi.x + padding, hi.y + padding * 0.75f});
+    panelBehind(lo, hi);
     list.ChannelsMerge();
+    return ImGui::IsMouseHoveringRect(lo, hi, false);
 }
 
 } // namespace
 
 void drawViewportPanel(const PanelContext& c) {
     if (!ImGui::Begin(kViewportWindow, nullptr, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) return ImGui::End();
-    drawToolbar(c);
+    drawToolButtons(c);
+    drawPath(c);
 
     const ImVec2 area = ImGui::GetContentRegionAvail();
     const ImVec2 density = ImGui::GetIO().DisplayFramebufferScale;
@@ -127,10 +153,11 @@ void drawViewportPanel(const PanelContext& c) {
         ImGui::Image(ImTextureRef(c.frame.sceneTexture), size);
         const bool hovered = ImGui::IsItemHovered();
         ViewportImage image = ViewportImage::of(c.world, ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), c.frame.renderSize);
+        acceptBlueprint(c, image);
         drawOverlay(c, image); // under the gizmo and the messages
         drawMessages(c, image.min, image.max);
-        drawSelectionBar(c, image.min);
-        image.hovered = hovered && ImGui::GetHoveredID() == 0 && !c.state.camera.looking;
+        const bool isOnBar = drawSelectionBar(c, image.min);
+        image.hovered = hovered && !isOnBar && !c.state.camera.looking;
         updateGizmo(c, image);
         updateTools(c, image);
 

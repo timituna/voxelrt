@@ -10,6 +10,7 @@
 #include "io/image_io.h"
 #include "render/extract.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <initializer_list>
 
@@ -53,7 +54,7 @@ void apply(World& world, const Command& command) {
 }
 
 render::SceneView extractNow(World& world) {
-    propagateTransforms(world);
+    updateDerived(world);
     return render::extract(world);
 }
 
@@ -99,11 +100,11 @@ VX_TEST("app.device_choice") {
 VX_TEST("app.extract_respects_disabled_and_scene_order") {
     World world;
     app::buildScene(world, app::SceneKind::Test);
-    const Uuid model = entityNamed(world, "Model"), sun = entityNamed(world, "Sun"), camera = entityNamed(world, "Camera");
+    const Uuid rig = entityNamed(world, "Rig"), sun = entityNamed(world, "Sun"), camera = entityNamed(world, "Camera");
     CHECK(extractNow(world).hasCamera && extractNow(world).instances.size() == 1);
     CHECK(extractNow(world).scene.sunIntensity > 0.0f && extractNow(world).scene.pointLightCount == 2);
 
-    for (const Uuid id : {model, sun, camera}) apply(world, SetComponent{id, Disabled{}});
+    for (const Uuid id : {rig, sun, camera}) apply(world, SetComponent{id, Disabled{}});
     const render::SceneView off = extractNow(world);
     CHECK(!off.hasCamera && off.instances.empty());
     CHECK(off.scene.sunIntensity == 0.0f);
@@ -111,7 +112,7 @@ VX_TEST("app.extract_respects_disabled_and_scene_order") {
 
     // Two suns: the enabled one that comes first in the scene is used.
     const Uuid second = generateUuid();
-    apply(world, CreateEntity{second, {Name{"Sun 2"}, Transform{}, SunLight{{1, 1, 1}, 7.0f}, Hierarchy{{}, 1000}}});
+    apply(world, CreateEntity{second, {Name{"Sun 2"}, Transform{}, SunLight{{1, 1, 1}, 7.0f}}});
     CHECK(extractNow(world).scene.sunIntensity == 7.0f);
     apply(world, RemoveComponent{sun, componentIndex<Disabled>()});
     CHECK(extractNow(world).scene.sunIntensity != 7.0f);
@@ -127,14 +128,14 @@ VX_TEST("app.extract_takes_the_nearest_point_lights") {
     for (uint32_t i = 0; i < gpu::kMaxPointLights; ++i) CHECK(view.pointLights[i].position.z == 10.0f * float(i + 1));
 }
 
-VX_TEST("app.hiding_an_entity_hides_everything_below_it") {
+VX_TEST("app.hiding_a_group_hides_everything_in_it") {
     World world;
-    const Uuid model = vxtest::addModel(world, vxtest::solidBox({4, 4, 4}));
-    const Uuid top = vxtest::addEntity(world, "top", {Transform{}});
-    const Uuid middle = vxtest::addEntity(world, "middle", {Hierarchy{top, 0}}); // without a place of its own
-    vxtest::addEntity(world, "bottom", {Hierarchy{middle, 0}, Transform{}, VoxelModelRef{model}});
-    vxtest::addEntity(world, "lamp", {Hierarchy{middle, 1}, Transform{}, PointLight{}});
-    vxtest::addEntity(world, "sun", {Hierarchy{middle, 2}, Transform{}, SunLight{}});
+    const Uuid bottom = vxtest::addDefinition(world, vxtest::solidBox({4, 4, 4}), "bottom");
+    const Uuid middle = vxtest::addDefinition(world, {}, "middle"); // without voxels of its own
+    const Uuid inner = vxtest::addGroup(world, bottom, {}, middle);
+    vxtest::addEntity(world, "lamp", {Transform{}, PointLight{}}, middle);
+    vxtest::addEntity(world, "sun", {Transform{}, SunLight{}}, middle);
+    const Uuid top = vxtest::addGroup(world, middle);
     const auto counts = [&] {
         const render::SceneView view = extractNow(world);
         return std::array{view.instances.size(), std::size_t(view.scene.pointLightCount), std::size_t(view.scene.sunIntensity > 0.0f)};
@@ -142,55 +143,55 @@ VX_TEST("app.hiding_an_entity_hides_everything_below_it") {
     CHECK((counts() == std::array<std::size_t, 3>{1, 1, 1}));
     apply(world, SetComponent{top, Disabled{}});
     CHECK((counts() == std::array<std::size_t, 3>{0, 0, 0}));
-    apply(world, SetComponent{middle, Disabled{}});
     apply(world, RemoveComponent{top, componentIndex<Disabled>()});
-    CHECK((counts() == std::array<std::size_t, 3>{0, 0, 0}));
-    apply(world, RemoveComponent{middle, componentIndex<Disabled>()});
+    apply(world, SetComponent{inner, Disabled{}, middle});
+    CHECK((counts() == std::array<std::size_t, 3>{0, 1, 1}));
+    apply(world, RemoveComponent{inner, componentIndex<Disabled>(), middle});
     CHECK((counts() == std::array<std::size_t, 3>{1, 1, 1}));
 }
 
 VX_TEST("app.extract_takes_the_nearest_groups") { // the UI says how many are left out
     World world;
-    const Uuid model = vxtest::addModel(world, vxtest::solidBox({4, 4, 4}));
+    const Uuid definition = vxtest::addDefinition(world, vxtest::solidBox({4, 4, 4}));
     apply(world, CreateEntity{generateUuid(), {Name{"Camera"}, Transform{}, Camera{}, ActiveCamera{}}});
     constexpr int kExtra = 9;
-    for (int i = int(gpu::kMaxInstances) + kExtra; i-- > 0;)
-        apply(world, CreateEntity{generateUuid(), {Name{"M"}, Transform{{float(10 * i), 0, 0}, {1, 0, 0, 0}}, VoxelModelRef{model}}});
+    for (int i = int(gpu::kMaxInstances) + kExtra; i-- > 0;) vxtest::addGroup(world, definition, {i - 2000, 0, 0});
     const render::SceneView view = extractNow(world);
-    CHECK(view.models.size() == 2 && view.instances.size() == gpu::kMaxInstances && view.instancesLeftOut == kExtra); // with the loose voxels, which are empty
-    for (const render::InstanceView& instance : view.instances) CHECK(instance.origin.x < 10 * int(gpu::kMaxInstances));
+    CHECK(view.volumes.size() == 1 && view.instances.size() == gpu::kMaxInstances && view.instancesLeftOut == kExtra);
+    for (const render::InstanceView& instance : view.instances) CHECK(instance.origin.x < int(gpu::kMaxInstances) - 2000);
 }
 
-VX_TEST("app.the_open_group_comes_first_and_loose_voxels_last") { // the order decides which voxel of a cell is seen
+VX_TEST("app.priorities_follow_the_scene_panel_and_the_open_group") { // they decide which voxel of a cell is seen
     World world;
-    const Uuid model = vxtest::addModel(world, vxtest::solidBox({4, 4, 4}));
-    apply(world, SetVoxels{kLooseModel, {{0, 0, 0, 1}}});
+    const Uuid definition = vxtest::addDefinition(world, vxtest::solidBox({4, 4, 4}));
+    vxtest::setVoxels(world, {}, {{0, 0, 0, 1}});
     std::vector<Uuid> groups;
-    for (int i = 0; i < 5; ++i) groups.push_back(vxtest::addEntity(world, "g", {Transform{}, VoxelModelRef{model}}));
-    propagateTransforms(world);
-    for (const Uuid front : groups) {
-        const render::SceneView view = render::extract(world, {.front = front, .selection = {}});
-        CHECK(view.instances.size() == 6 && view.instances.front().entity == front && view.instances.back().entity == kLooseVoxels);
+    for (int i = 0; i < 5; ++i) groups.push_back(vxtest::addGroup(world, definition));
+    updateDerived(world);
+    const auto byPriority = [&](const render::ViewOptions& options) {
+        render::SceneView view = render::extract(world, options);
+        std::ranges::sort(view.instances, {}, &render::InstanceView::priority);
+        return view.instances;
+    };
+    std::vector<render::InstanceView> instances = byPriority({});
+    CHECK(instances.size() == 6 && instances[0].entity == kLooseVoxels);
+    for (std::size_t i = 0; i < 5; ++i) CHECK(instances[i + 1].entity == groups[i] && instances[i + 1].flags == 0);
+    for (const Uuid open : groups) {
+        instances = byPriority({.openGroup = open});
+        CHECK(instances.size() == 6 && instances.back().entity == open);
+        for (const render::InstanceView& instance : instances) CHECK((instance.flags == gpu::kDimmed) == (instance.entity != open));
     }
-    CHECK(render::extract(world, {.front = kLooseVoxels, .selection = {}}).instances.front().entity == kLooseVoxels);
-}
-
-VX_TEST("app.voxels_never_rotate") { // design v2 4.1
-    World world;
-    const Uuid model = vxtest::addModel(world, vxtest::solidBox({8, 8, 8})), parent = generateUuid();
-    const glm::quat quarterTurn = glm::angleAxis(glm::radians(90.0f), glm::vec3(0, 1, 0));
-    apply(world, CreateEntity{parent, {Name{"P"}, Transform{{3, 0, 0}, quarterTurn}}});
-    apply(world, CreateEntity{generateUuid(), {Name{"M"}, Hierarchy{parent, 0}, Transform{{10, 2, 0}, quarterTurn}, VoxelModelRef{model}}});
-    const render::SceneView view = extractNow(world);
-    CHECK(view.instances.size() == 1);
-    CHECK(view.instances[0].origin == glm::ivec3(3, 2, -10)); // the position turns with the parent, the cells do not
+    VoxelVolume floating = vxtest::solidBox({1, 1, 1});
+    instances = byPriority({.openGroup = groups[1], .selection = &floating, .selectionOrigin = {7, 8, 9}});
+    CHECK(instances.size() == 7 && instances.back().entity.isNull() && instances.back().flags == gpu::kHighlighted);
+    CHECK(instances.back().origin == glm::ivec3(7, 8, 9));
 }
 
 VX_TEST("app.default_scene_is_512_voxels_wide") { // F1
     World world;
     app::buildScene(world, app::SceneKind::Default);
     CHECK(extractNow(world).hasCamera);
-    const std::optional<CellBox> box = solidBounds(*world.assets().models.get(kLooseModel)); // the terrain belongs to no group
+    const std::optional<CellBox> box = solidBounds(world.looseVoxels()); // the terrain belongs to no group
     CHECK(box && box->size().x == 512 && box->size().z == 512);
 }
 

@@ -8,6 +8,7 @@
 #include "app/settings_control.h"
 #include "core/log.h"
 #include "core/systems.h"
+#include "io/project_file.h"
 #include "io/recent_projects.h"
 #include "io/vox_import.h"
 #include "present/display.h"
@@ -17,7 +18,6 @@
 #include "render/renderer.h"
 
 #if VX_HAS_EDITOR
-#include "editor/actions.h"
 #include "editor/editor.h"
 #include "editor/launcher.h"
 #endif
@@ -166,17 +166,24 @@ private:
             window_.setTitle("voxel-app");
             return;
         }
-        propagateTransforms(session_->world()); // the UI phase of the first frame already reads WorldTransform
+        updateDerived(session_->world()); // the UI phase of the first frame already reads it
         const glm::uvec2 size = resolution_.resolve(settings_, viewport_, {1280, 720});
         renderer_ = std::make_unique<render::Renderer>(
             context_, render::RendererDesc{.shaderDir = baseDir() / "shaders", .extent = {size.x, size.y},
                                            .settings = settings_.current().render, .debugPrintf = options_.debugPrintf});
         sceneTexture_ = display_.setSceneImage(renderer_->output().view());
+        session_->history().setChunkLimit(renderer_->maxChunks());
         window_.setTitle((session_->name() + " - voxel-app").c_str());
         if (options_.guiTest) guiTest_ = std::make_unique<GuiTest>(window_, *session_, *renderer_, display_);
 #if VX_HAS_EDITOR
         session_->world().events().sink<EntityDestroyed>().connect<&editor::Editor::onEntityDestroyed>(editor_);
-        if (!session_->warnings().empty()) editor_.showProblems("Some parts of this project could not be loaded:", session_->warnings());
+        std::vector<std::string> notes = session_->warnings();
+        const bool isOlder = session_->format() < io::kProjectFormatVersion;
+        if (isOlder)
+            notes.push_back(std::format("This project was made with an older version. The next save converts it to the new format, which older versions "
+                                        "cannot open. The old files are then kept in the folder \"{}\".", io::backupFolder(session_->format())));
+        if (!session_->warnings().empty()) editor_.showProblems("Some parts of this project could not be loaded:", notes);
+        else if (isOlder) editor_.showProblems("About this project:", notes);
 #endif
         rememberSession();
     }
@@ -205,18 +212,25 @@ private:
 #if VX_HAS_EDITOR
         if (!session_ || editor_.isBusy()) return;
         try {
-            if (session_->autosaveIfDue(std::chrono::steady_clock::now(), storage_)) log::info("automatic copy written");
+            if (session_->autosaveIfDue(std::chrono::steady_clock::now(), storage_, unfinishedMove())) log::info("automatic copy written");
         } catch (const std::runtime_error& error) {
             log::error("automatic copy: {}", error.what());
             editor_.showMessage(std::string("The automatic copy could not be written: ") + error.what());
         }
 #endif
     }
+    std::optional<Edit> unfinishedMove() const {
+#if VX_HAS_EDITOR
+        return editor_.unfinishedMove(session_->world());
+#else
+        return {};
+#endif
+    }
     // The GPU is lost or something else ends the program in the middle of the work.
     void rescue() noexcept {
         try {
             if (!session_ || !session_->hasUnsavedChanges()) return;
-            session_->autosave(storage_);
+            session_->autosave(storage_, unfinishedMove());
             log::info("wrote a copy with the unsaved changes; it is offered the next time the project is opened");
         } catch (const std::exception& error) {
             log::error("the unsaved changes are lost: {}", error.what());
@@ -268,7 +282,21 @@ private:
 #endif
     }
     void quit() {
+#if VX_HAS_EDITOR
+        if (session_) // the window can be closed in the middle of a move
+            if (const std::optional<Edit> move = editor_.finishMove(session_->world()); move && !perform(*move)) return;
+#endif
         leave("quitting", [this] { running_ = false; });
+    }
+
+    bool perform(const Edit& edit) {
+        const std::string error = session_->history().perform(session_->world(), edit);
+        if (error.empty()) return true;
+        log::warn("rejected: {}: {}", edit.name, error);
+#if VX_HAS_EDITOR
+        editor_.onEditRefused(edit, error);
+#endif
+        return false;
     }
 
     // ---- the frame --------------------------------------------------------------------------
@@ -296,7 +324,8 @@ private:
         std::optional<render::PickRequest> pick;
         display_.beginGui();
 #if VX_HAS_EDITOR
-        if (session_) editorUi(edits, pick);
+        editor::Output ui;
+        if (session_) ui = editorUi(edits, pick);
         else launcherUi();
         pollFileDialog();
 #else
@@ -315,14 +344,11 @@ private:
 
         // ---- 3. commands: the only place where intent changes the World --------------------------
         if (session_) {
-            for (const Edit& edit : edits) {
-                const std::string error = session_->history().perform(session_->world(), edit);
-                if (error.empty()) continue;
-                log::warn("rejected: {}: {}", edit.name, error);
+            bool isAllDone = true;
+            for (const Edit& edit : edits) isAllDone &= perform(edit);
 #if VX_HAS_EDITOR
-                editor_.showMessage("Not possible: " + error);
+            handleRequests(ui, isAllDone);
 #endif
-            }
             session_->world().events().update();
             autosaveIfDue();
         }
@@ -332,10 +358,10 @@ private:
         // ---- 6. derived, 7. extract --------------------------------------------------------------
         std::optional<render::SceneView> view;
         if (session_) {
-            propagateTransforms(session_->world());
+            updateDerived(session_->world());
 #if VX_HAS_EDITOR
-            const editor::Highlight highlight = editor_.highlight();
-            const render::ViewOptions options{highlight.front, {highlight.entity, highlight.cells, highlight.revision}};
+            const editor::ViewAdditions additions = editor_.additions(session_->world());
+            const render::ViewOptions options{additions.openGroup, additions.selection, additions.selectionOrigin};
 #else
             const render::ViewOptions options;
 #endif
@@ -394,7 +420,7 @@ private:
         info.customSize = settings_.customSize();
         info.samples = renderer_->samples();
         info.pick.reset();
-        if (lastPick_) info.pick = editor::PickAnswer{lastPick_->request.id, lastPick_->request.pixel, lastPick_->entity, lastPick_->voxel, lastPick_->normal};
+        if (lastPick_) info.pick = editor::PickAnswer{lastPick_->request.id, lastPick_->request.pixel, lastPick_->hit, lastPick_->entity, lastPick_->cell, lastPick_->normal};
         info.instancesLeftOut = instancesLeftOut_;
         info.renderProblem = renderer_->problem();
         info.memoryUsed = memory.used;
@@ -405,15 +431,24 @@ private:
         for (const gpu::PassTime& pass : passTimes_) info.gpuPasses.push_back({pass.name, pass.ms});
     }
 
-    void editorUi(std::vector<Edit>& edits, std::optional<render::PickRequest>& pick) {
+    editor::Output editorUi(std::vector<Edit>& edits, std::optional<render::PickRequest>& pick) {
         fillFrameInfo();
         editor::Output ui = editor_.draw(session_->world(), frameInfo_);
         viewport_ = editor_.viewportPixels();
-        edits = std::move(ui.edits);
+        edits = std::exchange(ui.edits, {});
         if (ui.pick) pick = render::PickRequest{ui.pick->pixel, ui.pick->id};
         if (ui.settings) settings_.change(*ui.settings);
         if (ui.resolutionPicked) settings_.dropCustomSize();
-        for (const editor::Request request : ui.requests) handle(request);
+        return ui;
+    }
+
+    // In phase 3, after the edits of the frame: what is saved, undone or left includes them.
+    void handleRequests(const editor::Output& ui, bool isAllDone) {
+        for (const editor::Request request : ui.requests) {
+            const bool needsEdits = request == editor::Request::Save || request == editor::Request::CloseProject || request == editor::Request::Quit;
+            if (isAllDone || !needsEdits) handle(request); // otherwise the user is told why it was not possible
+        }
+        if (!isAllDone) return;
         if (ui.openProject) leave("opening another project", [this, path = *ui.openProject] { tryToOpen(path); });
         if (ui.importVox) importVox(*ui.importVox);
         if (ui.unsavedAnswer) {
@@ -449,7 +484,7 @@ private:
         const std::string name = fs::path(path).filename().string();
         try {
             World& world = session_->world();
-            const io::VoxImport import = io::importVox(path, editor::nextOrder(world, {}));
+            const io::VoxImport import = io::importVox(path, world);
             const std::string error = session_->history().perform(world, {"Import " + name, import.commands, 0, true});
             if (!error.empty()) throw std::runtime_error(error);
             editor_.select(import.root);

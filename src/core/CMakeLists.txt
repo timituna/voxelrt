@@ -2,11 +2,12 @@
 add_library(vx_core STATIC
     cell_set.cpp
     log.cpp
-    model_codec.cpp
     raycast.cpp
     systems.cpp
     undo.cpp
     uuid.cpp
+    volume_codec.cpp
+    volume_draft.cpp
     voxel_ops.cpp
     world.cpp)
 target_include_directories(vx_core PUBLIC "${CMAKE_SOURCE_DIR}/src")

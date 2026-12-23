@@ -1,0 +1,26 @@
+{
+  "version": 3,
+  "name": "Sample",
+  "voxelSize": 0.05000000074505806,
+  "groups": [
+    {
+      "id": "5a3b1e00-0000-4000-8000-00000000000a",
+      "name": "Box"
+    },
+    {
+      "id": "5a3b1e00-0000-4000-8000-00000000000b",
+      "name": "Empty"
+    },
+    {
+      "id": "5a3b1e00-0000-4000-8000-00000000000c",
+      "name": "Blueprint"
+    },
+    {
+      "id": "bf0d6824-fd84-8e9e-a6c3-e8144308c992",
+      "name": "Group"
+    }
+  ],
+  "scenes": [
+    "scenes/main.vxscene"
+  ]
+}

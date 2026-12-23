@@ -3,6 +3,7 @@
 #pragma once
 
 #include "core/settings.h"
+#include "core/voxel_ops.h"
 #include "gpu/gpu_timer.h"
 #include "gpu/resources.h"
 #include "gpu/shader.h"
@@ -34,8 +35,9 @@ struct PickRequest { // what is under this pixel of the render image?
 
 struct Pick { // the answer, for the frame in which the question was asked
     PickRequest request;
-    Uuid entity;            // null: only the sky
-    glm::ivec3 voxel{0};
+    bool hit = false;       // false: only the sky
+    Uuid entity;            // the group or the loose voxels; null: the selected voxels
+    glm::ivec3 cell{0};     // of the world
     glm::ivec3 normal{0};   // of the face that was hit
 };
 
@@ -72,6 +74,7 @@ public:
     uint32_t samples() const { return sampleCount_; } // accumulated since the last reset
     const std::string& problem() const { return problem_; } // non-empty: why some voxels are not shown
     VkDeviceSize voxelMemory() const { return cells_.size() + bricks_.size(); }
+    uint32_t maxChunks() const; // how many can be stored, not counting those of a single material
 
     // Development builds: swaps in the pipeline when the .spv changed on disk. Returns true if it did.
     bool reloadShaderIfChanged();
@@ -90,16 +93,14 @@ private:
         const void* source;
         const Chunk* chunk = nullptr; // instead of `source`: its cells, in the order of the shader
     };
-    struct GpuModel { // what is known about the GPU copy of one voxel model
-        AssetHandle<VoxelModel> handle;
+    struct GpuVolume { // what is known about the GPU copy of one volume
+        std::map<ChunkCoord, uint32_t> entries; // as in the chunk table, see gpu_shared.h
         uint64_t revision = 0, materialsRevision = 0;
-        std::map<ChunkCoord, uint32_t> chunks; // where they are in the pool
-        CellBox box;                           // of everything solid
-        std::array<uint32_t, gpu::kPaletteSize> materials{};
-        bool transparent = false;              // some of its voxels are
-        uint32_t palette = 0, table = 0;       // where its parts of palettes_ and tables_ begin
-        glm::ivec3 tableLo{0};
-        glm::uvec3 tableSize{0};
+        CellBox box;              // of everything solid
+        bool transparent = false; // some of its voxels are
+        uint32_t directory = 0;   // where it begins in tables_, see gpu_shared.h
+        glm::ivec3 regionLo{0};
+        glm::uvec3 regions{0};    // 0: it did not fit
         bool isPresent = false;
     };
     struct PendingPick {
@@ -115,11 +116,10 @@ private:
     void waitBeforeChange(); // before a buffer that the GPU may still use is replaced
     template <class T> bool update(Mirror<T>& mirror, std::vector<T> now); // true if something changed
     void makeRoom(uint32_t chunks); // in the pool, as far as possible
-    void release(GpuModel& model);
-    bool updateChunks(const SceneView& view); // true if chunks came or went
-    void updateModels(const SceneView& view, bool chunksMoved);
+    void release(uint32_t entry); // of a chunk table
+    bool updateChunks(const SceneView& view); // true if the chunk tables have to change
+    void updateTables(const SceneView& view, bool chunksChanged);
     void updateInstances(const SceneView& view, gpu::Scene& scene);
-    void updateSelection(const SceneView& view);
     void uploadNow();
     void recordUploads(VkCommandBuffer cmd, uint32_t frameSlot);
 
@@ -140,17 +140,17 @@ private:
 
     gpu::Image sceneImage_, accumulation_;
 
-    // The pool of chunks: 32 KiB of cells and 8 bytes of bricks each.
+    // The pool of chunks (ADR-0036): 64 KiB of cells and 8 bytes of occupancy each.
     gpu::Buffer cells_, bricks_;
     uint32_t poolSize_ = 0, poolUsed_ = 0; // chunks; those from poolUsed_ on were never needed
     std::vector<uint32_t> poolFree_;       // below poolUsed_
     uint32_t chunksLeftOut_ = 0;           // for lack of memory
-    std::map<Uuid, GpuModel> models_;
+    std::map<uint64_t, GpuVolume> volumes_; // by VoxelVolume::identity; exactly those that are visible
 
     Mirror<gpu::Scene> scene_;
     Mirror<gpu::PointLight> lights_;
-    Mirror<gpu::Instance> instances_;
-    Mirror<uint32_t> palettes_, tables_, selection_;
+    Mirror<gpu::VolumeInstance> instances_;
+    Mirror<uint32_t> tables_;
     Mirror<gpu::Material> materials_;
     Mirror<gpu::Node> nodes_;
     gpu::Buffer pickBuffer_;
@@ -159,9 +159,8 @@ private:
     bool buffersReplaced_ = false; // since the descriptor set was written
     std::array<std::optional<PendingPick>, gpu::kFramesInFlight> picks_;
     std::vector<Uuid> drawnEntities_; // by instance index
+    std::vector<CellBox> boxes_;      // likewise: what the tree was made from
     bool hasTransparency_ = false;    // some visible voxel is transparent
-    Uuid selectionEntity_;
-    uint64_t selectionRevision_ = 0;
     std::string problem_;
     CameraView lastCamera_;
 

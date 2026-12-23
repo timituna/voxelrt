@@ -4,11 +4,12 @@ A voxel scene editor for Linux with a ray-traced view. You draw voxels with the 
 objects, give them materials such as metal, light or glass, and save the scene as a project. The image is
 traced by a Vulkan 1.3 compute shader while you work.
 
-![A village in the editor. A wall that was just drawn is selected, ready to become a group](docs/screenshot.jpg)
+![A village in the editor. The wall was just drawn and grouped; the arrows move it](docs/screenshot.jpg)
 
 - **Projects** in ordinary folders, with undo for every change, automatic copies, and recovery after a crash
 - **Drawing anywhere** in one large voxel grid: place, erase, paint, fill boxes
-- **Groups** made from any voxels you select, to move, copy, nest, open and take apart again
+- **Groups** made from any voxels you select, to move, copy, nest, open and take apart again. Linked copies change
+  together
 - **Materials** shared by the whole project: colour, roughness, metal, emission and tinted glass that casts
   coloured shadows
 - **Import** of MagicaVoxel `.vox` files
@@ -155,11 +156,12 @@ Xvfb for the window tests. CI uses the same script on both distributions.
    You get a piece of ground, a sun, a camera and some materials.
 2. **Look around:** hold the right mouse button on the image and move the mouse. **Fly** with `W` `A` `S`
    `D`, and `Q` / `E` for down / up.
-3. **Draw:** choose a material in the **Materials** panel, then **Box fill** above the image, and drag on the
-   ground. Hold `Shift` during the drag to make the box higher. Try **Place** and **Erase**, too.
-4. **Group it:** choose **Box select** and drag on the ground around what you built. Everything that stands
-   there turns orange. Press `Ctrl+G`: now it is one object.
-5. **Move it:** drag the arrows. `Ctrl+D` makes a copy.
+3. **Draw:** choose a material in the **Materials** panel, then **Box fill** above the image. Drag a rectangle on
+   the ground, release the button, move the mouse up to set the height, and click. Try **Place** and **Erase**, too.
+4. **Group it:** choose **Box select** and do the same around what you built. What is in the box turns orange. Press
+   `Ctrl+G`: now it is one object.
+5. **Move it:** drag the arrows. `Ctrl+D` makes a copy, and `Ctrl+Shift+D` one that is *linked*: a change to one of
+   them changes both.
 6. Save with `Ctrl+S`.
 
 ### Loose voxels and groups
@@ -167,22 +169,24 @@ Xvfb for the window tests. CI uses the same script on both distributions.
 Voxels that you draw are **loose** at first. They belong to no group, like the ground of a new project. Draw as
 much as you like and group things later, or never.
 
-A **group** is an object: it can be moved, copied, hidden, renamed, and put into another group. Imported
-MagicaVoxel objects are groups. A group has no fixed size and does not harm what it touches: move it away, and
-the voxels below it are still there.
+A **group** is an object: it can be moved, copied, hidden, renamed, and put into another group. A closed group is
+protected: *Erase* and *Paint* do not change it. A group also does not harm what it touches: move it away, and the
+voxels below it are still there. Where groups overlap, you see the one that comes later in the **Scene** panel; drag
+entries there to change the order.
 
 | To do this | Do that |
 |---|---|
-| Make a group | Select voxels with **Box select** or **Select same**, then `Ctrl+G` |
-| Add voxels to a group | Select them, `Ctrl`+click the group, then `Ctrl+G` |
-| Change what is in a group | Double-click it with **Select**: it is **open**. What you draw now belongs to it, and the rest of the scene is protected. `Esc` or **Done** leaves it |
-| Take voxels out of a group | Open it, select them, `Ctrl+Shift+G` |
-| Take a group apart | Select it, `Ctrl+Shift+G`: its voxels are loose again |
-| Put groups together | Drag one onto another in the **Scene** panel |
-| Copy a group | `Ctrl+D` for an independent copy. `Ctrl+Shift+D` for a **linked** one, which shares its voxels: change one, and all of them change |
+| Make a group | Select something, then `Ctrl+G`. A group can contain voxels, lights, cameras and other groups |
+| Change what is in a group | Double-click it with **Select**: it is **open**. What you draw now belongs to it, and everything else is dimmed and protected. `Esc`, or a double-click outside, closes it |
+| See where you are | The path above the image, such as `Scene > House > Door`. Click a part of it to go back there |
+| Add something to a group | Select it, choose **Add to group...**, then click the group. Or drag it onto the group in the **Scene** panel |
+| Take something out of a group | Open the group, select it, `Ctrl+Shift+G` |
+| Take a group apart | Select it, `Ctrl+Shift+G` |
+| Copy a group | `Ctrl+D` for an independent copy, `Ctrl+Shift+D` for a **linked** one. **Make independent** in the Inspector separates a linked copy from the others |
+| Use a group many times | Drag it from the **Blueprints** panel into the image. That panel lists all groups with linked copies, and those that you save there |
 
-While no group is open, *Erase*, *Paint* and *Box erase* work on everything you point at. *Box fill* only makes
-loose voxels.
+**Moving voxels.** Selected voxels *float* while you move them: they do no harm on the way, and you can move them as
+often as you like. They replace what is in their place when you deselect them or choose another tool.
 
 ### Tools in the viewport
 
@@ -195,10 +199,17 @@ Buttons above the image, or the number keys.
 | `3` | Erase | Removes voxels, also one layer per drag |
 | `4` | Paint | Changes the material of voxels and follows the surface |
 | `5` | Pick | Makes the material of the clicked voxel the active one |
-| `6` | Box fill | Drag out a box. `Shift` during the drag sets its height |
-| `7` | Box erase | The same, but removes everything in the box |
-| `8` | Box select | Drag on the ground around something to select what stands there, or over a surface to select its voxels. `Shift` sets the height or depth. `Ctrl` adds, or takes away when you start on a selected voxel |
-| `9` | Select same | Click a voxel to select all connected ones of the same material. Both conditions can be switched off |
+| `6` | Box fill | Fills the empty places in a box |
+| `7` | Box erase | Removes the voxels in a box |
+| `8` | Box select | Selects the voxels in a box, and the groups that are completely inside |
+| `9` | Brush select | Selects the voxels that you paint over |
+| `0` | Connected | Selects the clicked voxel with everything that touches it, if you like only of the same material |
+
+**Boxes:** drag a rectangle on any surface, release the button, move the mouse to set the height or depth, and click.
+The mouse wheel sets the depth, too. `Esc` cancels.
+
+**Selecting:** `Shift` adds to the selection. `Alt` or `Ctrl` removes from it; many desktops keep `Alt`+click for
+themselves.
 
 ### Shortcuts
 
@@ -207,21 +218,22 @@ Buttons above the image, or the number keys.
 | Right mouse button | Look around; `W` `A` `S` `D` `Q` `E` to fly, `Shift` for four times the speed |
 | `Ctrl+Z`, `Ctrl+Shift+Z` or `Ctrl+Y` | Undo, redo |
 | `Ctrl+S` | Save |
-| `Ctrl+G`, `Ctrl+Shift+G` | Group, ungroup |
+| `Ctrl+G`, `Ctrl+Shift+G` | Group, ungroup (or take out of the open group) |
 | `Ctrl+A` | Select all loose voxels, or all of the open group |
 | `Ctrl+D`, `Ctrl+Shift+D` | Duplicate, duplicate linked |
 | `Delete`, `F2` | Delete, rename |
-| `Esc` | One step back: give up a box, deselect, go back to Select, leave the group |
+| `Esc` | One step back: cancel a box, close the group, deselect, go back to Select |
 | `Ctrl+Q` | Quit |
 
 ### Panels
 
-- **Scene:** everything in the scene. Drag an entity onto another to put it in there; they then move together.
-  The checkbox hides an entity with everything below it.
+- **Scene:** everything in the scene. Where groups overlap, the lower one in this list is seen. Drag entries to change
+  the order or to put them into a group. The checkbox hides an entry with everything in it.
 - **Inspector:** what is selected. Drag a number, or double-click it to type.
 - **Materials:** editing one changes every voxel that has it. *Make unique* gives the selected voxels or the
-  selected group a copy. For glass, raise *Transmission*; *Tint distance* is the thickness, in voxels, at which
-  the glass has its full colour.
+  selected group a copy. Deleting one gives its voxels the *Default* material. For glass, raise *Transmission*;
+  *Tint distance* is the thickness, in voxels, at which the glass has its full colour.
+- **Blueprints:** groups to use again. Drag one into the image to place a linked copy.
 - **Voxels:** what new voxels belong to, which materials are in there, and editing by coordinates.
 - **Settings:** render resolution, reflections and other graphics options. They belong to you, not to the
   project, and are remembered.
@@ -248,11 +260,12 @@ project in the list has moved.
   save fails, for example because the disk is full, the previous save is untouched.
 - **MagicaVoxel:** **File → Import .vox...** adds a scene to the open project, as one undo step. Each object
   becomes a group. There is no export.
-- **Limits:** a voxel can be up to 2048 voxels away from the middle of the world, or from the position of its
-  group. A group can have 255 materials. The nearest 4096 groups are drawn; the Stats panel tells you when some
-  are left out.
-- **Older projects** open as before. Every model is a group now, also the ground: select it and press
-  `Ctrl+Shift+G` to make it loose. Once you save such a project, versions before 0.3 can no longer open it.
+- **Limits:** the world has 8192 × 8192 voxels and is 2048 high; the editor shows its end when you come near. A project
+  can have 4096 materials. The nearest 4096 groups are drawn; the Stats panel tells you when some are left out.
+- **Older projects** open as before. The first save converts them, and versions before 0.4 cannot open them afterwards.
+  The old files are kept in the project's folder, in `backup of version 1` or `backup of version 2`. Delete that when
+  you no longer need it. In projects from version 0.2, the ground is a group: select it and press `Ctrl+Shift+G` to draw
+  on it freely.
 - With git, put `.recovery/` into the project's `.gitignore`.
 
 ### Command line
@@ -264,7 +277,7 @@ project in the list has moved.
 | Option | Effect |
 |---|---|
 | `--project FOLDER` | Opens this project instead of the launcher |
-| `--scene NAME` | A built-in scene to try things: `default` (a landscape 512 voxels wide), `test`, `models` (19 groups on some ground) or `glass` |
+| `--scene NAME` | A built-in scene to try things: `default` (a landscape 512 voxels wide), `test`, `models` (19 groups on some ground), `glass` or `village` (500 groups on 1024 × 1024 voxels) |
 | `--headless FILE.png` | Renders an image without a window, for example on a server |
 | `--size 720p`, `1080p`, `WxH` or `viewport` | Render resolution, for this run only |
 | `--samples N` | Headless: how many samples per pixel |
@@ -337,10 +350,14 @@ design 4.2 and checked by the `rules` test.
 | `shaders` | `trace.comp` and what it includes |
 | `tests` | Test program, golden images, and a sample project of every file version |
 
-More: the design in two parts, [the renderer](docs/design.md) and [the scene editor](docs/design-v2.md);
-[decision records](docs/adr); the choices that were left open, [v1 notes](docs/v1-notes.md) and
-[v2 notes](docs/v2-notes.md); [performance](docs/perf.md). Where they differ, the newest decision record wins,
-then the scene editor design. How voxels and groups work now is in records 0032 to 0034.
+**Versions** follow [Semantic Versioning](https://semver.org). As long as the first number is 0, a new second number can
+also mean an incompatible change, such as a new version of the project files:
+[ADR-0037](docs/adr/0037-semantic-versioning.md).
+
+More: the design in three parts, [the renderer](docs/design.md), [the scene editor](docs/design-v2.md) and
+[free drawing and groups](docs/design-v2.5.md). Where they differ, the later one wins. What was decided on the way is in
+the notes to each part ([1](docs/v1-notes.md), [2](docs/v2-notes.md), [3](docs/v2.5-notes.md)) and in the
+[decision records](docs/adr). Measurements are in [performance](docs/perf.md).
 
 ## Troubleshooting
 
@@ -366,8 +383,9 @@ them with a number; choose one with `--device 1` or `--device nvidia`.
 **"This desktop offers no file dialog" after *Browse...*.** Type the path instead. Usual desktops have a
 dialog; in a minimal one, install `zenity`.
 
-**A project opens with a list of problems.** Files were missing or damaged. The rest of the project is there,
-and saving leaves the damaged files as they are. Restore them from a backup and open the project again.
+**A project opens with a list of problems.** Files were missing or damaged. The rest of the project is there. Groups
+that lost their place because of the damage are in the **Blueprints** panel. Saving keeps the damaged files and deletes
+no group. Restore the files from a backup and open the project again.
 
 **The picture is slow with glass or reflections.** Both cost extra rays. In the **Settings** panel, choose
 720p, turn reflections off, or lower *Max transparent surfaces*.

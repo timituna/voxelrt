@@ -22,23 +22,42 @@ void fileMenu(const PanelContext& c) {
     if (ImGui::MenuItem("Quit", "Ctrl+Q")) c.request(Request::Quit);
 }
 
+bool mayUndo(const PanelContext& c) { // also what was not put down yet
+    return c.frame.project.undo.has_value() || c.state.floating;
+}
+bool mayRedo(const PanelContext& c) {
+    return c.frame.project.redo.has_value() && !c.state.floating;
+}
+void ungroupOrTakeOut(const PanelContext& c) {
+    if (hasSelectedGroup(c)) ungroupSelected(c);
+    else if (!c.state.openGroup.isNull() && !c.state.selection.empty()) takeOutSelected(c);
+}
+
 void editMenu(const PanelContext& c) {
     const ProjectInfo& project = c.frame.project;
-    const std::string undo = project.undo ? "Undo " + *project.undo : "Undo";
-    const std::string redo = project.redo ? "Redo " + *project.redo : "Redo";
-    if (ImGui::MenuItem((undo + "###undo").c_str(), "Ctrl+Z", false, project.undo.has_value())) c.request(Request::Undo);
-    if (ImGui::MenuItem((redo + "###redo").c_str(), "Ctrl+Shift+Z", false, project.redo.has_value())) c.request(Request::Redo);
+    const Selection& selection = c.state.selection;
+    const std::string undoText = c.state.floating ? "Undo " + c.state.floating->name : project.undo ? "Undo " + *project.undo : "Undo";
+    const std::string redoText = mayRedo(c) ? "Redo " + *project.redo : "Redo";
+    if (ImGui::MenuItem((undoText + "###undo").c_str(), "Ctrl+Z", false, mayUndo(c))) undo(c);
+    if (ImGui::MenuItem((redoText + "###redo").c_str(), "Ctrl+Shift+Z", false, mayRedo(c))) c.request(Request::Redo);
     ImGui::Separator();
-    const bool voxels = hasSelectedVoxels(c.state), entity = !voxels && !c.state.selection.isNull() && c.state.selection != kLooseVoxels;
-    if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, voxels || entity)) duplicateSelection(c, false);
+    if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, !selection.empty())) duplicateSelected(c, false);
     ImGui::SetItemTooltip("A copy of its own: changing one of them does not change the other.");
-    if (ImGui::MenuItem("Duplicate linked", "Ctrl+Shift+D", false, entity)) duplicateSelection(c, true);
-    ImGui::SetItemTooltip("A copy that shares its voxels with the original: changing one of them changes both.");
-    if (ImGui::MenuItem("Delete", "Del", false, voxels || entity)) deleteSelection(c);
+    if (ImGui::MenuItem("Duplicate linked", "Ctrl+Shift+D", false, hasSelectedGroup(c))) duplicateSelected(c, true);
+    ImGui::SetItemTooltip("A copy of the group that shares its contents with the original: changing one of them changes both.");
+    if (ImGui::MenuItem("Delete", "Del", false, !selection.empty())) deleteSelected(c);
     ImGui::Separator();
-    if (ImGui::MenuItem(voxels && isTargetGroup(c) ? "Add voxels to the group###group" : "Group voxels###group", "Ctrl+G", false, voxels)) groupSelection(c);
-    if (ImGui::MenuItem(voxels ? "Take voxels out of the group###ungroup" : "Ungroup###ungroup", "Ctrl+Shift+G", false, canUngroup(c))) ungroupSelection(c);
+    if (ImGui::MenuItem("Group", "Ctrl+G", false, !selection.empty())) groupSelected(c);
+    if (ImGui::MenuItem("Add to group...", nullptr, false, !selection.empty())) {
+        c.state.tools.active = Tool::Select;
+        c.state.tools.choosesGroup = true;
+    }
+    const bool takesOut = !hasSelectedGroup(c) && !c.state.openGroup.isNull() && !selection.empty();
+    if (ImGui::MenuItem(takesOut ? "Take out of the group###ungroup" : "Ungroup###ungroup", "Ctrl+Shift+G", false, takesOut || hasSelectedGroup(c))) ungroupOrTakeOut(c);
+    ImGui::Separator();
     if (ImGui::MenuItem(c.state.openGroup.isNull() ? "Select all loose voxels###all" : "Select all voxels of the group###all", "Ctrl+A")) selectAll(c);
+    if (ImGui::MenuItem("Deselect", "Esc", false, !selection.empty())) deselect(c);
+    if (ImGui::MenuItem("Close the group", "Esc", false, !c.state.openGroup.isNull())) leaveGroup(c);
 }
 
 void shortcuts(const PanelContext& c) {
@@ -46,24 +65,23 @@ void shortcuts(const PanelContext& c) {
     if (isBusy(c.state) || ImGui::GetIO().WantTextInput || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) return;
     constexpr ImGuiInputFlags kGlobal = ImGuiInputFlags_RouteGlobal;
     constexpr ImGuiInputFlags kRepeat = kGlobal | ImGuiInputFlags_Repeat;
-    const ProjectInfo& project = c.frame.project;
-    if (project.undo && ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Z, kRepeat)) c.request(Request::Undo);
-    if (project.redo && (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z, kRepeat) ||
-                         ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Y, kRepeat)))
+    if (mayUndo(c) && ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Z, kRepeat)) undo(c);
+    if (mayRedo(c) && (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z, kRepeat) ||
+                       ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Y, kRepeat)))
         c.request(Request::Redo);
-    if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_S, kGlobal) && !project.path.empty()) c.request(Request::Save);
+    if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_S, kGlobal) && !c.frame.project.path.empty()) c.request(Request::Save);
     if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Q, kGlobal)) c.request(Request::Quit);
-    if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_D, kGlobal)) duplicateSelection(c, false);
-    if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_D, kGlobal)) duplicateSelection(c, !hasSelectedVoxels(c.state));
-    if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_G, kGlobal)) groupSelection(c);
-    if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_G, kGlobal)) ungroupSelection(c);
+    if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_D, kGlobal)) duplicateSelected(c, false);
+    if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_D, kGlobal)) duplicateSelected(c, true);
+    if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_G, kGlobal)) groupSelected(c);
+    if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_G, kGlobal)) ungroupOrTakeOut(c);
     if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_A, kGlobal)) selectAll(c);
-    if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) deleteSelection(c);
+    if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) deleteSelected(c);
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) { // back to the start, one step at a time
-        if (hasSelectedVoxels(c.state)) selectVoxels(c, {}, {});
-        else if (c.state.tools.active != Tool::Select) c.state.tools.active = Tool::Select;
-        else if (!c.state.selection.isNull()) c.state.selection = {};
-        else if (!c.state.openGroup.isNull()) leaveGroup(c, false);
+        if (c.state.tools.choosesGroup) c.state.tools.choosesGroup = false;
+        else if (!c.state.openGroup.isNull()) leaveGroup(c);
+        else if (!c.state.selection.empty()) deselect(c);
+        else setTool(c, Tool::Select);
     }
 }
 
@@ -133,12 +151,15 @@ void unsavedDialog(const PanelContext& c) {
 }
 
 void problemsDialog(const PanelContext& c) {
-    if (!beginDialog("Problems", c.state.openProblems)) return;
+    if (!beginDialog("Notice", c.state.openProblems)) return;
     ImGui::TextUnformatted(c.state.problemsTitle.c_str());
     ImGui::Spacing();
     if (ImGui::BeginChild("list", ImVec2(ImGui::GetFontSize() * 44.0f, ImGui::GetFontSize() * 14.0f), ImGuiChildFlags_Borders)) {
         ImGui::PushTextWrapPos(0.0f);
-        for (const std::string& line : c.state.problems) ImGui::BulletText("%s", line.c_str());
+        for (const std::string& line : c.state.problems) {
+            ImGui::Bullet();
+            ImGui::TextWrapped("%s", line.c_str());
+        }
         ImGui::PopTextWrapPos();
     }
     ImGui::EndChild();
@@ -177,6 +198,7 @@ void drawDialogs(const PanelContext& c) {
     unsavedDialog(c);
     problemsDialog(c);
     drawDeleteMaterialDialog(c);
+    drawDeleteBlueprintDialog(c);
 }
 
 } // namespace vx::editor

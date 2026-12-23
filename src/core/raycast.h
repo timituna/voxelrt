@@ -2,7 +2,7 @@
 // (design v2 6.3); a brush stroke then continues with these.
 #pragma once
 
-#include "core/assets.h"
+#include "core/voxel_volume.h"
 
 #include <optional>
 
@@ -25,7 +25,7 @@ struct VoxelHit {
     float distance = 0.0f;
 };
 
-// The first solid cell along a ray given in the model's cell coordinates.
-std::optional<VoxelHit> raycast(const VoxelModel& model, const Ray& ray);
+// The first solid cell along a ray given in the volume's cell coordinates.
+std::optional<VoxelHit> raycast(const VoxelVolume& volume, const Ray& ray);
 
 } // namespace vx
