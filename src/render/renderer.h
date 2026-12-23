@@ -101,7 +101,7 @@ private:
         const gpu::Buffer* target;
         VkDeviceSize offset, size;
         const void* source;
-        const Chunk* chunk = nullptr; // instead of `source`: its cells, in the order of the shader
+        void (*pack)(const Chunk&, std::byte*) = nullptr; // `source` is a chunk, and this writes what the shader reads
     };
     struct Slot { // of the pool. Volumes that share a chunk share its slot
         uint32_t index = 0, users = 0;
@@ -168,7 +168,7 @@ private:
 
     gpu::Image sceneImage_, accumulation_;
 
-    // The pool of chunks (ADR-0036): 64 KiB of cells and 8 bytes of occupancy each.
+    // The pool of chunks (ADR-0036): 64 KiB of cells and a ChunkBricks each.
     gpu::Buffer cells_, bricks_;
     uint32_t poolSize_ = 0, poolUsed_ = 0; // chunks; those from poolUsed_ on were never needed
     std::vector<uint32_t> poolFree_;       // below poolUsed_

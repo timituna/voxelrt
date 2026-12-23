@@ -7,7 +7,7 @@
 layout(set = 0, binding = 0, rgba8) uniform writeonly image2D sceneImage;
 layout(set = 0, binding = 1, rgba32f) uniform image2D accumImage;
 layout(set = 0, binding = 2, scalar) readonly buffer CellBlock { uint chunkCells[]; };    // brick by brick, 2 cells per word
-layout(set = 0, binding = 3, scalar) readonly buffer BrickBlock { uvec2 chunkBricks[]; }; // Chunk::occupancy
+layout(set = 0, binding = 3, scalar) readonly buffer BrickBlock { ChunkBricks chunkBricks[]; };
 layout(set = 0, binding = 4, scalar) uniform SceneBlock { Scene scene; };
 layout(set = 0, binding = 5, scalar) readonly buffer LightBlock { Light lights[]; };
 layout(set = 0, binding = 6, scalar) readonly buffer InstanceBlock { VolumeInstance instances[]; };

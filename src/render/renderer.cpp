@@ -21,7 +21,7 @@ namespace vx::render {
 namespace {
 
 constexpr VkDeviceSize kChunkBytes = kChunkCells * sizeof(MaterialNumber);
-constexpr VkDeviceSize kBrickBytes = sizeof(Chunk::occupancy);
+constexpr VkDeviceSize kBrickBytes = sizeof(gpu::ChunkBricks);
 
 constexpr VkDeviceSize kUploadPerFrame = 8ull << 20; // more than this is uploaded at once, waiting for the GPU
 constexpr VkDeviceSize kUploadBatch = 32ull << 20;
@@ -46,6 +46,37 @@ void packCells(const Chunk& chunk, std::byte* out) {
                 for (uint32_t z = bz; z < bz + kBrick; ++z)
                     for (uint32_t y = by; y < by + kBrick; ++y, out += kBrick * sizeof(MaterialNumber))
                         std::memcpy(out, &chunk.cells[bx + kChunk * (y + kChunk * z)], kBrick * sizeof(MaterialNumber));
+}
+
+void packBricks(const Chunk& chunk, std::byte* out) {
+    using gpu::kBrick, gpu::kChunk;
+    gpu::ChunkBricks bricks{};
+    std::memcpy(&bricks.occupancy, &chunk.occupancy, sizeof(chunk.occupancy));
+    for (uint32_t brick = 0; brick < 64; ++brick) {
+        if ((chunk.occupancy >> brick & 1u) == 0) continue;
+        const MaterialNumber* corner = &chunk.cells[(brick % 4 + kChunk * (brick / 4 % 4 + kChunk * (brick / 16))) * kBrick];
+        glm::uvec3 first(kBrick), last(0);
+        std::array<MaterialNumber, kBrick> across{}; // all rows in one
+        for (uint32_t z = 0; z < kBrick; ++z)
+            for (uint32_t y = 0; y < kBrick; ++y) {
+                const MaterialNumber* row = corner + kChunk * (y + kChunk * z);
+                MaterialNumber any = 0;
+                for (uint32_t x = 0; x < kBrick; ++x) {
+                    across[x] = MaterialNumber(across[x] | row[x]);
+                    any = MaterialNumber(any | row[x]);
+                }
+                if (any == kAir) continue;
+                first = glm::min(first, glm::uvec3(kBrick, y, z));
+                last = glm::max(last, glm::uvec3(0, y, z));
+            }
+        for (uint32_t x = 0; x < kBrick; ++x) {
+            if (across[x] == kAir) continue;
+            first.x = std::min(first.x, x);
+            last.x = x;
+        }
+        bricks.filled[brick] = first.x | first.y << 3 | first.z << 6 | last.x << 9 | last.y << 12 | last.z << 15;
+    }
+    std::memcpy(out, &bricks, sizeof(bricks));
 }
 
 // Descriptor set 0, in binding order.
@@ -330,8 +361,8 @@ bool Renderer::updateChunks(const SceneView& view) {
     std::size_t room = view.spreadUploads ? kChunksPerFrame : ~std::size_t(0);
     const auto write = [&](uint32_t slot, const Chunk& chunk) {
         ++chunksUploaded_;
-        writes_.push_back({&cells_, slot * kChunkBytes, kChunkBytes, nullptr, &chunk});
-        writes_.push_back({&bricks_, slot * kBrickBytes, kBrickBytes, &chunk.occupancy});
+        writes_.push_back({&cells_, slot * kChunkBytes, kChunkBytes, &chunk, packCells});
+        writes_.push_back({&bricks_, slot * kBrickBytes, kBrickBytes, &chunk, packBricks});
     };
     const auto show = [&](GpuVolume& known, ChunkCoord coord, const std::shared_ptr<const Chunk>& chunk) {
         const auto stored = known.entries.find(coord);
@@ -689,10 +720,10 @@ void Renderer::uploadNow() {
             const Write& write = writes_[next];
             VkDeviceSize size = write.size - done;
             if (used + size > kUploadBatch) {
-                if (write.chunk || used == kUploadBatch) break; // chunks are not divided
+                if (write.pack || used == kUploadBatch) break; // chunks are not divided
                 size = kUploadBatch - used;
             }
-            if (write.chunk) packCells(*write.chunk, staging.mapped() + used);
+            if (write.pack) write.pack(*static_cast<const Chunk*>(write.source), staging.mapped() + used);
             else std::memcpy(staging.mapped() + used, static_cast<const std::byte*>(write.source) + done, size);
             copies.push_back({write.target->handle(), {used, write.offset + done, size}});
             used += size;
@@ -722,7 +753,7 @@ void Renderer::recordUploads(VkCommandBuffer cmd, uint32_t frameSlot) {
     gpu::memoryBarrier(cmd, kComputeRead, kTransferWrite); // the previous frame may still be reading
     for (const Write& write : writes_) {
         const std::optional<gpu::StagingRing::Slice> slice = staging_.allocate(write.size); // prepare() made sure that all fit
-        if (write.chunk) packCells(*write.chunk, slice->data);
+        if (write.pack) write.pack(*static_cast<const Chunk*>(write.source), slice->data);
         else std::memcpy(slice->data, write.source, write.size);
         const VkBufferCopy region{slice->offset, write.offset, write.size};
         vkCmdCopyBuffer(cmd, staging_.buffer(), write.target->handle(), 1, &region);

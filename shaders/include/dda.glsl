@@ -1,5 +1,5 @@
-// Voxel traversal (Amanatides & Woo 1987) in four steps: empty regions, chunks and bricks are crossed as one, and
-// only bricks that contain something cell by cell.
+// Voxel traversal (Amanatides & Woo 1987) in four steps: empty regions, chunks and bricks are crossed as one, and so is
+// the empty part of a brick above, below or beside all that is in it. Only the rest is crossed cell by cell.
 #ifndef VX_DDA_GLSL
 #define VX_DDA_GLSL
 
@@ -40,10 +40,15 @@ bool isSurface(uint material, uint medium) {
     return material != medium;
 }
 
-// One-hot mask of the smallest component (exactly one axis, also on ties).
+// One-hot mask of the axis whose face is crossed first or last. Of faces at the same distance, z comes before y before x:
+// always, or a ray could take another way past an edge if the voxels were divided into other blocks.
 vec3 minAxis(vec3 v) {
     if (v.x < v.y) return v.x < v.z ? vec3(1, 0, 0) : vec3(0, 0, 1);
     return v.y < v.z ? vec3(0, 1, 0) : vec3(0, 0, 1);
+}
+vec3 maxAxis(vec3 v) {
+    if (v.x >= v.y) return v.x >= v.z ? vec3(1, 0, 0) : vec3(0, 0, 1);
+    return v.y >= v.z ? vec3(0, 1, 0) : vec3(0, 0, 1);
 }
 
 // The material at a place of a volume, in its own cells. 0: there is no voxel.
@@ -84,6 +89,18 @@ bool isCovered(ivec3 cell, uint priority) {
     return false;
 }
 
+// The cell that a ray is in when it crosses a face of this axis at t. The place alone is not enough: it is rounded, and
+// near an edge the ray could get past the two cells that meet there. What counts is which faces it crossed before.
+ivec3 cellAt(GridRay ray, float t, vec3 axis) {
+    const ivec3 cell = ivec3(floor(ray.origin + ray.dir * t));
+    const vec3 entered = (vec3(cell + 1 - ray.forward) - ray.origin) * ray.inv;
+    const vec3 left = (vec3(cell + ray.forward) - ray.origin) * ray.inv;
+    const ivec3 isBeforeAxis = ivec3(0, int(axis.x), 1 - int(axis.z)); // at the same distance, see minAxis()
+    const ivec3 hasLeft = ivec3(lessThan(left, vec3(t))) | (ivec3(equal(left, vec3(t))) & isBeforeAxis);
+    const ivec3 hasEntered = ivec3(lessThan(entered, vec3(t))) | (ivec3(equal(entered, vec3(t))) & isBeforeAxis);
+    return cell + (hasLeft + hasEntered - 1) * (ray.forward * 2 - 1);
+}
+
 // Walks a ray through the cells of one volume, which lie in the box of `node`. Returns false if nothing is hit
 // in [0, tMax] or maxSteps runs out. Distances are always computed from the ray origin and the cells of the
 // world, never summed up: there is no drift, and faces in the same place have exactly the same distance in
@@ -118,8 +135,8 @@ bool traceVolume(Node node, GridRay ray, float tMax, uint medium, out GridHit hi
     const ivec3 stepDir = ray.forward * 2 - 1;
 
     // The axis we last crossed: the entry face, or the dominant direction when starting inside.
-    vec3 axis = tBox > 0.0 ? minAxis(-near) : minAxis(-abs(ray.dir));
-    ivec3 cell = clamp(ivec3(floor(ray.origin + ray.dir * t)), boxLo, boxHi - 1); // of the world
+    vec3 axis = tBox > 0.0 ? maxAxis(near) : minAxis(-abs(ray.dir));
+    ivec3 cell = clamp(tBox > 0.0 ? cellAt(ray, t, axis) : ivec3(floor(ray.origin)), boxLo, boxHi - 1); // of the world
     if (tBox > 0.0) {
         const ivec3 entry = mix(boxHi - 1, boxLo, equal(ray.forward, ivec3(1)));
         cell = ivec3(mix(vec3(cell), vec3(entry), axis));
@@ -140,11 +157,12 @@ bool traceVolume(Node node, GridRay ray, float tMax, uint medium, out GridHit hi
             page = chunkTable[directory + r.x + regionDims.x * (r.y + regionDims.y * r.z)];
             const uvec3 c = uvec3(here) & 7u;
             stored = page == 0u ? 0u : chunkTable[page + c.x + 8u * (c.y + 8u * c.z)];
-            if (stored != 0u && (stored & kUniform) == 0u) bricks = chunkBricks[stored - 1u];
+            if (stored != 0u && (stored & kUniform) == 0u) bricks = chunkBricks[stored - 1u].occupancy;
         }
-        // The block around the cell in which all cells are the same: the whole region or chunk, an empty brick, or
-        // just the cell.
+        // The block around the cell in which all cells are the same: the whole region or chunk, an empty brick, the
+        // empty part of a brick, or just the cell.
         int size = page == 0u ? int(kRegion * kChunk) : int(kChunk);
+        ivec3 blockLo = ivec3(0), blockHi = ivec3(0); // of a part of a brick; in the brick
         uint material = 0u;
         if ((stored & kUniform) != 0u) {
             material = stored & 0xFFFFu;
@@ -154,9 +172,20 @@ bool traceVolume(Node node, GridRay ray, float tMax, uint medium, out GridHit hi
             size = int(kBrick);
             if (((brick < 32u ? bricks.x >> brick : bricks.y >> (brick - 32u)) & 1u) != 0u) {
                 const uvec3 p = uvec3(local) & 7u;
-                const uint at = brick * 512u + p.x + 8u * (p.y + 8u * p.z);
-                material = (chunkCells[(stored - 1u) * 16384u + (at >> 1)] >> ((at & 1u) * 16u)) & 0xFFFFu;
-                size = 1;
+                const uvec3 first = uvec3(chunkBricks[stored - 1u].filled[brick]) >> uvec3(0u, 3u, 6u) & 7u;
+                const uvec3 last = uvec3(chunkBricks[stored - 1u].filled[brick]) >> uvec3(9u, 12u, 15u) & 7u;
+                const bvec3 isBefore = lessThan(p, first), isAfter = greaterThan(p, last);
+                if (any(isBefore) || any(isAfter)) {
+                    // Flat ground is the most frequent reason: look at y first.
+                    const int a = isBefore.y || isAfter.y ? 1 : isBefore.x || isAfter.x ? 0 : 2;
+                    blockHi = ivec3(kBrick);
+                    if (isBefore[a]) blockHi[a] = int(first[a]);
+                    else blockLo[a] = int(last[a]) + 1;
+                } else {
+                    const uint at = brick * 512u + p.x + 8u * (p.y + 8u * p.z);
+                    material = (chunkCells[(stored - 1u) * 16384u + (at >> 1)] >> ((at & 1u) * 16u)) & 0xFFFFu;
+                    size = 1;
+                }
             }
         }
         bool stops = material != 0u && isSurface(material, medium);
@@ -183,12 +212,13 @@ bool traceVolume(Node node, GridRay ray, float tMax, uint medium, out GridHit hi
             cell += ivec3(axis) * stepDir;
         } else {
             // Leave the whole block through its nearest far face.
-            const ivec3 base = cell - (local & (size - 1));
-            const vec3 tNext = (vec3(base + ray.forward * size) - ray.origin) * ray.inv;
+            const ivec3 corner = cell - (local & (size - 1));
+            const ivec3 base = corner + blockLo, extent = blockHi.x == 0 ? ivec3(size) : blockHi - blockLo;
+            const vec3 tNext = (vec3(base + ray.forward * extent) - ray.origin) * ray.inv;
             axis = minAxis(tNext);
             t = dot(tNext, axis);
-            const ivec3 inside = clamp(ivec3(floor(ray.origin + ray.dir * t)), base, base + size - 1);
-            const ivec3 beyond = base + ray.forward * (size + 1) - 1;   // first cell of the next block
+            const ivec3 inside = clamp(cellAt(ray, t, axis), base, base + extent - 1);
+            const ivec3 beyond = base + ray.forward * (extent + 1) - 1;   // first cell of the next block
             cell = ivec3(mix(vec3(inside), vec3(beyond), axis));
         }
         if (t > tMax || any(lessThan(cell, boxLo)) || any(greaterThanEqual(cell, boxHi))) break;

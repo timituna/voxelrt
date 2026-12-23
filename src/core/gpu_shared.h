@@ -50,6 +50,12 @@ struct Scene {                         // uniform buffer, 96 B
     uint _r0;          uint _r1;
 };
 
+// What a chunk that is not all one material has in it, so that a ray can cross the empty parts in few steps.
+struct ChunkBricks {                   // 264 B
+    uvec2 occupancy;                            // Chunk::occupancy: the bricks that contain something
+    uint  filled[64];                           // for each of them, the first and the last cell of the box around it:
+};                                              // x, y, z, x, y, z, 3 bits each
+
 // Where a volume's chunks are (design v2.5 7.1). Its directory has an entry for every region of kRegion^3 chunks in its
 // bounds: 0 = there is nothing, anything else = where the region's page begins, in the same buffer. A page has an entry
 // for each chunk: 0 = there is nothing, kUniform | m = all of it is material m, anything else = one more than the slot
@@ -105,7 +111,7 @@ struct Frame {                         // push constants, 88 B
   static_assert(sizeof(Material) == 52 && sizeof(Light) == 52);
   static_assert(sizeof(Scene) == 96);
   static_assert(sizeof(VolumeInstance) == 200 && sizeof(Node) == 32 && sizeof(PickResult) == 24);
-  static_assert(sizeof(Frame) == 88);
+  static_assert(sizeof(Frame) == 88 && sizeof(ChunkBricks) == 264);
   static_assert(kChunk == 32 && kBrick == 8 && kRegion == 8); // the shader shifts by their logarithms
   }  // namespace vx::gpu
 #endif

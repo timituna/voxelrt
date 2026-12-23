@@ -322,6 +322,61 @@ VX_TEST("render.resolution_changes") { // F9
     });
 }
 
+// Rays cross empty blocks at once, and which blocks there are depends on where the voxels are in their volume. In 0.5.0, a
+// ray very near an edge could get between two voxels at the border of a block.
+VX_TEST("render.how_voxels_are_divided_does_not_change_the_image") {
+    withGpu([](gpu::Context& context) {
+        Stage stage;
+        std::mt19937 rng(3);
+        std::vector<VoxelRun> hills; // one voxel thick, so that every hole would show the sky
+        for (int x = -160; x < 160; ++x)
+            for (int z = -200; z < 40; ++z) {
+                const auto height = [](int a, int b) { return int(std::floor(9.0f * std::sin(float(a) * 0.07f) + 7.0f * std::cos(float(b) * 0.09f))) - 20; };
+                const int top = height(x, z), below = std::min({height(x - 1, z), height(x + 1, z), height(x, z - 1), height(x, z + 1), top});
+                for (int y = below; y <= top; ++y) hills.push_back(runAt({x, y, z}, stage.materials[rng() % 3]));
+            }
+        const auto shifted = [&](glm::ivec3 by) {
+            std::vector<VoxelRun> runs = hills;
+            for (VoxelRun& run : runs) run = runAt(run.cell() + by, run.material);
+            VoxelVolume volume;
+            applyRuns(volume, runs);
+            return volume;
+        };
+        Session session(context, {640, 360});
+        const Uuid first = stage.place(vxtest::addDefinition(stage.world, shifted({0, 0, 0})), {0, 0, 0});
+        const std::vector<uint8_t> expected = session.image(stage.world, 1);
+        mustApply(stage.world, DestroyEntity{first});
+        for (const glm::ivec3 by : {glm::ivec3(1, 2, 3), {3, 5, 6}, {4, 4, 4}, {7, 7, 1}, {13, 6, 21}}) {
+            const Uuid group = stage.place(vxtest::addDefinition(stage.world, shifted(by)), -by);
+            const std::vector<uint8_t> image = session.image(stage.world, 1);
+            int different = 0;
+            for (std::size_t i = 0; i < image.size(); i += 4) different += !std::equal(&image[i], &image[i] + 4, &expected[i]);
+            CHECK_MSG(different == 0, "{} pixels differ after moving it by {} {} {}", different, by.x, by.y, by.z);
+            mustApply(stage.world, DestroyEntity{group});
+        }
+    });
+}
+
+// In 0.5.0, rays went cell by cell over a floor that ends inside of a brick, and a strip of sky was seen below the wall.
+VX_TEST("render.a_wall_far_away_over_flat_ground") {
+    withGpu([](gpu::Context& context) {
+        Stage stage;
+        VoxelVolume room;
+        vxtest::fillBox(room, {-300, 0, -900}, {300, 3, 60}, stage.materials[1]);
+        vxtest::fillBox(room, {-300, 3, -904}, {300, 60, -900}, stage.materials[0]);
+        vxtest::setVoxels(stage.world, {}, allRuns(room));
+        const Uuid camera = idOf(stage.world.registry(), stage.world.registry().view<const ActiveCamera>().front());
+        Session session(context, kSmall);
+        for (const float height : {3.0f, 6.0f, 20.0f}) {
+            mustApply(stage.world, SetComponent{camera, Transform{{0.3f, 3.0f + height, 50.2f}, {1, 0, 0, 0}}});
+            session.settings.maxSteps = 4096;
+            const std::vector<uint8_t> expected = session.image(stage.world, 1);
+            session.settings.maxSteps = RenderSettings{}.maxSteps;
+            CHECK_MSG(session.image(stage.world, 1) == expected, "{} voxels above the ground", height);
+        }
+    });
+}
+
 VX_TEST("render.empty_world") { // no camera, no groups, no lights: sky only, no errors
     withGpu([](gpu::Context& context) {
         World world;
