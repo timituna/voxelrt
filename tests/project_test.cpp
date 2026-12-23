@@ -9,8 +9,10 @@
 #include "temp_dir.h"
 
 #include <algorithm>
+#include <cmath>
 #include <filesystem>
 #include <format>
+#include <set>
 
 using namespace vx;
 using namespace vxtest;
@@ -39,13 +41,18 @@ void replaceIn(const fs::path& file, const std::string& from, const std::string&
     writeText(file, text.replace(at, from.size(), to));
 }
 
-// The editor never leaves voxels behind that no entity shows. (Loading puts them into a group of their own.)
-void showEveryModel(World& world) {
-    std::vector<Uuid> unused;
-    world.assets().models.forEach([&](auto, const AssetInfo& info, const VoxelModel&) {
-        if (entitiesUsing(world, info.id).empty()) unused.push_back(info.id);
-    });
-    for (const Uuid model : unused) addEntity(world, "shown", {Transform{}, VoxelModelRef{model}});
+// What a file keeps of a World: definitions that nothing uses are left out (design v2.5 8).
+WorldState savedStateOf(const World& world) {
+    WorldState state = capture(world);
+    const std::vector<Uuid> used = definitionsInUse(world);
+    std::erase_if(state.definitions, [&](const auto& entry) { return !std::binary_search(used.begin(), used.end(), entry.first); });
+    return state;
+}
+uint64_t voxelsShown(World& world) {
+    updateDerived(world);
+    uint64_t count = 0;
+    for (const PlacedVolume& v : placedVolumes(world)) count += countVoxels(*v.volume);
+    return count;
 }
 
 // A world with everything in it that a project can hold.
@@ -53,8 +60,13 @@ void fillWorld(World& world) {
     app::buildScene(world, app::SceneKind::Test);
     RandomCommands commands(world, 99);
     for (int i = 0; i < 300; ++i) world.apply(commands.next());
-    showEveryModel(world);
     addEntity(world, "Ünïcödé \"quotes\" \\ \n 光", {Transform{{0.1f, 1e-20f, -3e20f}, {1, 0, 0, 0}}, Disabled{}, Camera{}, SunLight{}, PointLight{}});
+}
+Uuid definitionNamed(const World& world, const std::string& name) {
+    Uuid found;
+    world.assets().groups.forEach([&](auto, const AssetInfo& info, const GroupDefinition&) { if (info.name == name) found = info.id; });
+    CHECK_MSG(!found.isNull(), "{}", name);
+    return found;
 }
 
 std::string openError(const fs::path& folder) {
@@ -95,58 +107,70 @@ VX_TEST("project.save_and_load_keep_everything") {
     const TempDir dir;
     World world;
     fillWorld(world);
-    io::SavedModels saved;
+    io::SavedFiles saved;
     io::Storage storage;
     io::saveProject(dir.path() / "p", world, "My \"project\"", saved, storage);
     const io::LoadedProject loaded = io::loadProject(dir.path() / "p");
     for (const std::string& warning : loaded.warnings) CHECK_MSG(false, "{}", warning);
     CHECK(loaded.name == "My \"project\"");
-    CHECK(capture(*loaded.world) == capture(world));
+    CHECK(capture(*loaded.world) == savedStateOf(world));
+    CHECK(definitionsInUse(world).size() > 3 && world.assets().groups.count() > definitionsInUse(world).size());
 
     // Saving what was loaded writes the same files.
     const auto before = filesIn(dir.path() / "p");
-    io::SavedModels none;
+    io::SavedFiles none;
     io::saveProject(dir.path() / "p", *loaded.world, loaded.name, none, storage);
     CHECK(filesIn(dir.path() / "p") == before);
 }
 
-VX_TEST("project.saving_writes_only_changed_models") {
-    struct Counting : io::Storage {
+VX_TEST("project.saving_writes_only_changed_files") {
+    struct Recording : io::Storage {
         void write(const fs::path& file, std::span<const std::byte> bytes) override {
-            if (file.string().find(".vxm") != std::string::npos) ++models;
+            files.insert(file.parent_path().filename().string() + "/" + file.stem().string()); // without ".new"
             io::Storage::write(file, bytes);
         }
-        int models = 0;
+        std::set<std::string> files;
     } storage;
     const TempDir dir;
     World world;
     app::buildScene(world, app::SceneKind::Models);
-    io::SavedModels saved;
+    io::SavedFiles saved;
+    using Files = std::set<std::string>;
+    const std::string top = dir.path().filename().string() + "/";
     const auto save = [&] {
-        storage.models = 0;
+        storage.files.clear();
         io::saveProject(dir.path(), world, "p", saved, storage);
-        return storage.models;
+        CHECK(storage.files.erase(top + "project.vxproj") == 1); // always, and last
+        return storage.files;
     };
-    CHECK(save() == 5); // four, and the loose voxels
-    CHECK(save() == 0);
-    Uuid model;
-    world.assets().models.forEach([&](auto, const AssetInfo& info, const VoxelModel&) { if (info.id != kLooseModel) model = info.id; });
-    mustApply(world, SetVoxels{model, {{100, 1, 1, 1}}});
-    mustApply(world, RenameAsset{model, "Renamed"}); // names are in project.vxproj
-    CHECK(save() == 1);
+    CHECK(save().size() == 4 * 2 + 3); // four groups, the materials, the loose voxels and the scene
+    CHECK(save().empty());
+    const Uuid tree = definitionNamed(world, "Tree");
+    const std::string json = "groups/" + toString(tree) + ".json", voxels = "groups/" + toString(tree) + ".vxm";
+    setVoxels(world, tree, {runAt({100, 1, 1}, 1)});
+    CHECK(save() == Files{voxels});
+    mustApply(world, RenameAsset{tree, "Renamed"});
+    CHECK(save() == Files{json});
+    setVoxels(world, {}, {runAt({100, 1, 1}, 1)});
+    CHECK(save() == Files{"scenes/main.vxm"});
     CHECK(capture(*io::loadProject(dir.path()).world) == capture(world));
 
-    // A deleted model loses its file; other files in the folder are not ours to touch.
-    writeText(dir.path() / "models/notes.txt", "mine");
-    writeText(dir.path() / "models/backup.vxm", "mine");
-    for (const Uuid entity : entitiesUsing(world, model)) mustApply(world, DestroyEntity{entity});
-    const ApplyResult destroyed = mustApply(world, DestroyModel{model});
+    // A group that nothing uses any more loses its files; other files in the folder are not ours to touch.
+    writeText(dir.path() / "groups/notes.txt", "mine");
+    writeText(dir.path() / "groups/backup.vxm", "mine");
+    std::vector<Command> back;
+    for (const EntityKey& user : groupsUsing(world, tree)) back.push_back(mustApply(world, DestroyEntity{user.id}).inverse);
+    CHECK(save() == Files{"scenes/main.vxscene"});
+    CHECK(!fs::exists(dir.path() / json) && !fs::exists(dir.path() / voxels));
+    CHECK(fs::exists(dir.path() / "groups/notes.txt") && fs::exists(dir.path() / "groups/backup.vxm"));
+    mustApply(world, back.front()); // undo after saving
+    CHECK((save() == Files{json, voxels, "scenes/main.vxscene"}));
+    CHECK(capture(*io::loadProject(dir.path()).world) == capture(world));
+
+    // A blueprint stays without a copy.
+    mustApply(world, SaveBlueprint{tree, true});
+    mustApply(world, DestroyEntity{groupsUsing(world, tree).front().id});
     save();
-    CHECK(!fs::exists(dir.path() / "models" / (toString(model) + ".vxm")));
-    CHECK(fs::exists(dir.path() / "models/notes.txt") && fs::exists(dir.path() / "models/backup.vxm"));
-    mustApply(world, destroyed.inverse); // undo after saving
-    showEveryModel(world);
-    CHECK(save() == 1);
     CHECK(capture(*io::loadProject(dir.path()).world) == capture(world));
 }
 
@@ -154,16 +178,15 @@ VX_TEST("project.a_failed_save_leaves_the_previous_one") {
     const TempDir dir;
     World world;
     fillWorld(world);
-    io::SavedModels saved;
+    io::SavedFiles saved;
     io::Storage good;
     io::saveProject(dir.path(), world, "p", saved, good);
-    const WorldState old = capture(world);
+    const WorldState old = savedStateOf(world);
     const auto oldFiles = filesIn(dir.path());
 
     RandomCommands commands(world, 5);
     for (int i = 0; i < 200; ++i) world.apply(commands.next());
-    showEveryModel(world);
-    const WorldState changed = capture(world);
+    const WorldState changed = savedStateOf(world);
     CHECK(changed != old);
     bool finished = false;
     int failures = 0;
@@ -196,12 +219,13 @@ VX_TEST("project.damaged_files_never_crash") {
     {
         World world;
         app::buildNewProject(world, 0.1f);
-        io::SavedModels saved;
+        addGroup(world, addDefinition(world, solidBox({3, 3, 3}, 4), "Box", {{generateUuid(), {Name{"Lamp"}, Transform{}, PointLight{}}}}));
+        io::SavedFiles saved;
         io::Storage storage;
         io::saveProject(folder, world, "p", saved, storage);
     }
     const auto good = filesIn(folder);
-    CHECK(good.size() == 4);
+    CHECK(good.size() == 6);
     std::mt19937 rng(17);
     int opened = 0, refused = 0;
     for (const auto& [name, bytes] : good) {
@@ -235,87 +259,107 @@ VX_TEST("project.small_damage_costs_only_itself") {
     io::Storage storage;
     const auto session = app::Session::create(dir.path(), "p", 0.1f, storage);
     const fs::path folder = session->folder();
-    const Uuid model = addModel(session->world(), solidBox({9, 9, 9}), "Crate");
-    addEntity(session->world(), "Crate", {Transform{}, VoxelModelRef{model}});
+    const Uuid inner = addDefinition(session->world(), solidBox({2, 2, 2}), "Handle");
+    const Uuid crate = addDefinition(session->world(), solidBox({9, 9, 9}), "Crate");
+    addGroup(session->world(), inner, {}, crate);
+    const Uuid user = addGroup(session->world(), crate);
     session->save(storage);
-    const fs::path modelPath = folder / "models" / (toString(model) + ".vxm");
-    const std::vector<std::byte> modelBytes = io::readFile(modelPath);
+    const fs::path voxelPath = folder / "groups" / (toString(crate) + ".vxm"), jsonPath = folder / "groups" / (toString(crate) + ".json");
 
-    // Without its file, a model stays in the project as a placeholder, and so do the entities that use it.
-    fs::remove(modelPath);
-    auto damaged = app::Session::open(folder);
-    CHECK(damaged->warnings().size() == 1 && damaged->warnings()[0].find("Crate") != std::string::npos);
-    CHECK(damaged->world().assets().models.info(model)->missing && entitiesUsing(damaged->world(), model).size() == 1);
-    CHECK(!damaged->world().apply(SetVoxels{model, {{0, 0, 0, 1}}}).ok);
-    damaged->save(storage); // and saving does not forget it
-    CHECK(!fs::exists(modelPath));
-    storage.write(modelPath, modelBytes);
-    CHECK(app::Session::open(folder)->warnings().empty());
-    CHECK(capture(app::Session::open(folder)->world()) == capture(session->world()));
-
-    // A damaged file is not overwritten either.
-    storage.write(modelPath, std::span(modelBytes).first(50));
-    damaged = app::Session::open(folder);
-    CHECK(damaged->warnings().size() == 1);
-    damaged->save(storage);
-    CHECK(io::readFile(modelPath).size() == 50);
-    storage.write(modelPath, modelBytes);
+    // Without one of its files, a group stays in the project as a placeholder, and so do the copies.
+    // Saving neither forgets it nor overwrites what is left.
+    for (const fs::path& path : {voxelPath, jsonPath}) {
+        const std::vector<std::byte> bytes = io::readFile(path);
+        for (const std::size_t left : {std::size_t(0), bytes.size() / 2}) {
+            if (left == 0) fs::remove(path);
+            else storage.write(path, std::span(bytes).first(left));
+            const auto damaged = app::Session::open(folder);
+            CHECK(damaged->warnings().size() == 1 && damaged->warnings()[0].find("Crate") != std::string::npos);
+            CHECK(damaged->world().assets().groups.info(crate)->missing && groupsUsing(damaged->world(), crate).size() == 1);
+            CHECK(!damaged->world().volume(crate) && voxelsShown(damaged->world()) == 128 * 8 * 128 + (path == voxelPath ? 8u : 0u));
+            damaged->save(storage);
+            CHECK(left == 0 ? !fs::exists(path) : io::readFile(path).size() == left);
+        }
+        storage.write(path, bytes);
+    }
+    CHECK(app::Session::open(folder)->world().find(user) != entt::null);
+    session->save(storage);
 
     // Unknown and impossible things in the scene are named and left out.
-    replaceIn(folder / "scenes/main.vxscene", "\"SunLight\"", "\"FutureLight\"");
-    replaceIn(folder / "scenes/main.vxscene", "\"fovY\": ", "\"fovY\": \"wide\", \"was\": ");
-    damaged = app::Session::open(folder);
-    CHECK_MSG(damaged->warnings().size() == 2, "{} warnings", damaged->warnings().size());
-    CHECK(damaged->world().registry().view<const PersistentId>().size() == 5); // four, and the loose voxels
-    CHECK(damaged->world().registry().view<const Camera>().size() == 1);
+    const fs::path scene = folder / "scenes/main.vxscene";
+    replaceIn(scene, "\"SunLight\"", "\"FutureLight\"");
+    replaceIn(scene, "\"fovY\": ", "\"fovY\": \"wide\", \"was\": ");
+    const io::LoadedProject damaged = io::loadProject(folder);
+    const auto mentions = [&](const char* text) {
+        return std::count_if(damaged.warnings.begin(), damaged.warnings.end(), [&](const std::string& w) { return w.find(text) != std::string::npos; });
+    };
+    CHECK(mentions("FutureLight") == 1 && mentions("fovY") == 1);
+    CHECK(damaged.world->sceneEntities().size() == 4);
+    CHECK(damaged.world->registry().view<const Camera>().size() == 1);
 }
 
 VX_TEST("project.damaged_loose_voxels") {
     const TempDir dir;
     io::Storage storage;
     const auto session = app::Session::create(dir.path(), "p", 0.1f, storage);
-    const fs::path file = session->folder() / "models" / (toString(kLooseModel) + ".vxm");
+    const fs::path file = session->folder() / "scenes/main.vxm", kept = session->folder() / "scenes/main.vxm.damaged";
     const std::vector<std::byte> bytes = io::readFile(file);
-    CHECK(countSolidCells(modelOf(session->world(), kLooseModel)) > 0);
+    CHECK(countVoxels(session->world().looseVoxels()) > 0);
 
-    storage.write(file, std::span(bytes).first(60)); // damaged: kept as it is, also when saving
+    storage.write(file, std::span(bytes).first(60)); // damaged: saving keeps it under another name
     auto damaged = app::Session::open(session->folder());
-    CHECK(!damaged->warnings().empty() && damaged->world().assets().models.info(kLooseModel)->missing);
-    CHECK(!damaged->world().apply(SetVoxels{kLooseModel, {{0, 0, 0, 1}}}).ok);
+    CHECK(damaged->warnings().size() == 1 && damaged->world().looseVoxels().chunks.empty());
+    CHECK(!fs::exists(kept));
     damaged->save(storage);
-    CHECK(io::readFile(file).size() == 60);
+    CHECK(io::readFile(kept).size() == 60 && app::Session::open(session->folder())->warnings().empty());
 
     fs::remove(file); // gone: start again without loose voxels
     damaged = app::Session::open(session->folder());
-    CHECK(damaged->warnings().size() == 1 && modelOf(damaged->world(), kLooseModel).chunks.empty());
-    mustApply(damaged->world(), SetVoxels{kLooseModel, {{0, 0, 0, 1}}});
+    CHECK(damaged->warnings().size() == 1 && damaged->world().looseVoxels().chunks.empty());
+    setVoxels(damaged->world(), {}, {runAt({0, 0, 0}, 1)});
     damaged->save(storage);
-    CHECK(app::Session::open(session->folder())->warnings().empty());
+    CHECK(app::Session::open(session->folder())->warnings().empty() && io::readFile(kept).size() == 60);
 
     storage.write(file, bytes);
     CHECK(capture(app::Session::open(session->folder())->world()) == capture(session->world()));
 }
 
-VX_TEST("project.parents_may_come_after_children") {
+VX_TEST("project.groups_that_contain_themselves") { // design v2.5 8: loading checks it
     const TempDir dir;
     World world;
-    const Uuid a = addEntity(world, "a"), b = addEntity(world, "b", {Hierarchy{a, 0}}), c = addEntity(world, "c", {Hierarchy{b, 0}});
-    io::SavedModels saved;
+    const Uuid a = addDefinition(world, solidBox({2, 2, 2}), "a"), b = addDefinition(world, solidBox({3, 3, 3}), "b"), c = addDefinition(world, {}, "c");
+    addGroup(world, b, {}, a);
+    addGroup(world, c, {}, b);
+    addGroup(world, a);
+    io::SavedFiles saved;
     io::Storage storage;
     io::saveProject(dir.path(), world, "p", saved, storage);
-    const fs::path scene = dir.path() / "scenes/main.vxscene";
-    const auto entity = [](Uuid id, const char* name, Uuid parent) {
-        return std::format(R"({{"id": "{}", "components": {{"Name": {{"value": "{}"}}, "Hierarchy": {{"parent": "{}", "order": 0}}}}}})", toString(id), name,
-                           toString(parent));
-    };
-    writeText(scene, std::format(R"({{"version": 1, "entities": [{}, {}, {}]}})", entity(c, "c", b), entity(b, "b", a), entity(a, "a", {})));
-    io::LoadedProject reversed = io::loadProject(dir.path());
-    CHECK(reversed.warnings.empty() && capture(*reversed.world).entities.size() == 4); // with the loose voxels
-    CHECK(reversed.world->registry().get<Hierarchy>(reversed.world->find(c)).parent == b);
+    writeText(dir.path() / "groups" / (toString(c) + ".json"),
+              std::format(R"({{"version": 3, "name": "c", "children": [{{"id": "{}", "components": {{"Name": {{"value": "again"}}, "GroupRef": {{"definition": "{}"}}}}}}]}})",
+                          toString(generateUuid()), toString(a)));
+    const io::LoadedProject project = io::loadProject(dir.path());
+    CHECK(project.warnings.size() == 1 && project.warnings[0].find("copy of itself") != std::string::npos);
+    CHECK(capture(*project.world).entities == capture(world).entities && project.world->assets().groups.count() == 3);
+}
 
-    writeText(scene, std::format(R"({{"version": 1, "entities": [{}, {}, {}]}})", entity(c, "c", b), entity(b, "b", a), entity(a, "a", c)));
-    io::LoadedProject cycle = io::loadProject(dir.path());
-    CHECK(cycle.warnings.size() == 1 && capture(*cycle.world).entities.size() == 4);
+VX_TEST("project.unknown_material_numbers") {
+    const TempDir dir;
+    World world;
+    const MaterialNumber red = addMaterial(world, "Red"), blue = addMaterial(world, "Blue");
+    setVoxels(world, {}, {runAt({0, 0, 0}, red, 10), runAt({0, 1, 0}, blue, 10)});
+    io::SavedFiles saved;
+    io::Storage storage;
+    io::saveProject(dir.path(), world, "p", saved, storage);
+    replaceIn(dir.path() / "materials.json", std::format("\"number\": {}", red), "\"number\": -1");
+    const io::LoadedProject project = io::loadProject(dir.path());
+    CHECK(!project.warnings.empty());
+    CHECK(cellAt(project.world->looseVoxels(), {0, 1, 0}) == blue && cellAt(project.world->looseVoxels(), {0, 0, 0}) != kAir);
+    CHECK(project.world->assets().materials.count() == 3); // Red is still there
+
+    replaceIn(dir.path() / "materials.json", "\"number\": -1", "\"number\": 40000");
+    const io::LoadedProject other = io::loadProject(dir.path());
+    CHECK(other.warnings.size() == 1 && other.warnings[0].find("unknown materials") != std::string::npos);
+    CHECK(cellAt(other.world->looseVoxels(), {0, 0, 0}) == kDefaultNumber);
 }
 
 VX_TEST("project.newer_and_foreign_folders_are_refused") {
@@ -371,35 +415,54 @@ VX_TEST("project.changing_the_voxel_size_changes_one_number") { // design v2 4.4
 //
 // VX_WRITE_SAMPLE_PROJECT=1 creates the folder of the current version.
 namespace {
-void buildSampleProject(World& world, int version) {
-    const auto apply = [&](const Command& command) { CHECK_MSG(world.apply(command).ok, "{}", world.apply(command).error); };
-    const auto id = [](uint64_t n) { return Uuid{0x5a3b1e0000004000ull, 0x8000000000000000ull + n}; };
+constexpr Uuid kOldLooseModel{0x100c017000004000ull, 0x8000000000000002ull}; // new ids are derived from this one
+
+Uuid sampleId(uint64_t n) {
+    return Uuid{0x5a3b1e0000004000ull, 0x8000000000000000ull + n};
+}
+void buildSampleProject(World& world, int version) { // what it is in memory, whatever the format
+    const auto apply = [&](const Command& command) { mustApply(world, command); };
+    const auto id = sampleId;
     apply(SetVoxelSize{0.05f});
-    apply(CreateMaterial{id(1), "Rot \u00e4 \"1\"", {.albedo = {0.8f, 0.1f, 0.05f}, .roughness = 0.4f}});
-    apply(CreateMaterial{id(2), "Glass", {.albedo = {0.7f, 0.9f, 0.8f}, .roughness = 0.05f, .transmission = 0.9f, .tintDistance = 12.5f}});
-    apply(CreateMaterial{id(3), "Lamp", {.albedo = {1.0f, 0.8f, 0.4f}, .metallic = 0.25f, .emission = 6.0f}});
-    VoxelModel box;
-    box.palette[1] = id(1);
-    box.palette[2] = id(2);
-    box.palette[9] = id(3); // with a gap, and slot 3 without a material
-    for (int z = 0; z < 33; ++z)
+    apply(CreateMaterial{id(1), "Rot \u00e4 \"1\"", 2, {.albedo = {0.8f, 0.1f, 0.05f}, .roughness = 0.4f}});
+    apply(CreateMaterial{id(2), "Glass", 3, {.albedo = {0.7f, 0.9f, 0.8f}, .roughness = 0.05f, .transmission = 0.9f, .tintDistance = 12.5f}});
+    apply(CreateMaterial{id(3), "Lamp", 4, {.albedo = {1.0f, 0.8f, 0.4f}, .metallic = 0.25f, .emission = 6.0f}});
+    std::vector<VoxelRun> box;
+    for (int z = 0; z < 33; ++z) // more than one chunk; the old formats had a palette slot without a material here
         for (int x = 0; x < 40; ++x)
-            for (int y = 0; y < (x < 2 || z > 30 ? 12 : 2); ++y)
-                applySetVoxels(box, std::vector{runAt({x - 20, y, z - 16}, y > 6 ? 2 : (x + z) % 7 == 0 ? 3 : 1)}); // more than one chunk
-    applySetVoxels(box, std::vector{runAt({19, 2, -16}, 9)});
-    apply(CreateModel{id(10), "Box", encodeModel(box)});
-    apply(CreateModel{id(11), "Empty", encodeModel({})});
+            for (int y = 0; y < (x < 2 || z > 30 ? 12 : 2); ++y) box.push_back(runAt({x - 20, y, z - 16}, y > 6 ? 3 : (x + z) % 7 == 0 ? 1 : 2));
+    box.push_back(runAt({19, 2, -16}, 4));
+    apply(CreateDefinition{id(10), "Box", encodeVolume({}), {}});
+    setVoxels(world, id(10), box);
+    apply(CreateDefinition{id(11), "Empty", encodeVolume({}), {}});
+    const Uuid group = combine(id(23), kOldLooseModel);
+    apply(CreateDefinition{group, "Group", encodeVolume({}),
+                           {{id(24), {Name{"Box"}, Transform{}, GroupRef{id(10)}}},
+                            {id(25), {Name{"Hidden"}, at({0, 20, 0}), Disabled{}, GroupRef{id(11)}}}}});
+    if (version >= 3) apply(CreateDefinition{id(12), "Blueprint", encodeVolume(solidBox({3, 2, 1}, 4)), {}, true});
+    // The order in old projects: by a number, and then by id.
     apply(CreateEntity{id(20), {Name{"Settings"}, Environment{{0.2f, 0.4f, 0.8f}, {0.7f, 0.8f, 0.8f}, 0.7f}}});
     apply(CreateEntity{id(21), {Name{"Camera"}, Transform{{0, 40, 60}, {0.9659258f, -0.2588190f, 0, 0}}, Camera{0.9f, 500.0f}, ActiveCamera{}}});
     apply(CreateEntity{id(22), {Name{"Sun"}, Transform{{0, 50, 0}, {0.8660254f, -0.5f, 0, 0}}, SunLight{{1.0f, 0.95f, 0.9f}, 2.5f}}});
-    apply(CreateEntity{id(23), {Name{"Group"}, Hierarchy{{}, 5}, Transform{{3, 0, 0}, {1, 0, 0, 0}}}});
-    apply(CreateEntity{id(24), {Name{"Box"}, Hierarchy{id(23), 0}, Transform{}, VoxelModelRef{id(10)}}});
-    apply(CreateEntity{id(25), {Name{"Hidden"}, Hierarchy{id(23), 1}, Transform{{0, 20, 0}, {1, 0, 0, 0}}, VoxelModelRef{id(11)}, Disabled{}}});
-    apply(CreateEntity{id(26), {Name{"Lamp"}, Transform{{10, 9, 5}, {1, 0, 0, 0}}, PointLight{{1.0f, 0.7f, 0.3f}, 5.0f, 45.0f}}});
-    if (version == 1) return;
-    apply(SetPaletteSlot{kLooseModel, 4, id(3)});
-    apply(SetVoxels{kLooseModel, {runAt({-100, -1, -70}, 4, 200), runAt({2000, 40, 3}, 5)}});
-    apply(CreateEntity{id(27), {Name{"Linked box"}, Transform{{90, 0, 0}, {1, 0, 0, 0}}, VoxelModelRef{id(10)}}});
+    apply(CreateEntity{id(26), {Name{"Lamp"}, at({10, 9, 5}), PointLight{{1.0f, 0.7f, 0.3f}, 5.0f, 45.0f}}});
+    if (version >= 2) {
+        setVoxels(world, {}, {runAt({-100, -1, -70}, 4, 200), runAt({2000, 40, 3}, 1)});
+        apply(CreateEntity{id(27), {Name{"Linked box"}, at({90, 0, 0}), GroupRef{id(10)}}});
+    }
+    apply(CreateEntity{id(23), {Name{"Group"}, at({3, 0, 0}), GroupRef{group}}});
+}
+
+// Rotations go through a matrix when an old project is opened, which changes their last digits.
+bool nearlyEqual(WorldState a, WorldState b) {
+    if (a.entities.size() != b.entities.size()) return false;
+    for (std::size_t i = 0; i < a.entities.size(); ++i) {
+        std::vector<AnyComponent>&x = a.entities[i].second, &y = b.entities[i].second;
+        for (std::size_t c = 0; c < std::min(x.size(), y.size()); ++c) {
+            Transform *s = std::get_if<Transform>(&x[c]), *t = std::get_if<Transform>(&y[c]);
+            if (s && t && std::abs(glm::dot(s->rotation, t->rotation)) > 0.99999f) s->rotation = t->rotation;
+        }
+    }
+    return a == b;
 }
 } // namespace
 
@@ -408,7 +471,7 @@ VX_TEST("project.projects_of_every_version_open") {
     if (const char* write = std::getenv("VX_WRITE_SAMPLE_PROJECT"); write && *write == '1') {
         World current;
         buildSampleProject(current, io::kProjectFormatVersion);
-        io::SavedModels saved;
+        io::SavedFiles saved;
         io::Storage storage;
         io::saveProject(samples / std::format("v{}", io::kProjectFormatVersion), current, "Sample", saved, storage);
     }
@@ -417,28 +480,73 @@ VX_TEST("project.projects_of_every_version_open") {
         buildSampleProject(expected, version);
         const io::LoadedProject project = io::loadProject(samples / std::format("v{}", version));
         CHECK_MSG(project.warnings.empty(), "{}", project.warnings.front());
-        CHECK(project.name == "Sample" && capture(*project.world) == capture(expected));
+        CHECK(project.name == "Sample" && project.format == version);
+        const WorldState state = capture(*project.world), wanted = capture(expected);
+        CHECK_MSG(state.definitions == wanted.definitions, "version {}", version);
+        CHECK_MSG(state.materials == wanted.materials && state.looseVoxels == wanted.looseVoxels, "version {}", version);
+        CHECK_MSG(nearlyEqual(state, wanted), "version {}", version);
     }
 }
 
-// Version 1 had a list of models, also with some that no entity showed. They must not get lost.
-VX_TEST("project.unused_models_of_old_projects_become_a_hidden_group") {
+// Before 0.4, parents could be turned, models were shared by entities with different children, and any camera
+// could be the active one.
+VX_TEST("project.old_projects_become_groups") {
     const TempDir dir;
     const fs::path folder = dir.path() / "p";
-    fs::copy(fs::path(VX_SOURCE_DIR) / "tests/projects/v1", folder, fs::copy_options::recursive);
-    World old;
-    buildSampleProject(old, 1);
-    Uuid box;
-    old.assets().models.forEach([&](auto, const AssetInfo& info, const VoxelModel&) { if (info.name == "Box") box = info.id; });
-    replaceIn(folder / "scenes/main.vxscene", toString(box), toString(Uuid{})); // no entity shows it any more
-    const io::LoadedProject project = io::loadProject(folder);
-    CHECK_MSG(project.warnings.size() <= 1, "{}", project.warnings.back());
-    const World& world = *project.world;
-    const std::vector<Uuid> users = entitiesUsing(world, box);
-    CHECK(users.size() == 1);
-    const Uuid parent = world.registry().get<Hierarchy>(world.find(users[0])).parent;
-    CHECK(nameOf(world.registry(), world.find(parent)) == "Unused models" && world.registry().all_of<Disabled>(world.find(parent)));
-    CHECK(sameContents(modelOf(world, box), modelOf(old, box)));
+    fs::copy(fs::path(VX_SOURCE_DIR) / "tests/projects/v2", folder, fs::copy_options::recursive);
+    const auto id = [](int n) { return toString(sampleId(uint64_t(n))); };
+    const auto entity = [&](int n, const char* name, int parent, int order, const std::string& more) {
+        return std::format(R"({{"id": "{}", "components": {{"Name": {{"value": "{}"}}, "Hierarchy": {{"parent": {}, "order": {}}}{}}}}})", id(n), name,
+                           parent ? "\"" + id(parent) + "\"" : "null", order, more);
+    };
+    const auto place = [](int x, int y, int z, bool turned = false) {
+        return std::format(R"(, "Transform": {{"position": [{}, {}, {}], "rotation": {}}})", x, y, z, turned ? "[0, 0.70710678, 0, 0.70710678]" : "[0, 0, 0, 1]");
+    };
+    const std::string box = std::format(R"(, "VoxelModelRef": {{"model": "{}"}})", id(10));
+    const std::string light = R"(, "PointLight": {"color": [1, 1, 1], "intensity": 1, "range": 9})";
+    std::string list = entity(103, "lamp a", 101, 0, place(0, 5, 0) + light); // children before their parents
+    for (const std::string& next :
+         {entity(100, "turned", 0, 1, place(100, 0, 0, true)), entity(101, "house a", 100, 0, place(10, 0, 0) + box), entity(102, "house b", 0, 2, place(-50, 0, 0) + box),
+          entity(104, "lamp a", 102, 0, place(0, 5, 0) + light), entity(105, "house c", 0, 3, place(-90, 0, 0) + box), entity(106, "house d", 0, 4, place(-130, 0, 0) + box),
+          entity(107, "eye", 105, 0, place(0, 9, 0) + R"(, "Camera": {}, "ActiveCamera": {})"), entity(108, "lost", 999, 5, place(1, 2, 3)),
+          entity(109, "house e", 0, 6, place(-170, 0, 0) + box), entity(110, "lamp a", 109, 0, place(0, 5, 0) + light)})
+        list += ", " + next;
+    writeText(folder / "scenes/main.vxscene", R"({"version": 2, "entities": [)" + list + "]}");
+    io::Storage storage;
+    const auto session = app::Session::open(folder);
+    World& world = session->world();
+    CHECK_MSG(session->warnings().size() == 1 && session->warnings()[0].find("lost its parent") != std::string::npos, "{} warnings", session->warnings().size());
+    updateDerived(world);
+    const entt::registry& registry = world.registry();
+    const auto named = [&](const std::string& name) {
+        for (const SceneTree::Node& node : world.tree().nodes)
+            if (nameOf(registry, node.entity) == name) return node.entity;
+        return Entity{entt::null};
+    };
+    const auto position = [&](const std::string& name) { return glm::vec3(registry.get<WorldTransform>(named(name)).worldFromLocal[3]); };
+    // Everything is where it was: a quarter turn takes +x to -z. Voxels never turned.
+    CHECK(position("house a") == glm::vec3(100, 0, -10) && glm::distance(position("lamp a"), glm::vec3(100, 5, -10)) < 1e-3f);
+    CHECK(parentOf(world, named("house a")) == named("turned") && parentOf(world, named("lamp a")) == named("house a"));
+    const auto definition = [&](const std::string& name) { return registry.get<GroupRef>(named(name)).definition; };
+    CHECK(sameCells(*world.volume(definition("house a")), *world.volume(definition("house d"))));
+    CHECK(definition("house d") == definition("house c")); // the camera is no part of the group
+    CHECK(definition("house b") == definition("house e")); // the same model and the same lamp: linked copies
+    CHECK(definition("house a") != definition("house d") && definition("house b") != definition("house d"));
+    CHECK(parentOf(world, named("eye")) == entt::null && registry.all_of<ActiveCamera>(named("eye")) && position("eye") == glm::vec3(-90, 9, 0));
+    // Models that nothing showed are blueprints now.
+    const Uuid empty = definitionNamed(world, "Empty");
+    CHECK(world.assets().groups.get(empty)->savedAsBlueprint && groupsUsing(world, empty).empty());
+
+    // The first save keeps the old files, in a folder that an older version can open.
+    const auto old = filesIn(folder);
+    session->save(storage);
+    const fs::path backup = folder / io::backupFolder(2);
+    CHECK(filesIn(backup) == old && !fs::exists(folder / "models" / (id(10) + ".vxm")));
+    CHECK(app::Session::open(folder)->warnings().empty() && capture(app::Session::open(folder)->world()) == capture(world));
+    setVoxels(world, {}, {runAt({0, 0, 0}, 1)});
+    session->save(storage);
+    CHECK(filesIn(backup) == old); // once
+    CHECK(io::loadProject(backup).format == 2);
 }
 
 VX_TEST("project.autosave_and_recovery") { // E13
@@ -452,12 +560,12 @@ VX_TEST("project.autosave_and_recovery") { // E13
     const auto later = [&](std::chrono::seconds time) { return now += time; };
 
     CHECK(!session->autosaveIfDue(later(std::chrono::hours(1)), storage)); // nothing to save
-    const Uuid model = generateUuid();
-    edit(*session, CreateModel{model, "new", encodeModel(solidBox({5, 1, 1}, 3))});
-    edit(*session, CreateEntity{generateUuid(), {Name{"new"}, Transform{}, VoxelModelRef{model}}});
+    const Uuid group = generateUuid();
+    edit(*session, CreateDefinition{group, "new", encodeVolume(solidBox({5, 1, 1}, 3)), {}});
+    edit(*session, CreateEntity{generateUuid(), {Name{"new"}, Transform{}, GroupRef{group}}});
     CHECK(session->autosaveIfDue(now, storage) && fs::exists(copy));
     CHECK(session->hasUnsavedChanges()); // the project itself is as before
-    CHECK(!Session::open(folder)->world().assets().models.get(model));
+    CHECK(!Session::open(folder)->world().assets().groups.get(group));
     CHECK(!session->autosaveIfDue(later(std::chrono::hours(1)), storage)); // the copy is up to date
     edit(*session, SetVoxelSize{0.7f});
     CHECK(session->autosaveIfDue(now, storage));
@@ -470,7 +578,7 @@ VX_TEST("project.autosave_and_recovery") { // E13
     CHECK(Session::newerRecovery(folder).has_value());
     session = Session::open(folder, true);
     CHECK(session->warnings().empty() && session->hasUnsavedChanges() && capture(session->world()) == unsaved);
-    CHECK(!Session::open(folder)->world().assets().models.get(model)); // still untouched
+    CHECK(!Session::open(folder)->world().assets().groups.get(group)); // still untouched
     session->save(storage);
     CHECK(!fs::exists(copy) && !Session::newerRecovery(folder) && capture(Session::open(folder)->world()) == unsaved);
 

@@ -114,21 +114,20 @@ VoxFile house() {
 
 std::string errorOf(const std::vector<std::byte>& bytes) {
     try {
-        io::importVox(bytes, "x");
+        io::importVox(bytes, "x", World());
         return {};
     } catch (const std::runtime_error& error) { return error.what(); }
 }
 
-// Every solid voxel: where its lowest corner is in the world, and its material's name.
-std::map<std::array<int, 3>, std::string> voxelsOf(const World& world, const std::string& entityName) {
+// Every solid voxel of a group: where its lowest corner is in the world, and its material's name.
+std::map<std::array<int, 3>, std::string> voxelsOf(const World& world, const std::string& groupName) {
     std::map<std::array<int, 3>, std::string> result;
-    for (const auto [entity, name, transform, ref] : world.registry().view<const Name, const Transform, const VoxelModelRef>().each()) {
-        if (name.value != entityName) continue;
-        const VoxelModel& model = *world.assets().models.get(ref.model);
-        for (const VoxelRun& run : allRuns(model))
+    for (const PlacedVolume& v : placedVolumes(world)) {
+        if (nameOf(world.registry(), world.find(v.entity)) != groupName) continue;
+        for (const VoxelRun& run : allRuns(*v.volume))
             for (int x = 0; x < run.length; ++x) {
-                const glm::ivec3 p = glm::ivec3(transform.position) + glm::ivec3(run.x + x, run.y, run.z);
-                result[{p.x, p.y, p.z}] = world.assets().materials.info(model.palette[run.material])->name;
+                const glm::ivec3 p = v.origin + glm::ivec3(run.x + x, run.y, run.z);
+                result[{p.x, p.y, p.z}] = world.assets().materials.info(world.materialId(run.material))->name;
             }
     }
     return result;
@@ -142,33 +141,46 @@ VX_TEST("vox.import") { // E15
     const WorldState before = capture(world);
     const TempDir dir;
     io::Storage().write(dir.path() / "house.vox", house().bytes.data);
-    const io::VoxImport import = io::importVox(dir.path() / "house.vox", 7);
+    const io::VoxImport import = io::importVox(dir.path() / "house.vox", world);
     CHECK(import.objects == 4);
     CHECK(history.perform(world, {"Import house.vox", import.commands, 0, true}).empty());
+    updateDerived(world);
 
-    std::size_t models = 0, materials = 0, disabled = 0, children = 0;
-    world.assets().models.forEach([&](auto, const AssetInfo& info, const VoxelModel&) { models += info.id != kLooseModel; });
-    world.assets().materials.forEach([&](auto, const AssetInfo&, const MaterialAsset&) { ++materials; });
-    for (const auto [entity, h] : world.registry().view<const Hierarchy>().each()) children += h.parent == import.root;
-    for (const auto [entity, name] : world.registry().view<const Name, const Disabled>().each()) disabled += name.value == "hidden";
-    CHECK_MSG(models == 2, "{} models", models); // one of them turned
-    CHECK(materials == 1 + 5 && children == 4 && disabled == 1);
-    CHECK(world.registry().get<Name>(world.find(import.root)).value == "house");
-    CHECK(world.registry().get<Hierarchy>(world.find(import.root)).order == 7);
+    const entt::registry& registry = world.registry();
+    const Entity root = world.find(import.root);
+    CHECK(world.assets().groups.count() == 1 + 2); // the group around everything, and one model twice: once turned
+    CHECK(world.assets().materials.count() == 1 + 5 && world.sceneEntities() == std::vector{import.root});
+    CHECK(registry.get<Name>(root).value == "house");
+    const std::vector<EntityRecord>& objects = world.assets().groups.get(registry.get<GroupRef>(root).definition)->children;
+    CHECK(objects.size() == 4);
+    const auto object = [&](const std::string& name) {
+        return *std::find_if(objects.begin(), objects.end(), [&](const EntityRecord& o) { return componentOf<Name>(o)->value == name; });
+    };
+    CHECK(componentOf<Disabled>(object("hidden")) && !componentOf<Disabled>(object("copy")));
+    CHECK(componentOf<GroupRef>(object("straight"))->definition == componentOf<GroupRef>(object("copy"))->definition); // linked copies
+    CHECK(componentOf<GroupRef>(object("straight"))->definition != componentOf<GroupRef>(object("turned"))->definition);
 
     // The model of 4 x 2 x 3 is positioned by its middle (2, 1, 1), and (x, y, z) becomes (x, z, -y - 1).
     const auto expected = [](glm::ivec3 t, auto turn) {
         std::map<std::array<int, 3>, std::string> result;
         for (const auto& [x, y, z, colour] : kShape) {
             const glm::ivec3 p = turn(glm::ivec3(x, y, z) - glm::ivec3(2, 1, 1)) + t;
-            result[{p.x, p.z, -p.y - 1}] = "house " + std::to_string(colour);
+            result[{p.x, p.z - 29, -p.y - 1}] = "house " + std::to_string(colour);
         }
         return result;
     };
     CHECK(voxelsOf(world, "straight") == expected({10, 20, 30}, [](glm::ivec3 p) { return p; }));
     // A quarter turn takes (x, y) to (-y, x); the cell [y, y + 1] ends up at [-y - 1, -y].
     CHECK(voxelsOf(world, "turned") == expected({0, 0, 30}, [](glm::ivec3 p) { return glm::ivec3(-p.y - 1, p.x, p.z); }));
-    CHECK(world.registry().get<Transform>(world.find(import.root)).position == glm::vec3(0, -29, 0)); // the lowest voxel is at y = 0
+    // The lowest voxel, at 29 in the file, is at y = 0, and every group has its origin at the bottom centre.
+    std::optional<CellBox> everything;
+    for (const PlacedVolume& v : placedVolumes(world)) {
+        if (v.volume->chunks.empty()) continue;
+        const CellBox box = *solidBounds(*v.volume);
+        CHECK(bottomCentre(box) == glm::ivec3(0));
+        everything = everything ? together(*everything, box.movedBy(v.origin)) : box.movedBy(v.origin);
+    }
+    CHECK(registry.get<Transform>(root).position.y == 0.0f && everything->lo.y == 0);
 
     const auto material = [&](const std::string& name) {
         MaterialAsset result;
@@ -184,11 +196,12 @@ VX_TEST("vox.import") { // E15
 }
 
 VX_TEST("vox.old_files") { // one model, without a scene and a palette
-    const io::VoxImport import = io::importVox(VoxFile(150).model({3, 3, 5}, {{1, 1, 0, 79}, {1, 1, 4, 80}}).bytes.data, "old");
     World world;
-    for (const Command& command : import.commands) CHECK(world.apply(command).ok);
-    CHECK(import.objects == 1 && voxelsOf(world, "old").size() == 2);
-    CHECK(world.registry().get<Transform>(world.find(import.root)).position.y == 2.0f);
+    const io::VoxImport import = io::importVox(VoxFile(150).model({3, 3, 5}, {{1, 1, 0, 79}, {1, 1, 4, 80}}).bytes.data, "old", world);
+    for (const Command& command : import.commands) mustApply(world, command);
+    updateDerived(world);
+    CHECK(import.objects == 1 && voxelsOf(world, "old").size() == 2 && world.assets().groups.count() == 1);
+    CHECK(world.registry().get<Transform>(world.find(import.root)).position.y == 0.0f);
 }
 
 VX_TEST("vox.damaged_files") {
