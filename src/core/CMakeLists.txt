@@ -16,3 +16,5 @@ target_include_directories(vx_core PUBLIC "${CMAKE_SOURCE_DIR}/src")
 target_compile_features(vx_core PUBLIC cxx_std_20)
 target_link_libraries(vx_core PUBLIC glm::glm EnTT::EnTT)
 vx_set_warnings(vx_core)
+# A million columns of water in every frame: also debug builds should be able to play a scene with a sea.
+set_source_files_properties(water.cpp PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>")
