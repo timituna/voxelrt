@@ -10,8 +10,8 @@ no slot left.
 
 - Grouping and ungrouping copy the numbers as they are.
 - *Make unique* creates a material and changes voxels: one, the selected ones, or all that are directly in a group.
-- Cells need twice the memory. On the software renderer, a landscape is traced as fast as before, and many small groups
-  up to a fifth slower: see [perf.md](../perf.md).
+- Cells need twice the memory. On the software renderer, a landscape takes about 4 % longer to trace, and many small
+  groups 13 %: see [perf.md](../perf.md).
 - A project can have 4096 materials. The number of a deleted one is not used again until the project is reopened, so
   undo always finds the right one.
 - A material can be deleted when no voxel has it. The editor first gives its voxels the Default material, in the same

@@ -23,25 +23,25 @@ anything there. The first one took 3.3 to 3.5 ms in version 0.1 (below):
 ./build/release/bin/voxel-app --headless perf.png --scene models --size 1080p --samples 200
 ```
 
-On the CPU renderer, version 0.4 is as fast as 0.3 in the landscape and up to a fifth slower with many small groups.
-Both versions, run alternately on the same machine, 4 or 5 samples each:
+On the CPU renderer, version 0.4 is about 4 % slower than 0.3 in the landscape and 13 % slower with many small groups.
+Both versions, run in turns on the same machine, 4 samples each time:
 
 | Date | Device | Scene | Resolution | 0.3.0, trace median | 0.4.0, trace median |
 |---|---|---|---|---|---|
-| 2026-12-23 | lavapipe on 4 cores | `default`, 512 voxels wide | 1080p | 1448 and 1484 ms | 1455 and 1523 ms |
-| 2026-12-23 | the same | `models` | 1080p | 708 and 758 ms | 786 and 931 ms |
-| 2026-12-23 | the same | `glass` | 1080p | 1200 and 1218 ms | 1214 and 1378 ms |
-| 2026-12-23 | the same | `village` | 1080p | does not exist | 2321 ms |
+| 2026-12-23 | lavapipe on 4 cores | `default`, 512 voxels wide | 1080p | 1033 and 1027 ms | 1076 and 1073 ms |
+| 2026-12-23 | the same | `models` | 1080p | 589 and 584 ms | 666 and 658 ms |
+| 2026-12-23 | the same | `glass` | 1080p | 1205 and 1257 ms | 1158 and 1454 ms |
+| 2026-12-23 | the same | `village` | 1080p | does not exist | 2016 and 2036 ms |
 
 **The editor** itself needs little time on the CPU. Measured without rendering in the village, on one core of the same
 machine:
 
 | What | Time |
 |---|---|
-| One frame, also while painting | 0.1 to 0.3 ms; 1.6 ms at most |
-| One frame with all 47.5 million loose voxels selected | 1.9 ms |
-| Selecting all of them | 90 ms |
-| Making a group of them, and undoing that | 470 ms and 50 ms |
+| One frame, also while painting | 0.1 to 0.3 ms; 1.7 ms at most |
+| One frame with all 47.5 million loose voxels selected | 1.2 ms |
+| Selecting all of them | 80 ms |
+| Making a group of them, and undoing that | 480 ms and 50 ms |
 
 ## Version 0.3: one pool of chunks
 
