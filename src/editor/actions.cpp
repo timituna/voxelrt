@@ -4,11 +4,13 @@
 #include "core/voxel_ops.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <format>
 #include <map>
 #include <set>
+#include <unordered_map>
 #include <utility>
 
 namespace vx::editor {
@@ -691,26 +693,38 @@ std::size_t linkedCopies(const World& world, Uuid definition) {
     return count;
 }
 
-bool isShared(const World& world, Uuid group) {
+namespace {
+using Users = std::unordered_map<Uuid, std::vector<EntityKey>>; // from usersOfGroups(): it takes a moment, so only once for many groups
+
+bool isShared(const World& world, const Users& users, Uuid group) {
     const GroupRef* ref = groupRefOf(world, group);
     if (!ref || isMissing(world, ref->definition)) return false;
     const EntityKey self = keyOf(world.registry(), world.find(group));
     const std::set<Uuid> inside = definitionsIn(world, ref->definition);
-    for (const Uuid definition : inside) {
+    return std::any_of(inside.begin(), inside.end(), [&](Uuid definition) {
         const GroupDefinition* contents = world.assets().groups.get(definition);
         if (contents && contents->savedAsBlueprint) return true;
-        for (const EntityKey& user : groupsUsing(world, definition))
-            if (user != self && !inside.contains(user.owner)) return true;
-    }
-    return false;
+        const auto all = users.find(definition);
+        return all != users.end() && std::any_of(all->second.begin(), all->second.end(), [&](const EntityKey& user) { return user != self && !inside.contains(user.owner); });
+    });
+}
+} // namespace
+
+bool isAnyShared(const World& world, std::span<const Uuid> groups) {
+    const Users users = usersOfGroups(world);
+    return std::any_of(groups.begin(), groups.end(), [&](Uuid group) { return isShared(world, users, group); });
+}
+bool isShared(const World& world, Uuid group) {
+    return isAnyShared(world, std::array{group});
 }
 
 Plan makeIndependent(const World& world, std::span<const Uuid> groups) {
     Copier copier{world, {}, {}};
     std::vector<Command> changes;
     std::set<std::pair<Uuid, Uuid>> done; // several entities can show one record
+    const Users users = usersOfGroups(world);
     for (const Uuid group : groups) {
-        if (!isShared(world, group)) continue;
+        if (!isShared(world, users, group)) continue;
         const EntityKey key = keyOf(world.registry(), world.find(group));
         if (!done.insert({key.owner, key.id}).second) continue;
         changes.push_back(SetComponent{key.id, GroupRef{copier.copy(groupRefOf(world, group)->definition)}, key.owner});

@@ -1324,6 +1324,41 @@ VX_TEST("editor.actions_on_several_things_at_once") {
     CHECK(capture(s.world) == s.start);
 }
 
+// The same keys as in the image. ImGui's tree nodes ignore clicks with a key, so in 0.5.0 nothing happened.
+VX_TEST("editor.the_scene_panel_selects_several") {
+    ToolSession s;
+    const auto row = [&](Uuid id) { // "Loose voxels" is the first one, at the size of the test's window
+        const std::vector<Uuid>& all = s.world.sceneEntities();
+        return ImVec2(100.0f, 101.0f + 19.0f * float(std::find(all.begin(), all.end(), id) - all.begin()));
+    };
+    const auto click = [&](Uuid id, ImGuiKey key = ImGuiKey_None) {
+        if (key) ImGui::GetIO().AddKeyEvent(key, true);
+        s.click(row(id));
+        if (key) ImGui::GetIO().AddKeyEvent(key, false);
+        s.frames(40);
+        return s.state().selection.entities;
+    };
+    using Ids = std::vector<Uuid>;
+    CHECK(click(s.crate) == Ids{s.crate});
+    CHECK((click(s.light, ImGuiMod_Shift) == Ids{s.crate, s.light}));
+    CHECK((click(s.light, ImGuiMod_Shift) == Ids{s.crate, s.light})); // it stays
+    CHECK(click(s.crate, ImGuiMod_Ctrl) == Ids{s.light});
+    CHECK((click(s.crate, ImGuiMod_Shift) == Ids{s.light, s.crate}));
+    CHECK(click(s.light, ImGuiMod_Alt) == Ids{s.crate});
+    CHECK(click(s.light) == Ids{s.light});
+    // Twice in a row with the key: still only selected, not opened.
+    ImGui::GetIO().AddKeyEvent(ImGuiMod_Shift, true);
+    s.click(row(s.crate));
+    s.click(row(s.crate));
+    ImGui::GetIO().AddKeyEvent(ImGuiMod_Shift, false);
+    s.frames(40);
+    CHECK(s.state().openGroup.isNull() && (s.state().selection.entities == Ids{s.light, s.crate}));
+    s.click(row(s.crate));
+    s.click(row(s.crate));
+    s.frames(40);
+    CHECK(s.state().openGroup == s.crate);
+}
+
 VX_TEST("editor.nested_groups") {
     ToolSession s;
     mustApply(s.world, DestroyEntity{s.crate});
@@ -1676,6 +1711,7 @@ VX_TEST("editor.linked_and_independent_copies") {
 
     const Picture picture = pictureOf(f.world);
     CHECK(editor::isShared(f.world, f.trees[0]));
+    CHECK(editor::isAnyShared(f.world, std::array{f.trees[0], f.houses[0]}) && !editor::isAnyShared(f.world, {}));
     f.perform("independent", editor::makeIndependent(f.world, std::array{f.trees[0]}));
     CHECK(!editor::isShared(f.world, f.trees[0]) && pictureOf(f.world) == picture && editor::linkedCopies(f.world, f.treeDefinition) == 5);
     leaf.add({-2, 5, -2});

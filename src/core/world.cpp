@@ -790,6 +790,14 @@ std::vector<EntityKey> groupsUsing(const World& world, Uuid definition) {
     return users;
 }
 
+std::unordered_map<Uuid, std::vector<EntityKey>> usersOfGroups(const World& world) {
+    std::unordered_map<Uuid, std::vector<EntityKey>> users;
+    std::vector<Uuid> owners = definitionsInUse(world);
+    owners.insert(owners.begin(), Uuid{});
+    for (const Uuid owner : owners) forEachGroupIn(world, owner, [&](Uuid id, Uuid used) { users[used].push_back({owner, id}); });
+    return users;
+}
+
 bool containsDefinition(const World& world, Uuid definition, Uuid other) {
     std::set<Uuid> seen{definition};
     std::vector<Uuid> waiting{definition};

@@ -261,8 +261,7 @@ void drawSeveral(const PanelContext& c) {
         ImGui::PopID();
     }
     if (entities.size() > kMostShown) ImGui::TextDisabled("and %zu more", entities.size() - kMostShown);
-    const bool anyShared = std::any_of(entities.begin(), entities.end(), [&](Uuid id) { return isGroup(c.world, id) && isShared(c.world, id); });
-    if (anyShared && ImGui::Button("Make independent", {-FLT_MIN, 0})) makeSelectedIndependent(c);
+    if (isAnyShared(c.world, entities) && ImGui::Button("Make independent", {-FLT_MIN, 0})) makeSelectedIndependent(c);
 }
 
 } // namespace

@@ -200,6 +200,7 @@ template <class T> const T* componentOf(const EntityRecord& record) { return com
 std::vector<Uuid> definitionsInUse(const World& world); // sorted
 // The groups that use a definition, among those that belong to the project. Two or more are linked copies.
 std::vector<EntityKey> groupsUsing(const World& world, Uuid definition);
+std::unordered_map<Uuid, std::vector<EntityKey>> usersOfGroups(const World& world); // the same for all definitions
 // Whether `definition` is `other` or contains it at any depth.
 bool containsDefinition(const World& world, Uuid definition, Uuid other);
 

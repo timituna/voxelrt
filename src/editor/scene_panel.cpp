@@ -301,10 +301,13 @@ private:
         // When the button is released, so that dragging an entry does not select it.
         const bool isOnArrow = hasChildren && ImGui::GetMousePos().x < ImGui::GetItemRectMin().x + ImGui::GetTreeNodeToLabelSpacing();
         const bool isHovered = ImGui::IsItemHovered();
-        if (isHovered && !isOnArrow && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && ref && !c_.isPlaying()) openGroup(c_, id);
-        else if (isHovered && !isOnArrow && ImGui::IsItemDeactivated() && c_.state.openGroup != id) {
+        // With a key, tree nodes do not take clicks (and cannot be dragged): then as soon as it is pressed.
+        const Combine how = combineByKeys();
+        const bool isClicked = ImGui::IsItemDeactivated() || (how != Combine::Replace && ImGui::IsMouseClicked(ImGuiMouseButton_Left));
+        if (isHovered && !isOnArrow && how == Combine::Replace && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && ref && !c_.isPlaying()) openGroup(c_, id);
+        else if (isHovered && !isOnArrow && isClicked && c_.state.openGroup != id) {
             if (c_.state.tools.choosesGroup) ref ? addSelectedTo(c_, id) : c_.notify("Click a group, or press Esc.");
-            else selectEntity(c_, id, combineByKeys());
+            else selectEntity(c_, id, how);
         }
         if (!c_.isPlaying()) {
             drag(id);

@@ -103,6 +103,7 @@ glm::ivec3 besideIt(const World& world, const Level& level, const Selection& sel
 
 std::size_t linkedCopies(const World& world, Uuid definition); // everything in the scene that shows it
 bool isShared(const World& world, Uuid group); // it, or a group in it, has the same contents as something outside of it
+bool isAnyShared(const World& world, std::span<const Uuid> groups);
 Plan makeIndependent(const World& world, std::span<const Uuid> groups);
 
 // ---- blueprints (design v2.5 5.2) -------------------------------------------------------------------
