@@ -116,10 +116,7 @@ void FieldEditor::operator()(const char* name, Uuid& value, EntityRef) {
     end(world_ && entityCombo(id, *world_, value, entity_));
 }
 
-void FieldEditor::operator()(const char* name, Uuid& value, AssetRef) {
-    const char* id = begin(name);
-    end(world_ && assetCombo(id, *world_, value));
-}
+void FieldEditor::operator()(const char*, Uuid&, AssetRef) {} // voxels are drawn, not chosen: see the inspector
 
 void FieldEditor::choice(const char* name, int& index, Choices choices) {
     const char* id = begin(name);

@@ -35,6 +35,22 @@ void drawNotes(const PanelContext& c, Entity entity, std::size_t type) {
     if (needsPose && !registry.all_of<Transform>(entity)) warningText("Has no effect without a Transform.");
 }
 
+void groupButtons(const PanelContext& c, Uuid id) {
+    const float half = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+    const bool isOpen = c.state.openGroup == id;
+    if (ImGui::Button(isOpen ? "Done" : "Open", {half, 0})) {
+        if (isOpen) leaveGroup(c, false);
+        else openGroup(c, id);
+    }
+    ImGui::SetItemTooltip("%s", isOpen ? "Leaves the group" : "Then new voxels belong to it, and what is inside can be selected and changed.\nThe same as a double-click in the image.");
+    ImGui::SameLine();
+    if (ImGui::Button("Ungroup", {half, 0})) {
+        selectEntity(c, id);
+        ungroupSelection(c);
+    }
+    ImGui::SetItemTooltip("Ctrl+Shift+G: its voxels become loose, or part of the group around it");
+}
+
 // The voxels of a group: they are changed in the image, not here.
 void groupVoxels(const PanelContext& c, Uuid id) {
     drawVoxelInfo(c, id);
@@ -44,24 +60,25 @@ void groupVoxels(const PanelContext& c, Uuid id) {
         ImGui::PopTextWrapPos();
         return;
     }
-    const float half = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
-    const bool isOpen = c.state.openGroup == id;
-    if (ImGui::Button(isOpen ? "Done" : "Open", {half, 0})) {
-        if (isOpen) leaveGroup(c, false);
-        else openGroup(c, id);
-    }
-    ImGui::SetItemTooltip("%s", isOpen ? "Leaves the group" : "Then new voxels belong to it, and its voxels can be selected and changed.\nThe same as a double-click in the image.");
-    ImGui::SameLine();
-    if (ImGui::Button("Ungroup", {half, 0})) {
-        c.state.selection = id;
-        ungroupSelection(c);
-    }
-    ImGui::SetItemTooltip("Ctrl+Shift+G: its voxels become loose, or part of the group around it");
+    groupButtons(c, id);
     const std::size_t copies = linkedCopies(c.world, id);
     if (copies == 0) return;
     warningText(std::format("{} linked {} these voxels: an edit changes all of them.", copies, copies == 1 ? "copy shares" : "copies share").c_str());
     if (ImGui::Button("Make independent", {-FLT_MIN, 0})) c.act("Make independent", makeIndependent(c.world, id));
     ImGui::SetItemTooltip("Gives this one voxels of its own");
+}
+
+// A group that has no voxels itself, only others below it.
+void outerGroup(const PanelContext& c, Entity entity, Uuid id) {
+    const entt::registry& registry = c.world.registry();
+    if (!registry.all_of<Transform>(entity) || registry.any_of<VoxelModelRef, Camera, SunLight, PointLight>(entity)) return;
+    if (!ImGui::CollapsingHeader("Group", ImGuiTreeNodeFlags_DefaultOpen)) return;
+    int inside = 0;
+    for (const auto [child, h] : registry.view<const Hierarchy>().each()) inside += h.parent == id;
+    if (inside == 0) ImGui::TextDisabled("Empty. Open it and draw something.");
+    else ImGui::Text("%d %s inside", inside, inside == 1 ? "entity" : "entities");
+    groupButtons(c, id);
+    ImGui::Spacing();
 }
 
 // Voxels do not rotate and stand on the grid of the world, so the Transform of a group is three whole
@@ -145,6 +162,7 @@ void drawInspectorPanel(const PanelContext& c) {
         } else {
             ImGui::PushID(static_cast<int>(entt::to_integral(entity)));
             for (std::size_t type = 0; type < kComponentTypeCount; ++type) drawComponent(c, entity, id, type);
+            outerGroup(c, entity, id);
             if (id != kLooseVoxels) drawAddComponentMenu(c, entity, id);
             ImGui::TextDisabled("%s", toString(id).c_str());
             ImGui::PopID();

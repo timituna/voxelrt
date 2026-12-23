@@ -490,7 +490,7 @@ private:
         if (stroke.tool != Tool::SelectBox) {
             outline(box, color);
             const bool tooLarge = stroke.tool == Tool::BoxFill && int64_t(size.x) * size.y * size.z > kMaxBoxCells;
-            drawLabel(list, std::format("{} x {} x {}{}   Shift: {}", size.x, size.y, size.z, tooLarge ? ", too large" : "", addsVoxels(stroke.tool) ? "height" : "depth"));
+            drawLabel(list, std::format("{} x {} x {}{}   Shift: {}", size.x, size.y, size.z, tooLarge ? ", too large" : "", !addsVoxels(stroke.tool) ? "depth" : stroke.axis == 1 ? "height" : "thickness"));
             return;
         }
         if (stroke.depth != 0) box = rangeOf(stroke, false);

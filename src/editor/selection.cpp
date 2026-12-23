@@ -101,7 +101,7 @@ bool isTargetGroup(const PanelContext& c) {
 }
 
 void groupSelection(const PanelContext& c) {
-    if (!hasSelectedVoxels(c.state)) return c.notify("Select the voxels for the group first, for example with Box select.");
+    if (!hasSelectedVoxels(c.state)) return c.notify("Select some voxels first, for example with Box select. To put groups together, drag them onto each other in the Scene panel.");
     const VoxelSelection& voxels = c.state.tools.selected;
     if (isTargetGroup(c)) {
         const Uuid group = c.state.selection;
@@ -120,7 +120,9 @@ bool canUngroup(const PanelContext& c) {
     if (hasSelectedVoxels(c.state)) return c.state.tools.selected.entity != kLooseVoxels;
     const Uuid id = c.state.selection;
     const Entity entity = c.world.find(id);
-    return entity != entt::null && id != kLooseVoxels && c.world.registry().all_of<Transform>(entity) && snapsToVoxels(c.world, id);
+    // Also an empty one: then only the entity goes.
+    return entity != entt::null && id != kLooseVoxels && c.world.registry().all_of<Transform>(entity) &&
+           (snapsToVoxels(c.world, id) || !c.world.registry().any_of<Camera, SunLight, PointLight>(entity));
 }
 
 void ungroupSelection(const PanelContext& c) {

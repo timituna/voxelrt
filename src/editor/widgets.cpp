@@ -83,24 +83,4 @@ bool entityCombo(const char* id, const World& world, Uuid& value, Uuid exclude) 
     return changed;
 }
 
-bool assetCombo(const char* id, const World& world, Uuid& value) {
-    const AssetInfo* current = world.assets().models.info(value);
-    bool changed = false;
-    if (!ImGui::BeginCombo(id, current ? current->name.c_str() : "(none)")) return false;
-    if (ImGui::Selectable("(none)", value.isNull())) {
-        value = {};
-        changed = true;
-    }
-    world.assets().models.forEach([&](AssetHandle<VoxelModel> handle, const AssetInfo& info, const VoxelModel&) {
-        ImGui::PushID(static_cast<int>(handle.index));
-        if (ImGui::Selectable(info.name.c_str(), info.id == value)) {
-            value = info.id;
-            changed = true;
-        }
-        ImGui::PopID();
-    });
-    ImGui::EndCombo();
-    return changed;
-}
-
 } // namespace vx::editor

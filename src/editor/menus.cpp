@@ -90,6 +90,7 @@ void projectSettingsDialog(const PanelContext& c) {
 std::optional<std::string> pathDialog(const PanelContext& c, const char* label, std::string& path, Request browse, const char* confirm) {
     ImGui::TextUnformatted(label);
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 28.0f);
+    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
     const bool entered = ImGui::InputText("##path", &path, ImGuiInputTextFlags_EnterReturnsTrue);
     ImGui::SameLine();
     if (ImGui::Button("Browse...")) c.request(browse);

@@ -28,8 +28,7 @@ bool escapePressed(); // and it is not needed to cancel typing
 
 ImVec4 toImGui(const glm::vec3& linearColor); // sRGB-encoded for display
 
-// Combo boxes for references. Return true when `id` was changed.
+// A combo box for a reference. Returns true when `value` was changed.
 bool entityCombo(const char* id, const World& world, Uuid& value, Uuid exclude);
-bool assetCombo(const char* id, const World& world, Uuid& value);
 
 } // namespace vx::editor
