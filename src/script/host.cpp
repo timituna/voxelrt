@@ -233,7 +233,7 @@ void ScriptHost::report(const std::vector<play::ShoreContact>& contacts) {
         ScriptList list;
         for (; first < contacts.size() && contacts[first].water == water; ++first)
             if (isHeard) list.push_back(ScriptRecord{kNames, {contacts[first].position, contacts[first].strength}});
-        if (isHeard) post(object, Event::Shore, {std::move(list)});
+        if (isHeard) post(object, Event::Shore, std::vector<ScriptValue>(1, ScriptValue(std::move(list)))); // one argument; {list} could also mean the list itself
     }
 }
 
