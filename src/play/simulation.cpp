@@ -12,10 +12,14 @@ void Simulation::advance(PlayWorld& play) {
     const float blend = float(std::clamp(waiting_ / kStep, 0.0, 1.0));
 
     const entt::registry& registry = play.registry();
-    if (registry.view<const Character>().empty() && registry.view<const FollowCamera>().empty()) return;
-    solids_.collect(play);
-    moveCharacters(play, solids_, steps, blend, touches_);
-    moveCameras(play, solids_);
+    if (!registry.view<const Character>().empty() || !registry.view<const FollowCamera>().empty()) {
+        solids_.collect(play);
+        moveCharacters(play, solids_, steps, blend, touches_);
+        moveCameras(play, solids_);
+    }
+    moveWaves(play.world(), play.seconds());
+    play.updateDerived();
+    contacts_ = shore_.update(play);
 }
 
 } // namespace vx::play

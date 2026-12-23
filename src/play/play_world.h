@@ -5,6 +5,7 @@
 #include "core/input.h"
 #include "core/systems.h"
 #include "core/world.h"
+#include "play/voxel_edits.h"
 
 #include <memory>
 #include <string_view>
@@ -47,6 +48,13 @@ public:
     void setPose(Entity entity, const glm::mat4& worldFromLocal);
     void setLocalPose(Entity entity, const Transform& pose); // relative to the group it is in
 
+    // ---- voxels (design v3 5.3) ------------------------------------------------------------------------
+    // In the cells of a group, or in those of the world for the entry of the loose voxels. A change gives a group contents
+    // of its own. Changes are collected; everything else sees them after finishEdits().
+    MaterialNumber voxelAt(Entity entity, glm::ivec3 cell) const;
+    void setVoxels(Entity entity, const CellBox& cells, MaterialNumber material); // in reach; kAir removes them
+    void finishEdits() { edits_.finish(*world_); }
+
     // ---- objects come and go ----------------------------------------------------------------------
     // A copy of a group definition, with everything in it. At the top level if there is no parent.
     Entity create(Uuid definition, const Transform& pose, Entity parent = entt::null);
@@ -84,6 +92,7 @@ private:
     void fill(Entity group);
 
     std::unique_ptr<World> world_;
+    VoxelEdits edits_;
     std::vector<Entity> removed_;
     std::size_t count_ = 0;
     uint64_t created_ = 0;

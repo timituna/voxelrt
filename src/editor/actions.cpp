@@ -119,6 +119,7 @@ std::string whyNotInGroup(const World& world, Uuid entity) {
     const Entity e = world.find(entity);
     if (world.registry().all_of<ActiveCamera>(e)) return "the active camera has to stay outside of groups. Make another camera active first, or leave this one out";
     if (world.registry().all_of<Environment>(e)) return "the scene settings belong to the scene and cannot be in a group";
+    if (world.registry().all_of<Water>(e)) return "water belongs to the scene and cannot be in a group";
     return {};
 }
 std::string whyNotInside(const World& world, Uuid entity, Uuid definition) { // of a group with this definition
@@ -801,6 +802,24 @@ Plan createMaterial(const World& world, const std::string& name, const MaterialA
     return {.commands = {CreateMaterial{generateUuid(), unusedMaterialName(world, name), number, value}}, .problem = {}, .result = {}, .material = number};
 }
 } // namespace
+
+Plan newWater(const World& world) {
+    const char* const kName = "Water";
+    Water water;
+    Plan plan;
+    water.material = world.materialNamed(kName);
+    if (water.material.isNull()) {
+        plan = createMaterial(world, kName, {.albedo = {0.08f, 0.36f, 0.42f}, .roughness = 0.1f, .transmission = 0.85f, .tintDistance = 24.0f});
+        if (!plan.problem.empty()) return plan;
+        water.material = std::get<CreateMaterial>(plan.commands[0]).id;
+    }
+    Transform place;
+    if (const std::optional<CellBox> scene = boundsOfScene(world)) place.position = glm::vec3((scene->lo.x + scene->hi.x) / 2, std::min(scene->lo.y + 4, scene->hi.y), (scene->lo.z + scene->hi.z) / 2);
+    Plan entity = addEntity(world, {}, kName, {place, water});
+    plan.commands.push_back(std::move(entity.commands[0]));
+    plan.result = std::move(entity.result);
+    return plan;
+}
 
 Plan newMaterial(const World& world) {
     return createMaterial(world, "Material", {});

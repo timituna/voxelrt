@@ -94,6 +94,14 @@ private:
             pose.rotation = cameraRotation();
             create("Camera", {pose, Camera{}});
         }
+        if (ImGui::MenuItem("Water", nullptr, false, level.group.isNull())) {
+            whenSettled(c_, [](const PanelContext& c) {
+                Plan plan = newWater(c.world);
+                Selection result = std::move(plan.result);
+                if (c.act("Add water", std::move(plan))) select(c, std::move(result));
+            });
+        }
+        ImGui::SetItemTooltip("A sea or a pool. Voxels are always in front of it, so it fits any shore.");
         const bool mayHaveSettings = registry_.view<const Environment>().empty() && level.group.isNull();
         if (ImGui::MenuItem("Scene settings", nullptr, false, mayHaveSettings))
             create("Scene settings", {Environment{{0.2f, 0.42f, 0.85f}, {0.75f, 0.78f, 0.8f}, 0.9f}});

@@ -82,6 +82,8 @@ public:
 
     const MaterialAsset* material(MaterialNumber number) const; // nullptr: no such material
     Uuid materialId(MaterialNumber number) const; // null: no such material
+    MaterialNumber materialNumber(Uuid id) const; // of the Default material if there is no such one (any more)
+    Uuid materialNamed(std::string_view name) const; // null: there is none
     // The lowest one from `from` on that no material had since the project was opened; 0 = none left.
     MaterialNumber nextMaterialNumber(uint32_t from = 1) const;
     uint64_t materialsRevision() const { return materialsRevision_; } // changes when any material does

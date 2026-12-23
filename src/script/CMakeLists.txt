@@ -4,6 +4,7 @@ add_library(vx_script STATIC
     api_objects.cpp
     api_play.cpp
     api_scene.cpp
+    api_voxels.cpp
     fields.cpp
     host.cpp
     reference.cpp)

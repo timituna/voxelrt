@@ -97,6 +97,7 @@ struct Output {
     bool resolutionPicked = false;               // drop customSize
     std::optional<PickQuestion> pick;
     std::optional<Transform> cameraMove;         // during play, by flying around
+    bool previewWaves = false;                   // the water moves, also while the scene is edited
     bool giveInputToGame = false;                // the user has clicked on the running game
     std::optional<std::string> createScript;     // a new file below scripts/
     std::optional<std::string> openScript;       // in the user's own editor

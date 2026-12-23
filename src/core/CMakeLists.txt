@@ -10,6 +10,7 @@ add_library(vx_core STATIC
     volume_codec.cpp
     volume_draft.cpp
     voxel_ops.cpp
+    water.cpp
     world.cpp)
 target_include_directories(vx_core PUBLIC "${CMAKE_SOURCE_DIR}/src")
 target_compile_features(vx_core PUBLIC cxx_std_20)

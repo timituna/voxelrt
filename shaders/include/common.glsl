@@ -22,6 +22,7 @@ layout(constant_id = 0) const uint MAX_BOUNCES = 0u;      // 0: direct lighting 
 layout(constant_id = 1) const bool REFLECTIONS = false;   // --reflections: one glossy ray per pixel
 
 layout(constant_id = 2) const bool TRANSPARENCY = false;  // set while something transparent is in the scene
+layout(constant_id = 3) const bool WATER = false;         // likewise for water
 
 // What a ray travels through, besides the number of a transparent material:
 const uint kAir = 0xFFFFFFFFu;

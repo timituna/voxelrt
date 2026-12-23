@@ -115,9 +115,24 @@ struct FollowCamera { // of a camera: during play it stays with an object, and t
     bool operator==(const FollowCamera&) const = default;
 };
 
+struct Wave { // of a Water
+    float height = 0.0f;    // from its lowest to its highest point, in voxels. 0: there is none
+    float length = 32.0f;   // from one to the next, in voxels
+    float speed = 8.0f;     // in voxels per second
+    float direction = 0.0f; // it goes there, seen from above: 0 is towards -z, 90 degrees towards +x
+    bool operator==(const Wave&) const = default;
+};
+inline constexpr std::size_t kWaves = 4;
+struct Water { // of an entity of the scene itself: a sea or a pool, blocky but not made of voxels (design v3 8)
+    uint32_t width = 256, length = 256, depth = 32; // along x, along z, and down. Its position is the middle of its surface
+    Uuid material; // null, or one that is gone: the Default material
+    std::array<Wave, kWaves> waves{{{3.0f, 90.0f, 14.0f, 0.349066f}, {2.0f, 47.0f, 10.0f, 1.134464f}, {1.0f, 23.0f, 7.0f, 5.759587f}, {}}};
+    bool operator==(const Water&) const = default;
+};
+
 // The component types that are saved, undoable and shown in the inspector.
 using AnyComponent = std::variant<Name, Transform, Disabled, GroupRef, Camera, ActiveCamera, SunLight, PointLight, Environment,
-                                  SpotLight, Scripts, Collision, Character, FollowCamera>;
+                                  SpotLight, Scripts, Collision, Character, FollowCamera, Water>;
 
 inline constexpr std::size_t kComponentTypeCount = std::variant_size_v<AnyComponent>;
 
@@ -151,6 +166,7 @@ constexpr bool belongsToContents(std::size_t type) {
 constexpr bool isOnlyForGroups(std::size_t type) { return type == componentIndex<Collision>() || type == componentIndex<Character>(); }
 // Whether it makes sense to give this component to something that has, or does not have, the others.
 constexpr bool isUseful(std::size_t type, bool isGroup, bool isCamera) {
+    if (type == componentIndex<Water>()) return !isGroup && !isCamera;
     return (isGroup || !isOnlyForGroups(type)) && (isCamera || type != componentIndex<FollowCamera>());
 }
 

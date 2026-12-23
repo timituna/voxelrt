@@ -8,6 +8,7 @@
 #include "core/attributes.h"
 #include "core/components.h"
 
+#include <array>
 #include <string_view>
 
 namespace vx {
@@ -67,6 +68,23 @@ template <class V> void visit(FollowCamera& c, V& v) {
     v("lowestAngle", c.lowestAngle, Angle{-1.553343f, 1.553343f});
     v("highestAngle", c.highestAngle, Angle{-1.553343f, 1.553343f});
 }
+template <class V> void visit(Wave& w, V& v, const std::array<const char*, 4>& names = {"height", "length", "speed", "direction"}) {
+    v(names[0], w.height, Range{0.0f, 256.0f});
+    v(names[1], w.length, Range{2.0f, 10000.0f});
+    v(names[2], w.speed, Range{0.0f, 1000.0f});
+    v(names[3], w.direction, Angle{-6.283186f, 6.283186f});
+}
+template <class V> void visit(Water& c, V& v) {
+    v("width", c.width, Range{1.0f, 2048.0f});
+    v("length", c.length, Range{1.0f, 2048.0f});
+    v("depth", c.depth, Range{1.0f, 1024.0f});
+    v("material", c.material, MaterialRef{});
+    constexpr std::array<std::array<const char*, 4>, kWaves> kNames{{{"wave1Height", "wave1Length", "wave1Speed", "wave1Direction"},
+                                                                     {"wave2Height", "wave2Length", "wave2Speed", "wave2Direction"},
+                                                                     {"wave3Height", "wave3Length", "wave3Speed", "wave3Direction"},
+                                                                     {"wave4Height", "wave4Length", "wave4Speed", "wave4Direction"}}};
+    for (std::size_t i = 0; i < kWaves; ++i) visit(c.waves[i], v, kNames[i]);
+}
 template <class V> void visit(Environment& c, V& v) {
     v("skyTop", c.skyTop, Color{});
     v("skyBottom", c.skyBottom, Color{});
@@ -108,6 +126,7 @@ template <> constexpr std::string_view componentName<Scripts>() { return "Script
 template <> constexpr std::string_view componentName<Collision>() { return "Collision"; }
 template <> constexpr std::string_view componentName<Character>() { return "Character"; }
 template <> constexpr std::string_view componentName<FollowCamera>() { return "FollowCamera"; }
+template <> constexpr std::string_view componentName<Water>() { return "Water"; }
 
 // Name of the component type with the given AnyComponent index.
 constexpr std::string_view componentName(std::size_t typeIndex) {

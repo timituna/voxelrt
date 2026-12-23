@@ -125,6 +125,49 @@
       }
     },
     {
+      "id": "5a3b1e00-0000-4000-8000-00000000001c",
+      "components": {
+        "Name": {
+          "value": "Sea"
+        },
+        "Transform": {
+          "position": [
+            -40.0,
+            2.0,
+            9.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "Water": {
+          "width": 300,
+          "length": 77,
+          "depth": 12,
+          "material": "5a3b1e00-0000-4000-8000-000000000003",
+          "wave1Height": 2.5,
+          "wave1Length": 90.0,
+          "wave1Speed": 11.0,
+          "wave1Direction": 0.5,
+          "wave2Height": 2.0,
+          "wave2Length": 47.0,
+          "wave2Speed": 10.0,
+          "wave2Direction": 1.1344640254974365,
+          "wave3Height": 1.0,
+          "wave3Length": 23.0,
+          "wave3Speed": 7.0,
+          "wave3Direction": 5.759586811065674,
+          "wave4Height": 1.0,
+          "wave4Length": 13.0,
+          "wave4Speed": 0.0,
+          "wave4Direction": -1.0
+        }
+      }
+    },
+    {
       "id": "5a3b1e00-0000-4000-8000-00000000001b",
       "components": {
         "Name": {

@@ -5,6 +5,7 @@
 
 #include "core/volume_draft.h"
 #include "core/voxel_ops.h"
+#include "core/water.h"
 
 #include <algorithm>
 #include <cmath>
@@ -163,6 +164,14 @@ public:
             image_.box(list, foot - glm::vec3(half, 0.0f, half), foot + glm::vec3(half, character->height, half), IM_COL32(110, 230, 140, 230), 1.5f, glm::mat4(1.0f));
         }
     }
+    // The area of selected water.
+    void drawWaterAreas(ImDrawList& list) const {
+        for (const Uuid id : c_.state.selection.entities) {
+            const Entity entity = c_.world.find(id);
+            const WaterSurface* const water = entity == entt::null ? nullptr : c_.world.registry().try_get<WaterSurface>(entity);
+            if (water) image_.box(list, water->corner, water->corner + glm::ivec3(water->size.x, int(water->water.depth), water->size.y), IM_COL32(90, 180, 255, 230), 1.5f, glm::mat4(1.0f));
+        }
+    }
     // Where a selected spotlight shines, which nothing else shows.
     void drawCones(ImDrawList& list) const {
         const entt::registry& registry = c_.world.registry();
@@ -189,6 +198,7 @@ public:
         if (c_.state.selection.entities.empty()) return;
         drawCones(list);
         drawCharacterBoxes(list);
+        drawWaterAreas(list);
         const Entity selected = c_.world.find(c_.state.selection.entities[0]);
         const TreeNode* node = registry.try_get<TreeNode>(selected);
         if (!node) return;
@@ -209,6 +219,19 @@ private:
     std::optional<Place> placeOf(const PickAnswer& answer) const {
         if (!answer.hit) return std::nullopt;
         Place place{answer.entity, answer.cell, answer.normal};
+        const Entity water = answer.entity.isNull() ? Entity{entt::null} : c_.world.find(answer.entity);
+        if (water != entt::null && c_.world.registry().all_of<Water>(water)) {
+            if (tools_.active == Tool::Select) {
+                place.material = c_.world.materialNumber(c_.world.registry().get<Water>(water).material);
+                return place;
+            }
+            // The other tools are about voxels: they reach through the water.
+            const ImVec2 at{image_.min.x + (float(answer.pixel.x) + 0.5f) / float(c_.frame.renderSize.x) * (image_.max.x - image_.min.x),
+                            image_.min.y + (float(answer.pixel.y) + 0.5f) / float(c_.frame.renderSize.y) * (image_.max.y - image_.min.y)};
+            const std::optional<SceneHit> hit = raycast(visibleVolumes(c_.world, level_.group), image_.rayAt(at));
+            if (!hit) return std::nullopt;
+            return placeOf({.id = answer.id, .pixel = answer.pixel, .hit = true, .entity = hit->entity, .cell = hit->cell, .normal = hit->normal});
+        }
         if (answer.entity.isNull()) { // one of the selected voxels, which may float
             place.entity = level_.voxelEntity();
             if (c_.state.floating) place.material = cellAt(c_.state.shown, answer.cell - level_.origin - c_.state.floating->offset);
@@ -505,6 +528,7 @@ public:
         drawWorldBoundary(list);
         drawCones(list);
         drawCharacterBoxes(list);
+        drawWaterAreas(list);
 
         if (!level_.group.isNull())
             if (const auto box = boundsOf(c_.world, level_.group)) image_.box(list, box->lo, box->hi, IM_COL32(110, 190, 255, 170), 1.5f);

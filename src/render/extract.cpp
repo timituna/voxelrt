@@ -98,10 +98,26 @@ void extractMaterials(const World& world, SceneView& view) {
     });
 }
 
+void extractWater(const World& world, const ViewOptions& options, SceneView& view) {
+    constexpr std::size_t kMost = 64;
+    view.scene.cameraMedium = gpu::kNone;
+    const glm::vec3 camera = view.camera.position;
+    for (const Uuid id : world.sceneEntities()) {
+        const WaterSurface* const surface = world.registry().try_get<WaterSurface>(world.find(id));
+        if (!surface || surface->highest == 0 || view.waters.size() == kMost) continue;
+        const MaterialNumber number = world.materialNumber(surface->water.material);
+        view.waters.push_back({id, surface, number, options.openGroup.isNull() ? 0u : gpu::kDimmed});
+        const glm::ivec3 cell(glm::floor(glm::clamp(camera, -1e6f, 1e6f)));
+        const gpu::Material& look = view.materials[number];
+        if (look.transmission > 0.0f && look.metallic < 1.0f && surface->has({cell.x, cell.z}) && cell.y >= surface->corner.y && cell.y < surface->top({cell.x, cell.z}))
+            view.scene.cameraMedium = number;
+    }
+}
+
 void extractVolumes(World& world, const ViewOptions& options, SceneView& view) {
     std::vector<PlacedVolume> placed = placedVolumes(world, options.openGroup);
     std::erase_if(placed, [](const PlacedVolume& v) { return v.volume->chunks.empty(); });
-    const std::size_t room = gpu::kMaxInstances - (options.selection ? 1 : 0);
+    const std::size_t room = gpu::kMaxInstances - (options.selection ? 1 : 0) - view.waters.size();
     if (placed.size() > room) { // the ones nearest to the camera
         struct Candidate {
             float distance;
@@ -132,7 +148,7 @@ void extractVolumes(World& world, const ViewOptions& options, SceneView& view) {
         if (isNew) view.volumes.push_back({v.volume, world.takeDirtyChunks(v.owner)});
         const bool isDimmed = open != entt::null && !isInside(world, world.find(v.entity), open);
         const bool isUnseen = hides && world.registry().all_of<NotForCamera>(world.find(v.entity));
-        view.instances.push_back({v.entity, entry->second, v.worldFromLocal, v.isOnGrid, v.priority, (isDimmed ? gpu::kDimmed : 0u) | (isUnseen ? gpu::kNotForCamera : 0u), v.imageOffset});
+        view.instances.push_back({v.entity, entry->second, v.worldFromLocal, v.isOnGrid, v.priority + 1, (isDimmed ? gpu::kDimmed : 0u) | (isUnseen ? gpu::kNotForCamera : 0u), v.imageOffset});
     }
     if (options.selection && !options.selection->chunks.empty()) {
         const auto level = std::find_if(placed.begin(), placed.end(), [&](const PlacedVolume& v) { return v.entity == options.openGroup; });
@@ -151,6 +167,7 @@ SceneView extract(World& world, const ViewOptions& options) {
     extractEnvironment(world, view.scene);
     extractLights(world.registry(), view);
     extractMaterials(world, view);
+    extractWater(world, options, view);
     extractVolumes(world, options, view);
     return view;
 }

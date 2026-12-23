@@ -116,6 +116,9 @@ std::vector<Blueprint> blueprints(const World& world); // by name
 Plan placeBlueprint(const World& world, const Level& level, Uuid definition, glm::ivec3 position); // in the world
 Plan deleteBlueprint(const World& world, Uuid definition, bool deleteCopies); // or make them independent
 
+// ---- water (design v3 8.1) ------------------------------------------------------------------------------
+Plan newWater(const World& world); // around the middle of the scene, a little above its lowest voxels; with a material that looks like water
+
 // ---- components ---------------------------------------------------------------------------------------
 // What a new one begins with. Often that can be seen from the scene: a character is as large as its group.
 AnyComponent firstValue(const World& world, Entity entity, std::size_t type);

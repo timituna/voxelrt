@@ -203,7 +203,7 @@ int readPart(lua_State* L) { // upvalue: the members of all kinds of parts, by n
         }
         const Entity entity = context.play.find(part.object);
         if (entity == entt::null) throw ScriptError(std::format("{}: the object does not exist any more", part.component->name));
-        pushValue(L, readField(context.play.registry(), entity, *part.component, keyAt(L, 2)));
+        pushValue(L, readField(context.play.world(), entity, *part.component, keyAt(L, 2)));
         return 1;
     });
 }
@@ -223,7 +223,7 @@ int writePart(lua_State* L) { // likewise
         }
         const Entity entity = context.play.find(part.object);
         if (entity == entt::null) throw ScriptError(std::format("{}: the object does not exist any more", part.component->name));
-        writeField(context.play.registry(), entity, *part.component, key, toValue(L, 3));
+        writeField(context.play.world(), entity, *part.component, key, toValue(L, 3));
         return 0;
     });
 }

@@ -38,7 +38,7 @@ struct Light {                         // 52 B: a point light or a spotlight
     float coneOffset;                           // clamp(cos(a) * coneScale + coneOffset, 0, 1)
 };
 
-struct Scene {                         // uniform buffer
+struct Scene {                         // uniform buffer, 96 B
     vec3 sunDirection; float sunIntensity;      // direction the light travels in (-Z of the entity)
     vec3 sunColor;     uint  lightCount;
     vec3 skyTop;       float ambient;
@@ -46,6 +46,7 @@ struct Scene {                         // uniform buffer
     uint nodeCount;    uint  maxTransparentSurfaces;
     uint dimSky;       uint  hides;    // while a group is open, everything outside of it is dimmed. hides: something
                                        // has kNotForCamera
+    uint cameraMedium; uint _r0; uint _r1; uint _r2;    // what the camera is in: the material of water, or kNone
 };
 
 // Where a volume's chunks are (design v2.5 7.1). Its directory has an entry for every region of kRegion^3 chunks in its
@@ -58,6 +59,10 @@ VX_CONST uint kDimmed         = 1u;    // outside of the group that is being edi
 VX_CONST uint kHighlighted    = 2u;    // selected
 VX_CONST uint kTurned         = 4u;    // not on the grid of the world: rays are turned into its own space
 VX_CONST uint kNotForCamera   = 8u;    // the camera is inside of it: seen in reflections and by lights only
+// Water, which has heights instead of voxels: `directory` is where those of its columns begin, 16 bits each, and
+// regionMin.x where there are two for each 8 x 8 columns: the lowest one, and the highest one * 65536. regionDims.z is the
+// number of its material. Its cells are those of the world.
+VX_CONST uint kWater          = 16u;
 
 // One visible volume: a group or the loose voxels. The cells of those that are not turned lie on the grid of the
 // world, so where two of them share a face, rays reach both at exactly the same distance; the higher priority is
@@ -92,7 +97,7 @@ struct Frame {                         // push constants, 88 B
 
 #ifdef __cplusplus
   static_assert(sizeof(Material) == 52 && sizeof(Light) == 52);
-  static_assert(sizeof(Scene) == 80);
+  static_assert(sizeof(Scene) == 96);
   static_assert(sizeof(VolumeInstance) == 200 && sizeof(Node) == 32 && sizeof(PickResult) == 24);
   static_assert(sizeof(Frame) == 88);
   static_assert(kChunk == 32 && kBrick == 8 && kRegion == 8); // the shader shifts by their logarithms

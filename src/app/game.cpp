@@ -16,7 +16,8 @@ Game::Game(const World& edited, Desc desc)
                         return text == scripts_.end() ? std::nullopt : std::optional(text->second);
                     },
                     .limits = desc.limits,
-                    .seed = desc.seed}) {
+                    .seed = desc.seed}),
+      simulation_(play_) {
     host_.graphics() = desc.graphics;
 }
 
@@ -28,7 +29,7 @@ void Game::advance(float seconds, const InputState& input) {
     host_.step(seconds);
     simulation_.advance(play_);
     host_.report(simulation_.takeTouches());
-    play_.updateDerived();
+    host_.report(simulation_.shore());
     if (kept) {
         moveFreeCamera(kept->free);
         play_.updateDerived();

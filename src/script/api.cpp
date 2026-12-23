@@ -32,6 +32,9 @@ std::span<const ApiArea> apiAreas() {
     static constexpr ApiArea kAreas[] = {
         {"object", "What every object of the scene has. A script reaches the object it is on through self.object."},
         {"scene", "The scene as a whole."},
+        {"voxels", "The voxels of the scene. A cell is named by whole numbers; others are rounded down. Without a group, cells are those of the world, and the loose voxels are meant. "
+                   "With a group, they are its own, as scene.raycast gives them. If several linked copies share their contents, only this one changes."},
+        {"water", "All water of the scene. Its settings are part of the water object: scene.find(\"Water\").water.wave1_height = 5."},
         {"input", "What the user does. The Input panel says which keys belong to which action; the keyboard and the mouse belong to the game after a click on the image."},
         {"camera", "The camera through which the scene is seen."},
         {"timer", "Calls on_timer of this script after some time."},
@@ -47,6 +50,7 @@ const std::vector<ApiEntry>& api() {
         std::vector<ApiEntry> entries;
         addObjectApi(entries);
         addSceneApi(entries);
+        addVoxelApi(entries);
         addPlayApi(entries);
         return entries;
     }();

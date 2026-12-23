@@ -4,6 +4,7 @@
 #include "core/gpu_shared.h"
 #include "core/uuid.h"
 #include "core/voxel_volume.h"
+#include "core/water.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -41,6 +42,13 @@ struct InstanceView { // one visible group, the loose voxels, or the selected on
     glm::ivec3 imageOffset{0}; // see gpu::VolumeInstance
 };
 
+struct WaterView { // the water of one entity
+    Uuid entity;
+    const WaterSurface* surface = nullptr; // valid until the World changes
+    MaterialNumber material = kDefaultNumber;
+    uint32_t flags = 0; // gpu::kDimmed
+};
+
 // What the editor adds to the picture. Headless images never have it (design v2.5 3.3, 7.3).
 struct ViewOptions {
     Uuid openGroup; // it and everything in it is seen first, and the rest is dimmed; null = no group is open
@@ -56,6 +64,7 @@ struct SceneView {
     std::vector<VolumeView> volumes;
     std::vector<InstanceView> instances;  // at most gpu::kMaxInstances
     uint32_t instancesLeftOut = 0;        // beyond that limit
+    std::vector<WaterView> waters;        // together with the instances not more than that, either
     std::vector<gpu::Material> materials; // by number; [0] is unused
     std::vector<std::shared_ptr<const std::vector<std::byte>>> images; // the files that the materials name by index; null = none
     uint64_t materialsRevision = 0;       // changes with them

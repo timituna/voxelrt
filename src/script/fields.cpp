@@ -51,6 +51,18 @@ glm::vec3 vectorFrom(std::string_view name, const ScriptValue& value) {
     return *v;
 }
 
+} // namespace
+
+MaterialNumber materialFrom(const World& world, std::string_view what, const ScriptValue& value) {
+    if (!value.as<std::string>()) throw wrongType(what, ApiType::Text, value);
+    const std::string& name = *value.as<std::string>();
+    const Uuid id = world.materialNamed(name);
+    if (id.isNull()) throw ScriptError(std::format("{} must be a name in the Materials panel, and there is no \"{}\"", what, name));
+    return world.materialNumber(id);
+}
+
+namespace {
+
 // One conversion in each direction for every kind of field.
 struct Converter {
     static ScriptValue get(bool v) { return v; }
@@ -139,11 +151,18 @@ struct Lister {
     }
     void operator()(const char*, std::vector<ScriptUse>&) {}
     void operator()(const char*, Uuid&, AssetRef) {}
+    void operator()(const char* name, Uuid&, MaterialRef) { fields.push_back({scriptName(name), ApiType::Text, "a name in the Materials panel", "Default"}); }
     void operator()(const char*, glm::quat&) {}
 };
 struct Reader {
     std::string_view name;
     std::optional<ScriptValue> value;
+    const World* world = nullptr; // for fields that name something in it
+    void operator()(const char* field, Uuid& v, MaterialRef) {
+        if (value || !isNamed(field, name)) return;
+        const auto& materials = world->assets().materials;
+        value = materials.info(materials.find(world->materialId(world->materialNumber(v))))->name;
+    }
     template <class T, class... A> void operator()(const char* field, T& v, A... attribute) {
         if constexpr (requires { Converter::get(v, attribute...); })
             if (!value && isNamed(field, name)) value = Converter::get(v, attribute...);
@@ -152,7 +171,13 @@ struct Reader {
 struct Writer {
     std::string_view name;
     const ScriptValue& value;
+    const World* world = nullptr;
     bool found = false;
+    void operator()(const char* field, Uuid& v, MaterialRef) {
+        if (found || !isNamed(field, name)) return;
+        found = true;
+        v = world->materialId(materialFrom(*world, name, value));
+    }
     template <class T, class... A> void operator()(const char* field, T& v, A... attribute) {
         if constexpr (requires { Converter::set(name, v, value, attribute...); }) {
             if (found || !isNamed(field, name)) return;
@@ -181,6 +206,7 @@ constexpr Known kKnown[] = {
     {componentIndex<Collision>(), "collision", "Whether characters collide with a group."},
     {componentIndex<Character>(), "character", "On groups that walk around. The engine handles gravity, walls, steps and moving platforms."},
     {componentIndex<FollowCamera>(), "followcamera", "On cameras that stay with an object. The action \"look\" turns them while they are the active camera."},
+    {componentIndex<Water>(), "water", "On water. Every setting can change while the scene runs, for example to begin a storm."},
 };
 
 } // namespace
@@ -208,8 +234,9 @@ const ComponentInfo* findComponent(std::string_view name) {
     return nullptr;
 }
 
-ScriptValue readField(const entt::registry& registry, Entity entity, const ComponentInfo& component, std::string_view field) {
-    Reader reader{field, {}};
+ScriptValue readField(const World& world, Entity entity, const ComponentInfo& component, std::string_view field) {
+    const entt::registry& registry = world.registry();
+    Reader reader{field, {}, &world};
     bool exists = false;
     forEachComponentType([&]<class T>(std::type_identity<T>) {
         if constexpr (!std::is_empty_v<T>) {
@@ -224,8 +251,9 @@ ScriptValue readField(const entt::registry& registry, Entity entity, const Compo
     return *std::move(reader.value);
 }
 
-void writeField(entt::registry& registry, Entity entity, const ComponentInfo& component, std::string_view field, const ScriptValue& value) {
-    Writer writer{field, value};
+void writeField(World& world, Entity entity, const ComponentInfo& component, std::string_view field, const ScriptValue& value) {
+    entt::registry& registry = world.registryForSystems();
+    Writer writer{field, value, &world};
     bool exists = false;
     forEachComponentType([&]<class T>(std::type_identity<T>) {
         if constexpr (!std::is_empty_v<T>) {
@@ -250,7 +278,7 @@ std::vector<FieldInfo> graphicsFields() {
 }
 
 ScriptValue readGraphics(const RenderSettings& settings, std::string_view field) {
-    Reader reader{field, {}};
+    Reader reader{field, {}, nullptr};
     RenderSettings copy = settings;
     visit(copy, reader);
     if (!reader.value) unknownField("graphics", field, graphicsFields());
@@ -258,7 +286,7 @@ ScriptValue readGraphics(const RenderSettings& settings, std::string_view field)
 }
 
 void writeGraphics(RenderSettings& settings, std::string_view field, const ScriptValue& value) {
-    Writer writer{field, value};
+    Writer writer{field, value, nullptr};
     RenderSettings next = settings;
     visit(next, writer);
     if (!writer.found) unknownField("graphics", field, graphicsFields());
@@ -282,6 +310,12 @@ std::string_view fieldDescription(std::string_view component, std::string_view f
                        {"step_height", "it walks up steps that are not higher, in voxels"}}},
         {"followcamera", {{"target", "what it follows"}, {"distance", "in voxels; 0: through its eyes"}, {"height", "of the point it looks at, above the feet of the target"},
                           {"turn_speed", "per second at a normal movement of the mouse"}, {"lowest_angle", "how far it can look down"}, {"highest_angle", "how far it can look up"}}},
+        {"water", {{"width", "along x, in voxels"}, {"length", "along z, in voxels"}, {"depth", "from the surface at rest down, in voxels"}, {"material", "what it looks like"},
+                   {"wave1_height", "of the first wave, from its lowest to its highest point, in voxels; 0: there is none"}, {"wave1_length", "from one to the next, in voxels"},
+                   {"wave1_speed", "in voxels per second"}, {"wave1_direction", "where it goes, seen from above: 0 is towards -z, 90 towards +x"},
+                   {"wave2_height", "of the second wave"}, {"wave2_length", "likewise"}, {"wave2_speed", "likewise"}, {"wave2_direction", "likewise"},
+                   {"wave3_height", "of the third wave"}, {"wave3_length", "likewise"}, {"wave3_speed", "likewise"}, {"wave3_direction", "likewise"},
+                   {"wave4_height", "of the fourth wave"}, {"wave4_length", "likewise"}, {"wave4_speed", "likewise"}, {"wave4_direction", "likewise"}}},
         {"graphics", {{"resolution", "a change takes a moment"}, {"samples_per_pixel", "in every frame; safe to change during action"},
                       {"reflections", "a change can take a moment the first time"},
                       {"max_steps", "how far rays go; safe to change during action"},

@@ -3,6 +3,7 @@
 
 #include "play/character.h"
 #include "play/play_world.h"
+#include "play/shore.h"
 #include "play/solids.h"
 
 #include <utility>
@@ -12,15 +13,20 @@ namespace vx::play {
 
 class Simulation {
 public:
-    // After the scripts, and before PlayWorld::updateDerived(). As much time passes as PlayWorld::seconds() says.
+    explicit Simulation(const PlayWorld& play) : shore_(play) {}
+
+    // After the scripts, with phase 6. As much time passes as PlayWorld::seconds() says.
     void advance(PlayWorld& play);
 
     // Who has started to touch what, for the scripts of the next frame.
     std::vector<Touch> takeTouches() { return std::exchange(touches_, {}); }
+    const std::vector<ShoreContact>& shore() const { return contacts_; } // of the last frame, likewise
 
 private:
     Solids solids_;
     std::vector<Touch> touches_;
+    Shore shore_;
+    std::vector<ShoreContact> contacts_;
     double waiting_ = 0.0; // seconds that are less than a step
 };
 

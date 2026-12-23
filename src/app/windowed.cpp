@@ -10,6 +10,7 @@
 #include "app/settings_control.h"
 #include "core/log.h"
 #include "core/systems.h"
+#include "core/water.h"
 #include "io/image_import.h"
 #include "io/image_io.h"
 #include "io/project_file.h"
@@ -542,6 +543,8 @@ private:
         else if (ui.cameraMove && game_) game_->moveCamera(*ui.cameraMove);
         if (ui.resolutionPicked) settings_.dropCustomSize();
         if (ui.giveInputToGame) window_.giveInputToGame(true);
+        if (ui.previewWaves) moveWaves(session_->world(), ImGui::GetIO().DeltaTime);
+        else stopWaves(session_->world());
         return ui;
     }
 

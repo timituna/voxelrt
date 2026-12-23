@@ -28,7 +28,7 @@ void expandGroups(World& world);
 // Transform -> WorldTransform, and Disabled -> Hidden. Groups stand on whole voxels and do not turn what is in
 // them, except in a play copy.
 void propagateTransforms(World& world);
-void updateDerived(World& world); // both
+void updateDerived(World& world); // both, and updateWater()
 
 // ---- where things are ---------------------------------------------------------------------------
 // The position of a group (or of the loose voxels) as a cell of the world: there is cell (0, 0, 0) of its voxels.

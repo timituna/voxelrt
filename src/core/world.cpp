@@ -42,6 +42,7 @@ struct FieldValidator {
     void operator()(const char*, Uuid, AssetRef) {}
     void operator()(const char*, Uuid, ImageRef) {}
     void operator()(const char*, Uuid, ObjectRef) {} // the object may come and go
+    void operator()(const char*, Uuid, MaterialRef) {} // likewise
     template <class E> void operator()(const char* field, const E& value, Choices choices) {
         if (std::size_t(value) >= choices.names.size()) reject(field, "is not one of the choices");
     }
@@ -198,6 +199,7 @@ std::string World::check(Uuid owner, Uuid id, const AnyComponent& component) con
     if (!owner.isNull()) {
         if (std::holds_alternative<ActiveCamera>(component)) return "only a camera outside of groups can be the one that is used";
         if (std::holds_alternative<Environment>(component)) return "the Environment belongs to the scene, not to a group";
+        if (std::holds_alternative<Water>(component)) return "water belongs to the scene, not to a group";
     } else if (std::holds_alternative<Environment>(component)) {
         const Entity holder = holderOf<Environment>(registry_);
         if (holder != entt::null && holder != find(id)) return "the scene already has an Environment";
@@ -479,6 +481,19 @@ std::string World::checkMaterial(const MaterialAsset& value) const {
     if (fields.error.empty() && std::any_of(value.images.begin(), value.images.end(), [&](Uuid id) { return !id.isNull() && !assets_.images.find(id).isValid(); }))
         return "one of its images does not exist";
     return fields.error;
+}
+
+MaterialNumber World::materialNumber(Uuid id) const {
+    const AssetInfo* info = assets_.materials.info(assets_.materials.find(id));
+    return info ? MaterialNumber(info->number) : kDefaultNumber;
+}
+
+Uuid World::materialNamed(std::string_view name) const {
+    const AssetInfo* found = nullptr; // the one with the lowest number
+    assets_.materials.forEach([&](AssetHandle<MaterialAsset>, const AssetInfo& info, const MaterialAsset&) {
+        if (info.name == name && (!found || info.number < found->number)) found = &info;
+    });
+    return found ? found->id : Uuid{};
 }
 
 Uuid World::materialId(MaterialNumber number) const {

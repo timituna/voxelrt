@@ -187,7 +187,7 @@ public:
         const Uuid owner = rng_() % 2 ? definition : Uuid{};
         const Uuid entity = anyEntity(owner);
         const Uuid script = anyScript();
-        switch (rng_() % 32) {
+        switch (rng_() % 33) {
         case 0: return CreateEntity{generateUuid(), {Name{"new"}, Transform{}}, owner, uint32_t(coord(5))};
         case 1:
         case 2: return CreateEntity{generateUuid(), {Name{"new group"}, at({coord(99), coord(9), 0}), GroupRef{definition}}, rng_() % 3 ? Uuid{} : anyDefinition()};
@@ -223,6 +223,11 @@ public:
         case 28: return SetGravity{float(coord(1100))};
         case 29: return SetInputMap{{{"use", ActionType::Button, {Key(coord(100))}}, {"turn", ActionType(coord(2)), {}, coord(2) == 0}}};
         case 30: return SetComponent{definition, Character{.width = float(coord(300))}, definition};
+        case 31: {
+            Water water{.width = uint32_t(coord(50)), .length = uint32_t(1 + coord(50)), .material = material};
+            water.waves[rng_() % kWaves].height = float(coord(9));
+            return SetComponent{entity, water, owner};
+        }
         default: return SetVoxelSize{0.01f * float(1 + coord(99))};
         }
     }

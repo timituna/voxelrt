@@ -1,5 +1,7 @@
 #include "core/systems.h"
 
+#include "core/water.h"
+
 #include <algorithm>
 #include <cmath>
 #include <vector>
@@ -163,6 +165,7 @@ void propagateTransforms(World& world) {
 void updateDerived(World& world) {
     expandGroups(world);
     propagateTransforms(world);
+    updateWater(world);
 }
 
 // ---- where things are ---------------------------------------------------------------------------

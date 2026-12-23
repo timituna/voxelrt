@@ -180,6 +180,7 @@ void ScriptHost::step(float seconds) {
     }
     const ScriptValue dt(seconds);
     for (std::size_t i = 0; i < count; ++i) run(*instances_[i], Event::Update, {&dt, 1});
+    play_.finishEdits();
     removeObjects();
 }
 
@@ -220,6 +221,19 @@ void ScriptHost::report(const std::vector<play::Touch>& touches) {
         const play::ObjectId character = play_.idOf(touch.character), other = play_.idOf(touch.other);
         post(other, Event::Touch, {character});
         post(character, Event::Touch, {other});
+    }
+}
+
+void ScriptHost::report(const std::vector<play::ShoreContact>& contacts) {
+    static const std::vector<std::string> kNames{"position", "strength"};
+    for (std::size_t first = 0; first < contacts.size();) {
+        const Entity water = contacts[first].water;
+        const play::ObjectId object = play_.idOf(water);
+        const bool isHeard = byObject_.contains(object);
+        ScriptList list;
+        for (; first < contacts.size() && contacts[first].water == water; ++first)
+            if (isHeard) list.push_back(ScriptRecord{kNames, {contacts[first].position, contacts[first].strength}});
+        if (isHeard) post(object, Event::Shore, {std::move(list)});
     }
 }
 

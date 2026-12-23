@@ -12,6 +12,7 @@ PlayWorld::PlayWorld(const World& edited) : world_(edited.playCopy()) {
         if (parent != entt::null) registry().get<Links>(parent).children.push_back(node.entity);
     }
     count_ = nodes.size();
+    updateDerived(); // so that scripts find everything in place from the beginning, also the water
 }
 
 // ---- what is in what ----------------------------------------------------------------------------------
@@ -70,6 +71,19 @@ void PlayWorld::setPose(Entity entity, const glm::mat4& worldFromLocal) {
 
 void PlayWorld::setLocalPose(Entity entity, const Transform& pose) {
     registry().emplace_or_replace<Transform>(entity, pose.position, glm::normalize(pose.rotation));
+}
+
+// ---- voxels ----------------------------------------------------------------------------------------------
+
+MaterialNumber PlayWorld::voxelAt(Entity entity, glm::ivec3 cell) const {
+    const GroupRef* const group = registry().try_get<GroupRef>(entity);
+    return edits_.at(*world_, group ? group->definition : Uuid{}, cell);
+}
+
+void PlayWorld::setVoxels(Entity entity, const CellBox& cells, MaterialNumber material) {
+    const bool isGroup = registry().all_of<GroupRef>(entity);
+    const Uuid owner = isGroup ? world_->ownDefinition(entity) : Uuid{};
+    if (!isGroup || !owner.isNull()) edits_.set(*world_, owner, cells, material); // a group whose file is missing stays empty
 }
 
 // ---- objects come and go -----------------------------------------------------------------------------------

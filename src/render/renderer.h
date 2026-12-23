@@ -146,6 +146,7 @@ private:
     void updateTables(const SceneView& view, bool chunksChanged);
     void updateInstances(const SceneView& view, gpu::Scene& scene);
     void updateTextures(const SceneView& view);
+    void updateWater(const SceneView& view);
     void uploadNow();
     void recordUploads(VkCommandBuffer cmd, uint32_t frameSlot);
 
@@ -160,9 +161,9 @@ private:
     gpu::UniquePipelineLayout pipelineLayout_;
     gpu::UniqueDescriptorPool descriptorPool_;
     VkDescriptorSet set_ = VK_NULL_HANDLE;
-    // Bit 0: can follow rays through transparent materials (design v2 7). Bit 1: reflections. Each is made when it is
-    // first needed, because the ones that can do less are faster.
-    std::array<gpu::UniquePipeline, 4> pipelines_;
+    // Bit 0: can follow rays through transparent materials (design v2 7). Bit 1: reflections.
+    // Bit 2: water. Each is made when it is first needed, because the ones that can do less are faster.
+    std::array<gpu::UniquePipeline, 8> pipelines_;
 
     gpu::Image sceneImage_, accumulation_;
 
@@ -181,18 +182,28 @@ private:
     Mirror<uint32_t> tables_;
     Mirror<gpu::Material> materials_;
     Mirror<gpu::Node> nodes_;
+
+    struct WaterPlace { // in waterWords_
+        std::size_t blocks, columns;
+    };
+    gpu::Buffer water_;
+    std::vector<uint32_t> waterWords_;     // what is in it, see gpu::kWater
+    std::vector<WaterPlace> waterPlaces_;  // of each one in SceneView::waters
+    std::vector<uint64_t> waterRevisions_; // likewise
     std::vector<Texture> textures_; // by index in SceneView::images
     gpu::Image white_; // for the places without a texture
     gpu::UniqueSampler pixelated_, smooth_;
     std::function<ImageRgba8(std::span<const std::byte>)> decodeImage_;
     gpu::Buffer pickBuffer_;
     gpu::StagingRing staging_;
+    VkDeviceSize uploadPerFrame_; // its size
     std::vector<Write> writes_;
     bool buffersReplaced_ = false; // since the descriptor set was written
     std::array<std::optional<PendingPick>, gpu::kFramesInFlight> picks_;
     std::vector<Uuid> drawnEntities_; // by instance index
     std::vector<Box> boxes_;          // likewise: what the tree was made from
-    bool hasTransparency_ = false;    // some visible voxel is transparent
+    bool hasTransparency_ = false;    // some visible voxel or water is transparent
+    bool hasWater_ = false;
     std::string problem_;
     bool isMemoryFull_ = false;
     CameraView lastCamera_;

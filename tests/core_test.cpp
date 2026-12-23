@@ -128,7 +128,7 @@ VX_TEST("core.set_remove_component_round_trip_for_every_type") {
         if (auto* ref = std::get_if<GroupRef>(&value)) ref->definition = used;
         for (const Uuid owner : {Uuid{}, container}) {
             const Uuid id = addEntity(world, "subject", {}, owner);
-            const bool sceneOnly = type == componentIndex<ActiveCamera>() || type == componentIndex<Environment>();
+            const bool sceneOnly = type == componentIndex<ActiveCamera>() || type == componentIndex<Environment>() || type == componentIndex<Water>();
             if (sceneOnly && !owner.isNull()) {
                 checkRejected(world, SetComponent{id, value, owner});
                 continue;

@@ -3,7 +3,9 @@ add_library(vx_play STATIC
     character.cpp
     follow_camera.cpp
     play_world.cpp
+    shore.cpp
     simulation.cpp
-    solids.cpp)
+    solids.cpp
+    voxel_edits.cpp)
 target_link_libraries(vx_play PUBLIC vx_core)
 vx_set_warnings(vx_play)

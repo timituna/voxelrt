@@ -4,6 +4,7 @@
 
 #include "core/components.h"
 #include "core/settings.h"
+#include "core/world.h"
 #include "script/api.h"
 
 #include <optional>
@@ -30,8 +31,11 @@ const std::vector<ComponentInfo>& components(); // those that scripts can use
 const ComponentInfo* findComponent(std::string_view name);
 std::string_view fieldDescription(std::string_view component, std::string_view field); // for the reference
 
-ScriptValue readField(const entt::registry& registry, Entity entity, const ComponentInfo& component, std::string_view field);
-void writeField(entt::registry& registry, Entity entity, const ComponentInfo& component, std::string_view field, const ScriptValue& value);
+ScriptValue readField(const World& world, Entity entity, const ComponentInfo& component, std::string_view field);
+void writeField(World& world, Entity entity, const ComponentInfo& component, std::string_view field, const ScriptValue& value);
+
+// Materials have names in scripts. `what` is for the message if there is none.
+MaterialNumber materialFrom(const World& world, std::string_view what, const ScriptValue& value);
 
 std::vector<FieldInfo> graphicsFields();
 ScriptValue readGraphics(const RenderSettings& settings, std::string_view field);

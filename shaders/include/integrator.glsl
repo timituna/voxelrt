@@ -76,7 +76,7 @@ vec3 sampleRadiance(Ray ray, inout uint rng, out bool found, out Hit first) {
     vec3 radiance = vec3(0.0);
     vec3 throughput = vec3(1.0);
     found = false;
-    Path path = Path(ray, kAir, frame.maxDistance);
+    Path path = Path(ray, WATER && TRANSPARENCY ? scene.cameraMedium : kAir, frame.maxDistance); // it may be under water
     const uint surfaces = TRANSPARENCY ? scene.maxTransparentSurfaces : 0u;
     for (uint i = 0u; i <= MAX_BOUNCES + surfaces; ++i) {
         Hit hit;

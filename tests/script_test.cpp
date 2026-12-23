@@ -26,7 +26,7 @@ struct ApiTest {
 // The scene: "Tower", a group at (10, 0, 0), contains the group "Lamp" at (0, 20, 0) with this script and the entity
 // "Bulb" in the tower. There are two cameras, "Camera" at (0, 5, 30) and "Second", and the blueprint "Crate". At
 // (100, 0, 0) the character "Walker" stands on loose voxels. In the first frame the user has just pressed W, Space and
-// Shift and moved the mouse up and to the right; then Shift is released.
+// Shift and moved the mouse up and to the right; then Shift is released. "Sea" is calm water up to 5 around (200, 5, 0).
 constexpr ApiTest kApiTests[] = {
     {"object.name", R"(assert(self.object.name == "Lamp"))"},
     {"object.exists", R"(assert(self.object.exists and scene.find("Bulb").exists))"},
@@ -72,6 +72,20 @@ constexpr ApiTest kApiTests[] = {
     {"character.standing_on", R"(local w = scene.find("Walker"); later(function() assert(w.character.on_ground and w.character.standing_on == nil); w.position = vec3(11, 22, 1)
                                     later(function() assert(w.character.standing_on == self.object) end) end))"},
     {"character.velocity", R"(local w = scene.find("Walker"); assert(w.character.velocity == vec3(0, 0, 0)); w.character:walk(vec3(0, 0, -7)); later(function() near(w.character.velocity, vec3(0, 0, -7), 0.01) end))"},
+    {"character.in_water", R"(local w = scene.find("Walker"); later(function() assert(not w.character.in_water); scene.find("Sea").position = vec3(100, 3, 0)
+                                 later(function() assert(w.character.in_water); scene.find("Sea").position = vec3(100, -1, 0); later(function() assert(not w.character.in_water) end) end) end))"},
+    {"voxels.get", R"(assert(voxels.get(vec3(100, -1, 0)) == "Default" and voxels.get(vec3(100.7, -0.2, 19.9)) == "Default" and voxels.get(vec3(100, 0, 0)) == nil and voxels.get(vec3(1e9, 0, 0)) == nil)
+                      assert(voxels.get(vec3(0, 19, 0), scene.find("Tower")) == "Default" and voxels.get(vec3(0, 20, 0), scene.find("Tower")) == nil))"},
+    {"voxels.place", R"(voxels.place(vec3(0, 50, 0), "Default"); assert(voxels.get(vec3(0, 50, 0)) == "Default"); assert(scene.raycast(vec3(0.5, 60, 0.5), vec3(0, -1, 0)).cell == vec3(0, 50, 0))
+                        voxels.place(vec3(3, 5, 3), "Default", self.object); assert(voxels.get(vec3(3, 5, 3), self.object) == "Default")
+                        assert(scene.raycast(vec3(13.5, 60, 3.5), vec3(0, -1, 0)).object == self.object))"},
+    {"voxels.remove", R"(voxels.remove(vec3(100, -1, 0)); voxels.remove(vec3(0, 90, 0)); assert(voxels.get(vec3(100, -1, 0)) == nil and voxels.get(vec3(101, -1, 0)) == "Default")
+                         voxels.remove(vec3(0, 0, 0), self.object); later(function() assert(voxels.get(vec3(0, 0, 0), self.object) == nil and voxels.get(vec3(1, 0, 0), self.object)) end))"},
+    {"voxels.fill", R"(voxels.fill(vec3(40, 80, -40), vec3(-41, 20, 41), "Default"); assert(voxels.get(vec3(40, 80, 41)) and voxels.get(vec3(-41, 20, -40)) and not voxels.get(vec3(41, 80, 0)) and not voxels.get(vec3(0, 19, 0)))
+                       later(function() assert(voxels.get(vec3(0, 50, 0)) == "Default" and scene.raycast(vec3(0, 100, 0), vec3(0, -1, 0)).distance == 19) end))"},
+    {"voxels.clear", R"(voxels.clear(vec3(90, -1, -20), vec3(95, 5, 19)); assert(not voxels.get(vec3(95, -1, 19)) and voxels.get(vec3(96, -1, 19)))
+                        voxels.clear(vec3(0, 0, 0), vec3(1, 1, 1), self.object); later(function() assert(not voxels.get(vec3(1, 1, 1), self.object)) end))"},
+    {"water.height", R"(assert(water.height(vec3(200, 100, 0)) == 5 and water.height(vec3(190, -100, -10)) == 5 and water.height(vec3(189, 0, 0)) == nil))"},
     {"camera.active", R"(assert(camera.active.name == "Camera"); camera.active = scene.find("Second"); assert(camera.active.name == "Second"))"},
     {"camera.direction", R"(near(camera.direction, vec3(0, 0, -1)); camera.active:turn(-90); near(camera.direction, vec3(1, 0, 0)))"},
     {"camera.ground_direction", R"(near(camera.ground_direction(vec2(1, 2)), vec3(1, 0, -2)); camera.active.rotation = vec3(-90, 90, 0); near(camera.ground_direction(vec2(0, 1)), vec3(-1, 0, 0))
@@ -117,6 +131,7 @@ void buildApiScene(PlayStage& stage) {
     std::vector<VoxelRun> floor;
     for (int z = -20; z < 20; ++z) floor.push_back(runAt({80, -1, z}, kDefaultNumber, 40));
     setVoxels(stage.world, {}, floor);
+    addEntity(stage.world, "Sea", {Transform{{200, 5, 0}, {1, 0, 0, 0}}, Water{.width = 20, .length = 20, .depth = 5, .material = {}, .waves = {}}});
     const Uuid crate = addDefinition(stage.world, solidBox({3, 3, 3}), "Crate");
     addEntity(stage.world, "Label", {Transform{}, PointLight{}}, crate);
     mustApply(stage.world, SaveBlueprint{crate, true});
@@ -159,11 +174,11 @@ VX_TEST("script.every_field_of_a_component_can_be_read_and_written") {
         const Uuid entity = addEntity(stage.world, "subject", {Transform{}, value});
         const Uuid other = addEntity(stage.world, "other", {Transform{}});
         stage.start();
-        entt::registry& registry = stage.play->registry();
+        World& played = stage.play->world();
         const Entity subject = stage.play->find(entity);
         for (const script::FieldInfo& field : component.fields) {
             const std::string where = std::format("{}.{}", component.name, field.name);
-            CHECK_MSG(script::readField(registry, subject, component, field.name) == field.value, "{}", where);
+            CHECK_MSG(script::readField(played, subject, component, field.name) == field.value, "{}", where);
             CHECK_MSG(!script::fieldDescription(component.name, field.name).empty() || field.name == "color", "{} has no description", where);
             ScriptValue changed;
             if (const bool* yes = field.value.as<bool>()) changed = !*yes;
@@ -171,18 +186,18 @@ VX_TEST("script.every_field_of_a_component_can_be_read_and_written") {
             else if (field.value.as<glm::vec3>()) changed = glm::vec3(0.25f, 0.5f, 0.75f);
             else if (field.type == script::ApiType::Object) changed = other;
             else continue; // a choice
-            script::writeField(registry, subject, component, field.name, changed);
-            CHECK_MSG(script::readField(registry, subject, component, field.name) == changed, "{}", where);
+            script::writeField(played, subject, component, field.name, changed);
+            CHECK_MSG(script::readField(played, subject, component, field.name) == changed, "{}", where);
             const auto refuses = [&](const ScriptValue& wrong) {
                 try {
-                    script::writeField(registry, subject, component, field.name, wrong);
+                    script::writeField(played, subject, component, field.name, wrong);
                 } catch (const script::ScriptError& error) {
                     return std::string(error.what()).starts_with(field.name);
                 }
                 return false;
             };
             CHECK_MSG(refuses(std::string("wrong")) && (field.type != script::ApiType::Number || refuses(-1e30)), "{}", where);
-            CHECK_MSG(script::readField(registry, subject, component, field.name) == changed, "{}", where);
+            CHECK_MSG(script::readField(played, subject, component, field.name) == changed, "{}", where);
         }
     }
     // Every component is there, or it is known why not.
@@ -711,4 +726,52 @@ VX_TEST("script.the_reference_is_complete") {
     // The definitions are Lua themselves.
     PlayStage stage;
     CHECK(script::inspectScript(stage.languages, "d.lua", [&](const std::string&) { return std::optional(definitions); }).error.empty());
+}
+
+VX_TEST("script.voxels") { // design v3 5.3
+    PlayStage stage;
+    const Uuid box = addDefinition(stage.world, solidBox({4, 4, 4}), "Box");
+    const Uuid a = addGroup(stage.world, box, {0, 0, 0}), b = addGroup(stage.world, box, {20, 0, 0});
+    addEntity(stage.world, "Light", {Transform{}, PointLight{}});
+    vxtest::addMaterial(stage.world, "Stone");
+    updateDerived(stage.world);
+    const WorldState before = capture(stage.world);
+    stage.run("test", R"(
+        function fails(what, f, ...)
+            local ok, why = pcall(f, ...)
+            assert(not ok and why:find(what, 1, true), tostring(why))
+        end
+        function start(self)
+            local group
+            for x = 0, 20, 20 do
+                local hit = scene.raycast(vec3(x + 0.5, 50, 0.5), vec3(0, -1, 0))
+                group = hit.object
+            end
+            -- A sphere, one voxel after another: into this copy, not into the other one.
+            for x = -9, 9 do for y = -9, 9 do for z = -9, 9 do
+                if x * x + y * y + z * z < 81 then voxels.place(vec3(x, y, z), "Stone", group) end
+            end end end
+            voxels.clear(vec3(0, 0, 0), vec3(0, 0, 0), group)
+            voxels.fill(vec3(100, 0, 0), vec3(163, 63, 63), "Stone")
+            voxels.fill(vec3(110, 10, 10), vec3(110, 12, 10), "Default")
+            assert(voxels.get(vec3(110, 11, 10)) == "Default" and voxels.get(vec3(111, 11, 10)) == "Stone")
+
+            fails("there is no \"Gold\"", voxels.place, vec3(0, 0, 0), "Gold")
+            fails("material", voxels.place, vec3(0, 0, 0), 3)
+            fails("outside of the world", voxels.place, vec3(1e6, 0, 0), "Stone")
+            fails("too large", voxels.fill, vec3(-4000, -1000, -4000), vec3(4000, 1000, 4000), "Stone")
+            fails("not a group", voxels.get, vec3(0, 0, 0), scene.find("Light"))
+            print("done")
+        end)");
+    stage.start();
+    stage.step(2);
+    stage.checkNoErrors();
+    CHECK(stage.printed() == "done");
+    const World& played = stage.play->world();
+    const auto volumeOf = [&](Uuid group) -> const VoxelVolume& { return *played.volume(played.registry().get<GroupRef>(played.find(group)).definition); };
+    CHECK(sameCells(volumeOf(a), solidBox({4, 4, 4})));
+    CHECK(cellAt(volumeOf(b), {-8, 0, 0}) == played.materialNumber(played.materialNamed("Stone")) && cellAt(volumeOf(b), {0, 0, 0}) == kAir && cellAt(volumeOf(b), {9, 0, 0}) == kAir);
+    CHECK(countVoxels(played.looseVoxels()) == 64 * 64 * 64);
+    // The project itself is as it was.
+    CHECK(capture(stage.world).looseVoxels == before.looseVoxels && capture(stage.world).definitions == before.definitions);
 }

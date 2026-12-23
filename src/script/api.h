@@ -80,5 +80,6 @@ std::string quotedName(ApiContext& context, Entity entity);
 void addObjectApi(std::vector<ApiEntry>& entries);
 void addSceneApi(std::vector<ApiEntry>& entries);
 void addPlayApi(std::vector<ApiEntry>& entries);
+void addVoxelApi(std::vector<ApiEntry>& entries); // and water
 
 } // namespace vx::script

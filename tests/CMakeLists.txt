@@ -1,4 +1,4 @@
-add_executable(vx_tests main.cpp core_test.cpp app_test.cpp character_test.cpp include_rules_test.cpp image_test.cpp project_test.cpp render_image_test.cpp render_test.cpp render_play_test.cpp script_test.cpp play_test.cpp game_test.cpp settings_test.cpp undo_test.cpp vox_import_test.cpp)
+add_executable(vx_tests main.cpp core_test.cpp app_test.cpp character_test.cpp include_rules_test.cpp image_test.cpp project_test.cpp render_image_test.cpp render_test.cpp render_water_test.cpp render_play_test.cpp script_test.cpp play_test.cpp game_test.cpp settings_test.cpp undo_test.cpp vox_import_test.cpp water_test.cpp)
 target_link_libraries(vx_tests PRIVATE vx_app_support vx_script_lua)
 target_compile_definitions(vx_tests PRIVATE
     VX_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
@@ -26,6 +26,7 @@ vx_add_test_group(vox)
 vx_add_test_group(rules)
 vx_add_test_group(play)
 vx_add_test_group(character)
+vx_add_test_group(water)
 vx_add_test_group(input)
 vx_add_test_group(camera)
 vx_add_test_group(script)

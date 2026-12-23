@@ -584,6 +584,12 @@ void buildSampleProject(World& world, int version) { // what it is in memory, wh
     apply(CreateEntity{id(22), {Name{"Sun"}, Transform{{0, 50, 0}, {0.8660254f, -0.5f, 0, 0}}, SunLight{{1.0f, 0.95f, 0.9f}, 2.5f}}});
     apply(CreateEntity{id(26), {Name{"Lamp"}, at({10, 9, 5}), PointLight{{1.0f, 0.7f, 0.3f}, 5.0f, 45.0f}}});
     if (version >= 4) apply(SetComponent{id(21), FollowCamera{.target = id(23), .distance = 25.0f, .turnSpeed = 1.0f}});
+    if (version >= 4) {
+        Water water{.width = 300, .length = 77, .depth = 12, .material = id(3)};
+        water.waves[0] = {2.5f, 90.0f, 11.0f, 0.5f};
+        water.waves[3] = {1.0f, 13.0f, 0.0f, -1.0f};
+        apply(CreateEntity{id(28), {Name{"Sea"}, at({-40, 2, 9}), water}});
+    }
     if (version >= 2) {
         setVoxels(world, {}, {runAt({-100, -1, -70}, 4, 200), runAt({2000, 40, 3}, 1)});
         apply(CreateEntity{id(27), {Name{"Linked box"}, at({90, 0, 0}), GroupRef{id(10)}}});

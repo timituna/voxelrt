@@ -68,6 +68,7 @@ constexpr Binding kBindings[]{
     {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, gpu::kImages}, // 11 images of materials
     {VK_DESCRIPTOR_TYPE_SAMPLER},        // 12 pixelated
     {VK_DESCRIPTOR_TYPE_SAMPLER},        // 13 smooth
+    {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, // 14 heights of the water
 };
 
 template <class T> bool sameBytes(const T& a, const T& b) {
@@ -79,7 +80,7 @@ template <class T> bool sameBytes(const T& a, const T& b) {
 Renderer::Renderer(gpu::Context& context, const RendererDesc& desc)
     : context_(context),
       shaderPath_(desc.shaderDir / (desc.debugPrintf ? "trace.printf.comp.spv" : "trace.comp.spv")),
-      extent_(desc.extent), settings_(desc.settings), decodeImage_(desc.decodeImage), staging_(context, kUploadPerFrame) {
+      extent_(desc.extent), settings_(desc.settings), decodeImage_(desc.decodeImage), staging_(context, kUploadPerFrame), uploadPerFrame_(kUploadPerFrame) {
     createPipelineLayout();
     pipelines_[0] = createPipeline(0);
     createSamplers();
@@ -100,6 +101,7 @@ Renderer::Renderer(gpu::Context& context, const RendererDesc& desc)
                                          .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                                          .memory = gpu::Memory::Readback,
                                          .name = "pick results"});
+    water_ = gpu::Buffer(context_, {.size = 1024, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, .memory = gpu::Memory::Device, .name = "water"});
     makeRoom(256);
     createRenderImages();
     uploadNow();
@@ -174,10 +176,11 @@ void Renderer::createSamplers() {
 
 gpu::UniquePipeline Renderer::createPipeline(std::size_t variant) const {
     const gpu::UniqueShaderModule module = gpu::loadShaderModule(context_, shaderPath_);
-    const std::array<gpu::SpecConstant, 3> constants{{
+    const std::array<gpu::SpecConstant, 4> constants{{
         {0, 0},                               // MAX_BOUNCES: direct lighting only
-        {1, uint32_t(variant >> 1)},          // REFLECTIONS
+        {1, uint32_t(variant >> 1 & 1)},      // REFLECTIONS
         {2, uint32_t(variant & 1)},           // TRANSPARENCY
+        {3, uint32_t(variant >> 2)},          // WATER
     }};
     return gpu::createComputePipeline(context_, pipelineLayout_.get(), module.get(), constants, "trace pipeline");
 }
@@ -209,7 +212,7 @@ void Renderer::writeDescriptors() {
     images.push_back({smooth_.get(), VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED});
     std::vector<VkDescriptorBufferInfo> buffers;
     for (const gpu::Buffer* buffer : {&cells_, &bricks_, &scene_.buffer, &lights_.buffer, &instances_.buffer, &materials_.buffer,
-                                      &pickBuffer_, &tables_.buffer, &nodes_.buffer})
+                                      &pickBuffer_, &tables_.buffer, &nodes_.buffer, &water_})
         buffers.push_back({buffer->handle(), 0, VK_WHOLE_SIZE});
 
     std::vector<VkWriteDescriptorSet> writes;
@@ -525,6 +528,37 @@ void Renderer::updateTextures(const SceneView& view) {
     }
 }
 
+// The heights of all waters, one after another. They change in every frame while there are waves.
+void Renderer::updateWater(const SceneView& view) {
+    std::vector<uint64_t> revisions;
+    for (const WaterView& water : view.waters) revisions.push_back(water.surface->revision);
+    if (revisions == waterRevisions_) return;
+    waterRevisions_ = std::move(revisions);
+    waterPlaces_.clear();
+    std::size_t words = 0;
+    for (const WaterView& water : view.waters) {
+        waterPlaces_.push_back({words, words + water.surface->blocks.size()});
+        words = waterPlaces_.back().columns + (water.surface->heights.size() + 1) / 2;
+    }
+    if (words == 0) return;
+    waterWords_.resize(words);
+    for (std::size_t i = 0; i < view.waters.size(); ++i) {
+        const WaterSurface& surface = *view.waters[i].surface;
+        std::memcpy(&waterWords_[waterPlaces_[i].blocks], surface.blocks.data(), surface.blocks.size() * sizeof(uint32_t));
+        waterWords_[waterPlaces_[i].columns + (surface.heights.size() - 1) / 2] = 0; // the last one may be half empty
+        std::memcpy(&waterWords_[waterPlaces_[i].columns], surface.heights.data(), surface.heights.size() * sizeof(uint16_t));
+    }
+    const VkDeviceSize size = words * sizeof(uint32_t);
+    if (size > water_.size()) {
+        waitBeforeChange();
+        water_ = {};
+        water_ = gpu::Buffer(context_, {.size = size, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, .memory = gpu::Memory::Device, .name = "water"});
+        uploadPerFrame_ = kUploadPerFrame + size; // it is on its way in every frame, together with everything else
+        staging_ = gpu::StagingRing(context_, uploadPerFrame_);
+    }
+    writes_.push_back({&water_, 0, size, waterWords_.data()});
+}
+
 void Renderer::updateInstances(const SceneView& view, gpu::Scene& scene) {
     std::vector<gpu::VolumeInstance> instances;
     std::vector<Box> boxes;
@@ -559,6 +593,23 @@ void Renderer::updateInstances(const SceneView& view, gpu::Scene& scene) {
         drawnEntities_.push_back(instance.entity);
         hasTransparency_ |= volume.transparent;
     }
+    for (std::size_t i = 0; i < view.waters.size(); ++i) {
+        const WaterView& water = view.waters[i];
+        const WaterSurface& surface = *water.surface;
+        gpu::VolumeInstance out{};
+        out.worldFromLocal = out.localFromWorld = glm::mat4(1.0f); // its cells are those of the world
+        out.regionMin.x = int(waterPlaces_[i].blocks);
+        out.directory = uint32_t(waterPlaces_[i].columns);
+        out.regionDims.z = water.material;
+        out.flags = water.flags | gpu::kWater;
+        out.boxLo = surface.corner;
+        out.boxHi = surface.corner + glm::ivec3(surface.size.x, surface.highest, surface.size.y);
+        instances.push_back(out); // the lowest priority: voxels are seen where both are
+        boxes.push_back({glm::vec3(out.boxLo), glm::vec3(out.boxHi)});
+        drawnEntities_.push_back(water.entity);
+        hasTransparency_ |= view.materials[water.material].transmission > 0.0f && view.materials[water.material].metallic < 1.0f;
+    }
+    hasWater_ = !view.waters.empty();
     update(instances_, std::move(instances));
     if (boxes != boxes_) {
         boxes_ = std::move(boxes);
@@ -575,6 +626,7 @@ void Renderer::prepare(const SceneView& view) {
     gpu::Scene scene = view.scene;
     scene.maxSteps = settings_.maxSteps;
     scene.maxTransparentSurfaces = settings_.maxTransparentSurfaces;
+    updateWater(view);
     updateInstances(view, scene);
     scene.lightCount = static_cast<uint32_t>(std::min<std::size_t>(view.lights.size(), settings_.maxLights)); // the first ones matter most
     update(lights_, view.lights);
@@ -591,7 +643,7 @@ void Renderer::prepare(const SceneView& view) {
     if (!writes_.empty()) resetAccumulation_ = true;
     VkDeviceSize size = 0;
     for (const Write& write : writes_) size += write.size + 16; // for the alignment
-    if (size > kUploadPerFrame) uploadNow();
+    if (size > uploadPerFrame_) uploadNow();
     if (std::exchange(buffersReplaced_, false)) writeDescriptors();
 }
 
@@ -669,7 +721,7 @@ std::optional<Pick> Renderer::collectPick(uint32_t frameSlot) {
 
 void Renderer::record(VkCommandBuffer cmd, uint32_t frameSlot, const SceneView& view, gpu::GpuTimer& timer,
                       std::optional<PickRequest> pick) {
-    const std::size_t variant = (hasTransparency_ ? 1u : 0u) | (settings_.reflections ? 2u : 0u);
+    const std::size_t variant = (hasTransparency_ ? 1u : 0u) | (settings_.reflections ? 2u : 0u) | (hasWater_ ? 4u : 0u);
     gpu::UniquePipeline& pipeline = pipelines_[variant];
     if (!pipeline.get()) pipeline = createPipeline(variant);
 
@@ -732,7 +784,7 @@ bool Renderer::reloadShaderIfChanged() {
     if (error || time == shaderTime_) return false;
     shaderTime_ = time;
     try {
-        std::array<gpu::UniquePipeline, 4> fresh;
+        std::array<gpu::UniquePipeline, 8> fresh;
         for (std::size_t i = 0; i < fresh.size(); ++i)
             if (pipelines_[i].get()) fresh[i] = createPipeline(i);
         context_.waitIdle();

@@ -152,6 +152,13 @@ bool traceVolume(Node node, GridRay ray, float tMax, uint medium, out GridHit hi
     return false;
 }
 
+#include "water.glsl"
+
+bool traceInstance(Node node, GridRay ray, float tMax, uint medium, out GridHit hit, out Leave leave) {
+    if (WATER && (instances[node.instance].flags & kWater) != 0u) return traceWater(node, ray, tMax, medium, hit, leave);
+    return traceVolume(node, ray, tMax, medium, hit, leave);
+}
+
 // A direction of the volume, as the world sees it.
 vec3 inWorld(uint instance, vec3 direction) {
     if ((instances[instance].flags & kTurned) == 0u) return direction;
@@ -195,7 +202,7 @@ bool traceScene(Ray ray, float tMax, uint medium, out Hit hit, out Leave leave) 
         if (isFromCamera && (instances[node.instance].flags & kNotForCamera) != 0u) continue;
         GridHit candidate;
         Leave end;
-        const bool isHit = traceVolume(node, r, hit.t, medium, candidate, end);
+        const bool isHit = traceInstance(node, r, hit.t, medium, candidate, end);
         if (TRANSPARENCY && end.t > leave.t) leave = Leave(end.t, inWorld(node.instance, end.normal));
         if (!isHit) continue;
         const uint candidatePriority = instances[node.instance].priority;
@@ -230,7 +237,7 @@ bool isOccluded(Ray ray, float tMax) {
         ++n;
         GridHit hit;
         Leave leave;
-        if (node.instance != kNone && traceVolume(node, r, tMax, kAir, hit, leave)) return true;
+        if (node.instance != kNone && traceInstance(node, r, tMax, kAir, hit, leave)) return true;
     }
     return false;
 }

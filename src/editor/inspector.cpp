@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cctype>
 #include <format>
+#include <map>
 #include <string>
 
 namespace vx::editor {
@@ -28,7 +29,7 @@ void drawNotes(const PanelContext& c, Entity entity, std::size_t type) {
             warningText(std::format("Not used: a scene has one sun, and \"{}\" comes first. Hide that one to see this.", nameOf(registry, sun)).c_str());
     }
     const bool needsPose = type == componentIndex<Camera>() || type == componentIndex<SunLight>() || type == componentIndex<PointLight>() ||
-                           type == componentIndex<SpotLight>();
+                           type == componentIndex<SpotLight>() || type == componentIndex<Water>();
     if (needsPose && !registry.all_of<Transform>(entity)) warningText("Has no effect without a Transform.");
     if (type == componentIndex<Character>()) ImGui::TextDisabled("The box in the image is what bumps into things.\nA script makes it walk.");
     if (const FollowCamera* follow = registry.try_get<FollowCamera>(entity); follow && type == componentIndex<FollowCamera>() && follow->target.isNull())
@@ -95,6 +96,61 @@ void sunDirection(const PanelContext& c, Entity entity, Uuid id, Transform& tran
     fields.changed = true;
 }
 
+// Water stands on whole voxels, too.
+void waterPosition(Transform& transform, FieldEditor& fields) {
+    rowLabel("Position");
+    glm::ivec3 position(glm::round(transform.position));
+    const bool changed = ImGui::DragInt3("##position", &position.x, 0.1f, kWorldLo.x, kWorldHi.x);
+    ImGui::SetItemTooltip("The middle of the surface when it is calm");
+    if (!changed) return;
+    transform.position = glm::vec3(glm::clamp(position, kWorldLo, kWorldHi));
+    fields.changed = true;
+}
+
+bool chooseMaterial(const PanelContext& c, const char* label, Uuid& value) {
+    rowLabel(label);
+    const auto& materials = c.world.assets().materials;
+    const AssetInfo* const current = materials.info(materials.find(c.world.materialId(c.world.materialNumber(value))));
+    if (!ImGui::BeginCombo("##material", current->name.c_str())) return false;
+    bool changed = false;
+    materials.forEach([&](AssetHandle<MaterialAsset>, const AssetInfo& info, const MaterialAsset&) {
+        ImGui::PushID(int(info.number));
+        if (ImGui::Selectable(info.name.c_str(), &info == current) && info.id != value) {
+            value = info.id;
+            changed = true;
+        }
+        ImGui::PopID();
+    });
+    ImGui::EndCombo();
+    return changed;
+}
+
+void drawWater(const PanelContext& c, Water& water, FieldEditor& fields) {
+    static const std::map<std::string, std::string, std::less<>> kHelp{
+        {"width", "Along X, in voxels"}, {"length", "Along Z, in voxels"}, {"depth", "Down from the calm surface, in voxels"},
+        {"height", "From the lowest to the highest point, in voxels. 0: this wave does not exist"}};
+    static const std::map<std::string, std::string, std::less<>> kWaveHelp{
+        {"height", kHelp.at("height")}, {"length", "From one crest to the next, in voxels"}, {"speed", "In voxels per second"},
+        {"direction", "Where it goes, seen from above: 0° is towards -z, 90° towards +x"}};
+    fields.help = &kHelp;
+    fields("width", water.width, Range{1.0f, 2048.0f});
+    fields("length", water.length, Range{1.0f, 2048.0f});
+    fields("depth", water.depth, Range{1.0f, 1024.0f});
+    fields.changed |= chooseMaterial(c, "Material", water.material);
+    fields.help = &kWaveHelp;
+    for (std::size_t i = 0; i < kWaves; ++i) {
+        ImGui::PushID(int(i));
+        ImGui::SeparatorText(std::format("Wave {}", i + 1).c_str());
+        visit(water.waves[i], fields);
+        ImGui::PopID();
+    }
+    fields.help = nullptr;
+    if (c.isPlaying()) return;
+    ImGui::Separator();
+    ImGui::Checkbox("Preview waves", &c.state.previewWaves);
+    ImGui::SetItemTooltip("Lets the waves of all waters move while you edit. Otherwise they stand still.");
+}
+
 void drawComponent(const PanelContext& c, Entity entity, Uuid id, std::size_t type) {
     const entt::registry& registry = c.world.registry();
     const EntityKey key = keyOf(c.world, entity, type);
@@ -114,6 +170,8 @@ void drawComponent(const PanelContext& c, Entity entity, Uuid id, std::size_t ty
         visitor.object = [&](const char* name, Uuid& value) { return drawObjectChoice(c, entity, name, value); };
         Transform* transform = std::get_if<Transform>(&*component);
         if (transform && registry.all_of<SunLight>(entity)) sunDirection(c, entity, id, *transform, visitor);
+        else if (transform && registry.all_of<Water>(entity) && !c.isPlaying()) waterPosition(*transform, visitor);
+        else if (Water* water = std::get_if<Water>(&*component)) drawWater(c, *water, visitor);
         else if (transform && registry.all_of<GroupRef>(entity) && !c.isPlaying()) groupPosition(c, entity, id, *transform, visitor);
         else if (group) groupContents(c, id, *group);
         else if (Scripts* scripts = std::get_if<Scripts>(&*component)) visitor.changed |= drawScripts(c, entity, *scripts);
@@ -141,7 +199,7 @@ void drawAddComponentMenu(const PanelContext& c, Entity entity) {
     for (std::size_t type = 0; type < kComponentTypeCount; ++type) {
         if (hasComponent(c.world.registry(), entity, type) || type == componentIndex<GroupRef>()) continue; // groups are made of a selection
         const EntityKey key = keyOf(c.world, entity, type);
-        const bool onlyInScene = type == componentIndex<ActiveCamera>() || type == componentIndex<Environment>();
+        const bool onlyInScene = type == componentIndex<ActiveCamera>() || type == componentIndex<Environment>() || type == componentIndex<Water>();
         if ((onlyInScene && !key.owner.isNull()) || !isUseful(type, c.world.registry().all_of<GroupRef>(entity), c.world.registry().all_of<Camera>(entity))) continue;
         const std::string name = displayName(componentName(type));
         if (type == componentIndex<Scripts>()) {

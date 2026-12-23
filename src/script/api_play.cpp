@@ -1,4 +1,5 @@
 // What scripts can do with the user's input and with characters (design v3 7).
+#include "core/water.h"
 #include "play/character.h"
 #include "script/host.h"
 
@@ -79,6 +80,11 @@ void addPlayApi(std::vector<ApiEntry>& entries) {
                return {};
            });
     property("on_ground", ApiType::YesNo, "Whether it stands on something.", [](ApiContext& c, Arguments a) -> ScriptValue { return stateOf(c, a).isOnGround; });
+    property("in_water", ApiType::YesNo, "Whether its feet are in water. The engine does nothing about that: it sinks and walks on the ground.",
+             [](ApiContext& c, Arguments a) -> ScriptValue {
+                 const play::CharacterState& state = stateOf(c, a);
+                 return state.isPlaced && isInWater(c.play.world(), state.shown + glm::vec3(0.0f, 0.01f, 0.0f));
+             });
     property("standing_on", ApiType::Object, "The group that it stands on, or nothing: then it is in the air or on loose voxels.",
              [](ApiContext& c, Arguments a) -> ScriptValue { return objectOrNothing(c, stateOf(c, a).platform); });
     property("velocity", ApiType::Vec3, "How fast it really moves, in voxels per second, also through what it stands on.", [](ApiContext& c, Arguments a) -> ScriptValue { return stateOf(c, a).speed; });

@@ -76,6 +76,7 @@ Output Editor::draw(const World& world, const FrameInfo& frame) {
     Output out;
     const PanelContext context{world, frame, *state_, out};
     currentGesture(*state_); // notices that a widget was released since the last frame
+    out.previewWaves = state_->previewWaves && !context.isPlaying();
     refresh(context);
 
     ImGuizmo::BeginFrame();

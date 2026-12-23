@@ -36,6 +36,7 @@ public:
     // Something for all scripts on an object; they get it in the next step().
     void post(play::ObjectId object, Event event, std::vector<ScriptValue> arguments);
     void report(const std::vector<play::Touch>& touches); // to both sides: on_touch
+    void report(const std::vector<play::ShoreContact>& contacts); // to the water: on_shore, all at once
 
     double time() const { return time_; } // since play started, without pauses
     const std::deque<ConsoleLine>& console() const { return console_; }

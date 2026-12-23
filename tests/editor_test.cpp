@@ -775,6 +775,16 @@ private:
             result.cell = hit->cell + placed.origin;
             result.normal = hit->normal;
         }
+        for (const auto [entity, id, water] : world.registry().view<const PersistentId, const WaterSurface>().each()) { // calm
+            const float distance = (float(water.corner.y + water.highest) - ray.origin.y) / ray.direction.y;
+            const glm::ivec3 cell = glm::floor(ray.origin + ray.direction * distance - glm::vec3(0, 0.5f, 0));
+            if (distance <= 0.0f || distance > nearest || !water.has({cell.x, cell.z})) continue;
+            nearest = distance;
+            result.hit = true;
+            result.entity = id.value;
+            result.cell = cell;
+            result.normal = {0, 1, 0};
+        }
         return result;
     }
     std::vector<std::optional<editor::PickQuestion>> questions;
@@ -1310,6 +1320,47 @@ VX_TEST("editor.gizmo_moves_by_whole_voxels") {
     CHECK(s.history.stepCount() == 1 && s.looseCount() == kPlate - 1 && cellAt(s.loose(), {11, -5, -7}) == kAir); // it replaced another one
     s.undoAll();
     CHECK(capture(s.world) == s.start);
+}
+
+VX_TEST("editor.water_is_selected_and_reached_through") { // design v3 8.1
+    ToolSession s;
+    const auto add = [&] {
+        editor::Plan plan = editor::newWater(s.world);
+        CHECK(plan.problem.empty() && plan.result.entities.size() == 1);
+        CHECK(s.history.perform(s.world, {"Add water", std::move(plan.commands), 0, true}).empty());
+        s.updateAndDraw();
+        return plan.result.entities[0];
+    };
+    const Uuid sea = add(), second = add();
+    const auto waterOf = [&](Uuid id) { return s.world.registry().get<Water>(s.world.find(id)); };
+    CHECK(waterOf(sea).material == s.world.materialNamed("Water") && waterOf(second).material == waterOf(sea).material); // one material for both
+    CHECK(s.world.material(s.world.materialNumber(waterOf(sea).material))->transmission > 0.5f);
+    CHECK(s.positionOf(sea) == glm::vec3(0, -4, 0)); // four above the lowest voxels
+    s.press(ImGuiKey_Z, {ImGuiMod_Ctrl});
+    CHECK(s.world.find(second) == entt::null);
+
+    // A calm pool two voxels above the plate.
+    mustApply(s.world, SetComponent{sea, Water{.width = 30, .length = 30, .depth = 6, .material = waterOf(sea).material, .waves = {}}});
+    mustApply(s.world, SetComponent{sea, at({0, -2, 0})});
+    s.updateAndDraw();
+    s.clickAt({3.5f, -2.0f, 4.5f});
+    CHECK(s.isOnlySelected(sea));
+    s.dragArrow({0, -2, 0}, 4.3f);
+    CHECK_MSG(s.positionOf(sea) == glm::vec3(4, -2, 0), "{}", s.positionOf(sea).x);
+    s.press(ImGuiKey_G, {ImGuiMod_Ctrl});
+    CHECK_MSG(s.state().notice.text.find("water") != std::string::npos && s.world.find(sea) != entt::null, "{}", s.state().notice.text);
+
+    // Voxels are drawn on the ground, as if there were no water.
+    s.press(ImGuiKey_2);
+    s.clickAt(onPlate(3, 4));
+    CHECK(cellAt(s.loose(), {3, -4, 4}) == kDefaultNumber && s.looseCount() == kPlate + 1);
+    s.press(ImGuiKey_5);
+    s.clickAt(onPlate(6, 4));
+    CHECK(s.state().tools.material == s.grey);
+    s.press(ImGuiKey_3);
+    s.clickAt(onPlate(8, 4));
+    CHECK(cellAt(s.loose(), {8, -5, 4}) == kAir && s.looseCount() == kPlate);
+    CHECK(!s.output.previewWaves);
 }
 
 VX_TEST("editor.the_world_ends_somewhere") {

@@ -55,7 +55,7 @@ struct PlayStage {
         updateDerived(world);
         host.reset();
         play = std::make_unique<play::PlayWorld>(world);
-        simulation = std::make_unique<play::Simulation>();
+        simulation = std::make_unique<play::Simulation>(*play);
         host = std::make_unique<script::ScriptHost>(*play, script::ScriptHost::Desc{.languages = languages,
                                                                                      .source = [this](const std::string& path) -> std::optional<std::string> {
                                                                                          const auto file = files.find(path);
@@ -69,7 +69,7 @@ struct PlayStage {
             host->step(seconds);
             simulation->advance(*play);
             host->report(simulation->takeTouches());
-            play->updateDerived();
+            host->report(simulation->shore());
             input.nextFrame();
         }
     }

@@ -15,6 +15,7 @@ struct Angle {       // stored in radians, shown in degrees
 struct AssetRef {};  // Uuid of a group definition
 struct ObjectRef {}; // Uuid of an object of the scene, or null
 struct ImageRef {};  // Uuid of an image of the project, or null
+struct MaterialRef {}; // Uuid of a material, or null
 struct OneOf {       // a number, but only certain ones
     std::span<const unsigned> values;
 };

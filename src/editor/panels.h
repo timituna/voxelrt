@@ -191,6 +191,8 @@ struct Editor::State {
     WantedKey wantedKey;
     EditedText actionName; // in the Input panel
 
+    bool previewWaves = false; // design v3 8.1
+
     // play (design v3 3)
     HeldValue held;
     double inputSince = -1.0; // when the game got the keyboard and the mouse; negative: it does not have them
