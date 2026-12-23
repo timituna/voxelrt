@@ -1384,50 +1384,56 @@ VX_TEST("editor.many_mixed_steps_can_be_undone_and_redone") { // design v2.5 9.2
     std::vector<Picture> pictures{pictureOf(f.world)};
     std::mt19937 rng(50);
     std::map<int, int> done;
-    for (int step = 0; step < 98; ++step) {
-        // On a random level, with a random selection.
-        std::vector<Uuid> groups{{}};
-        for (const SceneTree::Node& node : f.world.tree().nodes)
-            if (f.world.registry().all_of<GroupRef>(node.entity)) groups.push_back(idOf(f.world.registry(), node.entity));
-        const editor::Level level = f.level(rng() % 3 ? Uuid{} : groups[rng() % groups.size()]);
-        editor::Selection selection;
-        std::vector<Uuid> groupsHere;
-        for (const Uuid member : editor::membersOf(f.world, level)) {
-            if (editor::isGroup(f.world, member)) groupsHere.push_back(member);
-            if (rng() % 4 == 0 && !f.world.registry().all_of<ActiveCamera>(f.world.find(member))) selection.entities.push_back(member);
-        }
-        const std::optional<CellBox> box = solidBounds(*level.voxels);
-        if (box && rng() % 2) selection.cells = solidCells(*level.voxels, {box->lo, box->lo + glm::max(glm::ivec3(1), box->size() / 2)});
-        const Uuid group = groupsHere.empty() ? Uuid{} : groupsHere[rng() % groupsHere.size()];
-        const MaterialNumber material = std::array{f.stone, f.wood, f.leaves}[rng() % 3];
-
-        editor::Plan plan;
+    for (int step = 0; step < 84; ++step) {
         const int action = step % 14;
-        switch (action) {
-        case 0:
-        case 1: plan = editor::groupSelection(f.world, level, selection); break;
-        case 2: plan = editor::ungroup(f.world, level, std::array{group}); break;
-        case 3: plan = editor::addToGroup(f.world, level, selection, group); break;
-        case 4: plan = editor::takeOut(f.world, level, selection); break;
-        case 5: plan = editor::duplicateEntities(f.world, level, selection, rng() % 2 == 0); break;
-        case 6: if (rng() % 2) plan = editor::deleteSelection(f.world, level, selection); break;
-        case 7: if (!group.isNull()) plan = editor::makeIndependent(f.world, std::array{group}); break;
-        case 8: // draw
-        case 9: {
-            std::vector<VoxelRun> runs;
-            for (int i = 0; i < 5; ++i) runs.push_back(runAt({int(rng() % 30) - 15, int(rng() % 9), int(rng() % 30) - 15}, material, 4));
-            plan.commands = {voxelEdit(f.world, level.owner, runs)};
+        editor::Plan plan;
+        for (int attempt = 0; attempt < 30 && plan.commands.empty(); ++attempt) { // until the choices fit the action
+            // On a random level, with a random selection.
+            std::vector<Uuid> groups{{}};
+            for (const SceneTree::Node& node : f.world.tree().nodes)
+                if (f.world.registry().all_of<GroupRef>(node.entity)) groups.push_back(idOf(f.world.registry(), node.entity));
+            const editor::Level level = f.level(rng() % 3 ? Uuid{} : groups[rng() % groups.size()]);
+            editor::Selection selection;
+            std::vector<Uuid> groupsHere;
+            for (const Uuid member : editor::membersOf(f.world, level)) {
+                if (editor::isGroup(f.world, member)) groupsHere.push_back(member);
+                if (rng() % 4 == 0 && !f.world.registry().all_of<ActiveCamera>(f.world.find(member))) selection.entities.push_back(member);
+            }
+            const std::optional<CellBox> box = solidBounds(*level.voxels);
+            if (box && rng() % 2) selection.cells = solidCells(*level.voxels, {box->lo, box->lo + glm::max(glm::ivec3(1), box->size() / 2)});
+            const Uuid group = groupsHere.empty() ? Uuid{} : groupsHere[rng() % groupsHere.size()];
+            const MaterialNumber material = std::array{f.stone, f.wood, f.leaves}[rng() % 3];
+
+            switch (action) {
+            case 0:
+            case 1: plan = editor::groupSelection(f.world, level, selection); break;
+            case 2: plan = editor::ungroup(f.world, level, std::array{group}); break;
+            case 3: plan = editor::addToGroup(f.world, level, selection, group); break;
+            case 4: plan = editor::takeOut(f.world, level, selection); break;
+            case 5: plan = editor::duplicateEntities(f.world, level, selection, rng() % 2 == 0); break;
+            case 6: if (rng() % 2) plan = editor::deleteSelection(f.world, level, selection); break;
+            case 7: if (!group.isNull()) plan = editor::makeIndependent(f.world, std::array{group}); break;
+            case 8: // draw
+            case 9: {
+                std::vector<VoxelRun> runs;
+                for (int i = 0; i < 5; ++i) runs.push_back(runAt({int(rng() % 30) - 15, int(rng() % 9), int(rng() % 30) - 15}, material, 4));
+                plan.commands = {voxelEdit(f.world, level.owner, runs)};
+                break;
+            }
+            case 10: if (!group.isNull()) { // move
+                const EntityKey key = keyOf(f.world.registry(), f.world.find(group));
+                plan.commands = {SetComponent{key.id, at({int(rng() % 20) - 10, 0, int(rng() % 20) - 10}), key.owner}};
+                break;
+            }
+            [[fallthrough]];
+            case 11: plan = editor::makeMaterialUnique(f.world, level.owner, material, selection.cells.empty() ? nullptr : &selection.cells); break;
+            case 12: if (!selection.entities.empty()) {
+                const Uuid target = rng() % 2 ? group : level.group; // not in the call: compilers differ in the order of arguments
+                plan = editor::moveInTree(f.world, selection.entities, target, uint32_t(rng() % 5));
+            }
             break;
-        }
-        case 10: if (!group.isNull()) { // move
-            const EntityKey key = keyOf(f.world.registry(), f.world.find(group));
-            plan.commands = {SetComponent{key.id, at({int(rng() % 20) - 10, 0, int(rng() % 20) - 10}), key.owner}};
-            break;
-        }
-        [[fallthrough]];
-        case 11: plan = editor::makeMaterialUnique(f.world, level.owner, material, selection.cells.empty() ? nullptr : &selection.cells); break;
-        case 12: if (!selection.entities.empty()) plan = editor::moveInTree(f.world, selection.entities, rng() % 2 ? group : level.group, uint32_t(rng() % 5)); break;
-        default: if (!group.isNull()) plan = editor::placeBlueprint(f.world, level, f.definitionOf(group), {int(rng() % 20), 0, 0}); break;
+            default: if (!group.isNull()) plan = editor::placeBlueprint(f.world, level, f.definitionOf(group), {int(rng() % 20), 0, 0}); break;
+            }
         }
         if (plan.commands.empty()) plan.commands = {CreateEntity{generateUuid(), {Name{"filler"}, Transform{}}}};
         else ++done[action];
