@@ -489,10 +489,8 @@ void buildVillageScene(World& world) {
     for (const auto& [name, voxels] : {std::pair{"Fence", buildFence()}, {"Well", buildWell()}, {"Hay bale", buildHayBale()}, {"Street lamp", buildLamp()}})
         small.push_back(scene.definition(name, voxels));
 
-    int count = 0;
     const auto place = [&](const char* name, Uuid definition, int x, int z) {
         scene.add(name, {at({float(x), float(villageHeight(x, z)), float(z)}), GroupRef{definition}});
-        ++count;
     };
     std::vector<glm::ivec2> built;
     for (int gz = 0; gz < 8; ++gz)
@@ -501,12 +499,15 @@ void buildVillageScene(World& world) {
             built.push_back(spot);
             place("Cottage", cottages[std::size_t((gx * 3 + gz * 7) % 5)], spot.x, spot.y);
         }
+    std::size_t count = built.size();
     for (int i = 0; count < 500; ++i) {
         const int x = int((hash01(i, 77) - 0.5f) * 980.0f), z = int((hash01(77, i) - 0.5f) * 980.0f);
         const bool isFree = std::none_of(built.begin(), built.end(), [&](glm::ivec2 b) { return std::abs(b.x - x) < 54 && std::abs(b.y - z) < 44; });
         // Trees are three times as likely as anything else.
         const std::size_t kind = std::size_t(hash01(i, i) * float(small.size() + 12)) % (small.size() + 12);
-        if (isFree) place(kind < 18 ? "Tree" : "Thing", small[kind < 18 ? kind % 6 : kind - 12], x, z);
+        if (!isFree) continue;
+        place(kind < 18 ? "Tree" : "Thing", small[kind < 18 ? kind % 6 : kind - 12], x, z);
+        ++count;
     }
 }
 

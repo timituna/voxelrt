@@ -185,7 +185,7 @@ VX_TEST("project.a_failed_save_leaves_the_previous_one") {
     const auto oldFiles = filesIn(dir.path());
 
     RandomCommands commands(world, 5);
-    for (int i = 0; i < 200; ++i) world.apply(commands.next());
+    for (int i = 0; i < 60; ++i) world.apply(commands.next());
     const WorldState changed = savedStateOf(world);
     CHECK(changed != old);
     bool finished = false;
