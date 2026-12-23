@@ -296,11 +296,13 @@ void makeSelectedIndependent(const PanelContext& c) {
 
 void undo(const PanelContext& c) {
     Editor::State& state = c.state;
-    if (state.floating) { // the step that is undone took them out of the world, or created the copies
+    if (state.floating) { // copies that were never put down just disappear
+        std::optional<Edit> edit = landing(c.world, state);
         const Floating floating = *std::exchange(state.floating, std::nullopt);
         state.isShownCurrent = false;
         if (floating.isCopy) state.selection.cells = {};
         if (!floating.hasStep) return;
+        if (edit) c.out.edits.push_back(std::move(*edit)); // the step is completed first, so that redo repeats all of it
     }
     c.request(Request::Undo);
 }

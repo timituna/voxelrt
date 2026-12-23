@@ -702,6 +702,12 @@ VX_TEST("editor.undo_while_voxels_float") {
     s.press(ImGuiKey_Z, {ImGuiMod_Ctrl});
     CHECK(!s.state().floating && capture(s.world) == built && s.selectedVoxels() == 12); // as before the move
     CHECK(s.state().selection.cells.contains({-10, -4, 0}));
+    s.press(ImGuiKey_Y, {ImGuiMod_Ctrl}); // redo puts them where they were floating
+    CHECK(s.looseCount() == kPlate + 12 && cellAt(s.loose(), {-4, -4, 0}) != kAir && cellAt(s.loose(), {-10, -4, 0}) == kAir);
+    s.press(ImGuiKey_Z, {ImGuiMod_Ctrl});
+    CHECK(capture(s.world) == built);
+    s.press(ImGuiKey_0);
+    s.clickAt({-8.5f, -1.0f, 0.5f});
 
     // Saving includes them.
     s.dragArrow({-8.0f, -2.5f, 0.5f}, 6.2f);
