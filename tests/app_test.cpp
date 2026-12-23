@@ -15,6 +15,7 @@
 #include <initializer_list>
 
 using namespace vx;
+using vxtest::throws;
 
 namespace {
 
@@ -22,15 +23,6 @@ app::Options parse(std::initializer_list<const char*> flags) {
     std::vector<const char*> argv{"voxel-app"};
     argv.insert(argv.end(), flags);
     return app::parseOptions(static_cast<int>(argv.size()), argv.data());
-}
-
-template <class Exception, class F> bool throws(F&& f) {
-    try {
-        f();
-    } catch (const Exception&) {
-        return true;
-    }
-    return false;
 }
 
 gpu::DeviceReport device(const char* name, VkPhysicalDeviceType type, bool suitable = true) {

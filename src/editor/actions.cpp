@@ -200,7 +200,7 @@ struct Copier {
         if (const auto known = copies.find(definition); known != copies.end()) return known->second;
         const GroupDefinition& original = *world.assets().groups.get(definition);
         CreateDefinition created{generateUuid(), world.assets().groups.info(definition)->name, encodeVolume(original.voxels), original.children, false,
-                                 original.components};
+                                 original.components, original.imageOffset};
         for (EntityRecord& child : created.children) // the inner ones have to exist first
             for (AnyComponent& component : child.components)
                 if (GroupRef* ref = std::get_if<GroupRef>(&component)) ref->definition = copy(ref->definition);
@@ -266,7 +266,15 @@ std::optional<Level> levelOf(const World& world, Uuid group) {
     const GroupRef* ref = groupRefOf(world, group);
     const VoxelVolume* voxels = ref ? world.volume(ref->definition) : nullptr;
     if (!voxels) return std::nullopt;
-    return Level{group, ref->definition, gridOrigin(world.registry(), world.find(group)), voxels};
+    return Level{group, ref->definition, gridOrigin(world.registry(), world.find(group)), voxels, world.assets().groups.get(ref->definition)->imageOffset};
+}
+
+MaterialAsset withLayout(MaterialAsset material, TextureLayout layout) {
+    const MaterialAsset before = material;
+    material.layout = layout;
+    for (std::size_t i = 0; i < kSides; ++i)
+        if (imageSide(layout, Side(i)) == Side(i) && material.images[i].isNull()) material.images[i] = imageOn(before, Side(i));
+    return material;
 }
 
 std::vector<Uuid> membersOf(const World& world, const Level& level) {
@@ -509,7 +517,7 @@ Plan groupSelection(const World& world, const Level& level, const Selection& sel
 
     const glm::ivec3 origin = box ? bottomCentre(*box) - level.origin : glm::ivec3(0); // in the level
     const VoxelVolume voxels = copyOf(*level.voxels, selection.cells, -origin);
-    CreateDefinition definition{generateUuid(), unusedEntityName(world, "Group"), encodeVolume(voxels), {}};
+    CreateDefinition definition{generateUuid(), unusedEntityName(world, "Group"), encodeVolume(voxels), {}, false, {}, level.imageOffset + origin};
     VisibleVolume loose{{{}, {}, &voxels, level.origin + origin, 0}, {}};
     if (const std::optional<CellBox> bounds = solidBounds(voxels)) loose.box = bounds->movedBy(loose.origin);
     const uint32_t index = placeInOrder(world, members, selection, voxels.chunks.empty() ? nullptr : &loose);

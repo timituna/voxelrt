@@ -140,6 +140,14 @@ void importDialog(const PanelContext& c) {
         c.out.importVox = pathDialog(c, "MagicaVoxel file:", c.state.importPath, Request::BrowseForVoxFile, "Import");
 }
 
+void imageDialog(const PanelContext& c) {
+    if (!beginDialog("Add an image", c.state.openImage)) return;
+    if (const auto path = pathDialog(c, "PNG or JPEG file. It is copied into the project.", c.state.image.path, Request::BrowseForImage, "Add")) {
+        c.out.importImage = c.state.image;
+        c.out.importImage->path = *path;
+    }
+}
+
 void unsavedDialog(const PanelContext& c) {
     if (!beginDialog("Unsaved changes", c.state.openUnsaved)) return;
     ImGui::Text("Save the changes to \"%s\" before %s?", c.frame.project.name.c_str(), c.state.unsavedBefore.c_str());
@@ -204,6 +212,7 @@ void drawDialogs(const PanelContext& c) {
     projectSettingsDialog(c);
     openProjectDialog(c);
     importDialog(c);
+    imageDialog(c);
     unsavedDialog(c);
     problemsDialog(c);
     drawDeleteMaterialDialog(c);

@@ -74,14 +74,21 @@ struct FrameInfo {
     uint32_t validationMessages = 0;
 };
 
-enum class Request { Undo, Redo, Save, CloseProject, Quit, BrowseForProject, BrowseForVoxFile, Play, Pause, Step, Stop };
+enum class Request { Undo, Redo, Save, CloseProject, Quit, BrowseForProject, BrowseForVoxFile, BrowseForImage, Play, Pause, Step, Stop };
 enum class UnsavedAnswer { Save, Discard, Cancel };
+
+struct ImageChoice { // a file for one side of a material
+    std::string path;
+    Uuid material;
+    Side side = Side::Top;
+};
 
 struct Output {
     std::vector<Edit> edits;                     // performed in phase 3
     std::vector<Request> requests;
     std::optional<std::string> openProject;      // folder
     std::optional<std::string> importVox;        // file
+    std::optional<ImageChoice> importImage;
     std::optional<UnsavedAnswer> unsavedAnswer;
     std::optional<GraphicsSettings> settings;    // not part of the World, not undoable
     bool resolutionPicked = false;               // drop customSize
@@ -113,6 +120,7 @@ public:
     void askAboutUnsavedChanges(std::string before);    // "Save changes before <before>?"
     void onFolderChosen(std::string path);              // the answer to BrowseForProject
     void onVoxFileChosen(std::string path);             // the answer to BrowseForVoxFile
+    void onImageChosen(std::string path);               // the answer to BrowseForImage
     void onEntityDestroyed(const EntityDestroyed& event); // connected to World::events()
 
     // The app could not perform one of the edits.

@@ -119,6 +119,20 @@ void FieldEditor::operator()(const char* name, uint32_t& value, Range range) {
     end(edited, value);
 }
 
+void FieldEditor::operator()(const char* name, uint32_t& value, OneOf choices) {
+    const char* id = begin(name);
+    bool edited = false;
+    if (ImGui::BeginCombo(id, std::to_string(value).c_str())) {
+        for (const uint32_t choice : choices.values) {
+            if (!ImGui::Selectable(std::to_string(choice).c_str(), choice == value) || choice == value) continue;
+            value = choice;
+            edited = true;
+        }
+        ImGui::EndCombo();
+    }
+    end(edited);
+}
+
 void FieldEditor::operator()(const char* name, glm::vec2& value) {
     const char* id = begin(name, value);
     const bool edited = ImGui::DragFloat2(id, &value.x, std::max(0.05f, std::max(std::abs(value.x), std::abs(value.y)) * 0.002f), 0.0f, 0.0f, "%.2f");

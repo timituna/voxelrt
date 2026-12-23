@@ -64,6 +64,7 @@ struct CreateDefinition { // the contents of a group: new, duplicated, imported,
     std::vector<EntityRecord> children;
     bool savedAsBlueprint = false;
     std::vector<AnyComponent> components{}; // of the group itself, shared by its copies
+    glm::ivec3 imageOffset{0};              // see GroupDefinition
 };
 struct DestroyDefinition { // rejected while groups use it
     Uuid id;
@@ -87,6 +88,14 @@ struct SetMaterial {
     Uuid id;
     MaterialAsset value;
 };
+struct CreateImage { // for materials to use
+    Uuid id;
+    std::string name; // of the file it came from
+    ImageAsset image; // without a file: a placeholder for one that is missing
+};
+struct DestroyImage { // rejected while materials have it
+    Uuid id;
+};
 // Script files are found in the project's folder. The project remembers which id belongs to which file (design v3 10.2).
 struct CreateScript {
     Uuid id;
@@ -105,7 +114,7 @@ struct SetVoxelSize { // how large one voxel is; changes no other number (design
 
 using Command = std::variant<CreateEntity, DestroyEntity, MoveEntity, SetComponent, RemoveComponent, EditVolume,
                              CreateDefinition, DestroyDefinition, SaveBlueprint, CreateMaterial, DestroyMaterial,
-                             SetMaterial, RenameAsset, SetVoxelSize, CreateScript, DestroyScript>;
+                             SetMaterial, RenameAsset, SetVoxelSize, CreateScript, DestroyScript, CreateImage, DestroyImage>;
 
 struct ApplyResult {
     bool ok = false;

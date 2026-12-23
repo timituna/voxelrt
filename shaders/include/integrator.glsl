@@ -4,18 +4,6 @@
 
 const float kAoRadius = 48.0;   // voxels
 
-// The surface of a voxel. What passes through a transparent one does not light its surface.
-Surface surfaceAt(Hit hit, float transmission) {
-    Surface surface = surfaceOf(materialOf(hit));
-    surface.diffuse *= 1.0 - transmission;
-    return surface;
-}
-
-vec3 emission(Hit hit) {
-    const Material m = materialOf(hit);
-    return m.albedo * m.emission;
-}
-
 // Inverse-square-like falloff that is normalized to the light's range, so `intensity` means the same
 // for a small lamp and a large one, and that reaches exactly zero at the range.
 float attenuation(float distance, float range) {
@@ -67,8 +55,8 @@ vec3 directLighting(Hit hit, Surface surface, vec3 v, inout uint rng) {
 }
 
 // --reflections: one glossy ray. What it hits is lit without further secondary effects, and glass is opaque
-// to it.
-vec3 reflection(Hit hit, Surface surface, vec3 v, inout uint rng) {
+// to it. `distance` is how far the ray has travelled up to here.
+vec3 reflection(Hit hit, Surface surface, vec3 v, float distance, inout uint rng) {
     const vec3 h = sampleVisibleNormal(hit.normal, v, surface.alpha, nextSample2D(rng));
     const vec3 dir = reflect(-v, h);
     const float cosine = dot(dir, hit.normal);
@@ -77,8 +65,8 @@ vec3 reflection(Hit hit, Surface surface, vec3 v, inout uint rng) {
 
     Hit other;
     if (!traceScene(Ray(hit.rayOrigin, dir), frame.maxDistance, hit.medium, other)) return weight * skyGradient(dir);
-    const Surface otherSurface = surfaceOf(materialOf(other));
-    return weight * (emission(other) + sunAndLights(other, otherSurface, -dir) +
+    const Surface otherSurface = surfaceOf(seenMaterial(other, dir, distance + other.t));
+    return weight * (otherSurface.emission + sunAndLights(other, otherSurface, -dir) +
                      otherSurface.diffuse * skyGradient(other.normal) * scene.ambient);
 }
 
@@ -104,9 +92,11 @@ vec3 sampleRadiance(Ray ray, inout uint rng, out bool found, out Hit first) {
         const vec3 v = -path.ray.dir;
         // The last one that is allowed is drawn as opaque, so that every ray ends (design v2 7.1).
         const float transmission = TRANSPARENCY && i < surfaces ? transmissionOf(materialOf(hit)) : 0.0;
-        const Surface surface = surfaceAt(hit, transmission);
-        radiance += throughput * (emission(hit) + directLighting(hit, surface, v, rng));
-        if (REFLECTIONS) radiance += throughput * reflection(hit, surface, v, rng);
+        const float distance = frame.maxDistance - path.distance + hit.t;
+        Surface surface = surfaceOf(seenMaterial(hit, path.ray.dir, distance));
+        surface.diffuse *= 1.0 - transmission; // what passes through a transparent surface does not light it
+        radiance += throughput * (surface.emission + directLighting(hit, surface, v, rng));
+        if (REFLECTIONS) radiance += throughput * reflection(hit, surface, v, distance, rng);
         if (transmission == 0.0) break;   // later: throughput *= brdfSample(hit, rng, ray);
         throughput *= transmission * (1.0 - fresnelSchlick(surface.f0, max(dot(hit.normal, v), 0.0)));
         enter(path, hit);

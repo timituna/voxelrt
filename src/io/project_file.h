@@ -28,9 +28,9 @@ inline constexpr const char* kProjectFileName = "project.vxproj";
 struct SavedFiles {
     // What is on disk already, so that saving writes only what changed: file -> a number that stands for its contents.
     std::unordered_map<std::string, uint64_t> states;
-    // Something was damaged when the project was opened. What it said is not known, so a group that nothing seems to
-    // use may belong to it: no files of groups are deleted.
-    bool keepGroups = false;
+    // Something was damaged when the project was opened. What it said is not known, so a group or an image that nothing
+    // seems to use may belong to it: no files of them are deleted.
+    bool keepUnused = false;
 };
 
 // Writes everything under temporary names first and renames only when that worked, project.vxproj last. If

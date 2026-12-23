@@ -3,7 +3,9 @@
 #include "core/voxel_ops.h"
 #include "editor/asset_list.h"
 
+#include <algorithm>
 #include <format>
+#include <utility>
 
 namespace vx::editor {
 namespace {
@@ -14,14 +16,74 @@ const std::map<std::string, std::string, std::less<>> kHelp{
     {"metallic", "0 = plastic, wood, stone and so on; 1 = metal. Metals look dark while reflections are off."},
     {"transmission", "0 = opaque, 1 = clear as glass. Light passes straight through and takes the colour of the material."},
     {"tintDistance", "After how many voxels the light has taken the full colour. Small = deeply coloured, large = almost clear."},
+    {"layout", "Which sides of a voxel have an image of their own."},
+    {"imageSize", "How many voxels one repetition covers: 1 puts the whole image on every voxel, 16 spreads it over 16 voxels."},
+    {"filter", "How the image looks from near: with sharp pixels, or smooth."},
     {"emission", "How strongly the voxels glow. They look bright but light nothing else: add a point light for that."},
 };
 
-struct VisibleFields { // the tint only means something for transparent materials
+const char* sideLabel(TextureLayout layout, Side side) {
+    if (layout == TextureLayout::AllSides) return "Image";
+    if (layout == TextureLayout::TopSidesBottom && side != Side::Top && side != Side::Bottom) return "Sides";
+    constexpr const char* kNames[kSides] = {"East", "West", "Top", "Bottom", "South", "North"};
+    return kNames[std::size_t(side)];
+}
+const char* sideHelp(TextureLayout layout, Side side) {
+    if (layout == TextureLayout::AllSides) return "The colour above tints it; white leaves it as it is. Its transparency is ignored.";
+    if (layout == TextureLayout::TopSidesBottom && side != Side::Top && side != Side::Bottom) return "Upright on all four walls.";
+    constexpr const char* kHelps[kSides] = {"The side towards +X, right of north on the compass.", "The side towards -X, left of north on the compass.",
+                                            "Its upper edge is in the north.", "Its upper edge is in the north.",
+                                            "The side towards +Z, away from north on the compass.", "The side towards -Z: N on the compass in the viewport."};
+    return kHelps[std::size_t(side)];
+}
+
+// Those that mean something: the tint for transparent materials, and one image for every side that has its own.
+struct VisibleFields {
+    const PanelContext& c;
     FieldEditor& editor;
-    bool transparent;
+    Uuid id;
+    MaterialAsset before;
+
     template <class... Args> void operator()(const char* name, Args&&... args) {
-        if (transparent || std::string_view(name) != "tintDistance") editor(name, std::forward<Args>(args)...);
+        const std::string_view field = name;
+        const bool hasImage = std::any_of(before.images.begin(), before.images.end(), [](Uuid image) { return !image.isNull(); });
+        if (field == "tintDistance" && before.transmission == 0.0f) return;
+        if ((field == "imageSize" || field == "filter") && !hasImage) return;
+        editor(name, std::forward<Args>(args)...);
+    }
+    void operator()(const char* name, Uuid& image, ImageRef) {
+        const Side side = sideOf(name);
+        if (imageSide(before.layout, side) != side) return;
+        const auto& images = c.world.assets().images;
+        const AssetInfo* current = images.info(image);
+        rowLabel(sideLabel(before.layout, side));
+        if (ImGui::BeginCombo((std::string("##") + name).c_str(), !current ? "None" : current->missing ? (current->name + " (missing)").c_str() : current->name.c_str())) {
+            choose(image, {}, "None");
+            images.forEach([&](AssetHandle<ImageAsset>, const AssetInfo& info, const ImageAsset&) { choose(image, info.id, info.name); });
+            ImGui::Separator();
+            ImGui::BeginDisabled(c.isPlaying());
+            if (ImGui::Selectable("Add an image...")) {
+                c.state.image = {c.state.image.path, id, side};
+                c.state.openImage = true;
+            }
+            ImGui::EndDisabled();
+            ImGui::EndCombo();
+        }
+        helpTooltip(sideHelp(before.layout, side));
+    }
+
+private:
+    static Side sideOf(std::string_view field) {
+        constexpr std::string_view kFields[kSides] = {"imageEast", "imageWest", "imageTop", "imageBottom", "imageSouth", "imageNorth"};
+        return Side(std::find(std::begin(kFields), std::end(kFields), field) - std::begin(kFields));
+    }
+    void choose(Uuid& image, Uuid other, const std::string& name) {
+        ImGui::PushID(toString(other).c_str());
+        if (ImGui::Selectable(name.c_str(), image == other) && image != other) {
+            image = other;
+            editor.changed = true;
+        }
+        ImGui::PopID();
     }
 };
 
@@ -96,7 +158,9 @@ void drawMaterialsPanel(const PanelContext& c) {
     ImGui::TextDisabled("(?)");
     helpTooltip("Click a material to use it with Place, Paint and Box fill. A change is seen on every voxel that has the "
                 "material. Right-click for more.");
-    const float editorHeight = ImGui::GetFrameHeightWithSpacing() * 10.5f;
+    const TextureLayout layout = c.world.material(c.world.material(c.state.tools.material) ? c.state.tools.material : kDefaultNumber)->layout;
+    const float rows = layout == TextureLayout::AllSides ? 14.5f : layout == TextureLayout::TopSidesBottom ? 16.5f : 19.5f;
+    const float editorHeight = ImGui::GetFrameHeightWithSpacing() * rows;
     const float listHeight = std::max(ImGui::GetFrameHeightWithSpacing() * 4.0f, ImGui::GetContentRegionAvail().y - editorHeight);
     if (ImGui::BeginChild("list", {0.0f, listHeight}, ImGuiChildFlags_Borders)) drawList(c);
     ImGui::EndChild();
@@ -110,8 +174,10 @@ void drawMaterialsPanel(const PanelContext& c) {
     FieldEditor fields;
     fields.help = &kHelp;
     if (c.isPlaying()) fields.held = &c.state.held;
-    VisibleFields visible{fields, material.transmission > 0.0f};
+    const TextureLayout before = material.layout;
+    VisibleFields visible{c, fields, id, material};
     visit(material, visible);
+    if (material.layout != before) material = withLayout(std::exchange(visible.before, material), material.layout);
     if (fields.changed) c.change("Change material " + quoted(name), {SetMaterial{id, material}});
     if (material.metallic > 0.5f && !c.frame.settings.render.reflections)
         warningText("Metals look dark while reflections are off (Settings tab).");

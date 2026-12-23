@@ -66,10 +66,11 @@ private:
         const Level level = c_.level();
         if (ImGui::MenuItem("Empty group")) { // and open: the next voxels go in there
             whenSettled(c_, [](const PanelContext& c) {
-                const CreateDefinition definition{generateUuid(), unusedEntityName(c.world, "Group"), encodeVolume({}), {}};
+                CreateDefinition definition{generateUuid(), unusedEntityName(c.world, "Group"), encodeVolume({}), {}};
                 const Level here = c.level();
                 Transform place = inFrontOfCamera(c.world, here, 60.0f);
                 place.position = glm::round(place.position);
+                definition.imageOffset = here.imageOffset + glm::ivec3(place.position);
                 Plan plan = addEntity(c.world, here, "Group", {place, GroupRef{definition.id}});
                 plan.commands.insert(plan.commands.begin(), definition);
                 const Uuid group = plan.result.entities[0];

@@ -46,6 +46,7 @@ HeadlessResult renderHeadless(gpu::Context& context, World& world, const Headles
     render::Renderer renderer(context, {.shaderDir = desc.shaderDir,
                                         .extent = desc.extent,
                                         .settings = desc.settings,
+                                        .decodeImage = io::decodeImage,
                                         .debugPrintf = desc.debugPrintf});
     gpu::FrameRing frames(context);
     gpu::GpuTimer timer(context);
@@ -60,7 +61,7 @@ HeadlessResult renderHeadless(gpu::Context& context, World& world, const Headles
         } else if (!desc.game) updateDerived(world);
         const render::SceneView view = render::extract(desc.game ? desc.game->world() : world);
         renderer.prepare(view);
-        if (!renderer.problem().empty()) throw gpu::Error(renderer.problem());
+        if (renderer.isMemoryFull()) throw gpu::Error(renderer.problem());
 
         gpu::FrameSlot& slot = frames.waitForSlot();
         statistics.add(timer.collect(slot.index));

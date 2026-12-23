@@ -9,9 +9,12 @@
 #include "core/world.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <map>
+#include <memory>
 #include <random>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -20,36 +23,63 @@ namespace vxtest {
 
 using namespace vx;
 
+// The voxels of a volume. Chunks never change, so a state shares them with the world, and those that two states share
+// need not be compared.
+struct Voxels {
+    std::map<ChunkCoord, std::shared_ptr<const Chunk>> chunks;
+    bool operator==(const Voxels& other) const {
+        return std::equal(chunks.begin(), chunks.end(), other.chunks.begin(), other.chunks.end(), [](const auto& a, const auto& b) {
+            return a.first == b.first && (a.second == b.second || (a.second->uniform == b.second->uniform && a.second->cells == b.second->cells));
+        });
+    }
+};
+
 struct WorldState {
     struct Definition {
         std::string name;
         bool missing, saved;
-        std::vector<std::byte> voxels; // encoded
+        Voxels voxels;
         std::vector<std::pair<Uuid, std::vector<AnyComponent>>> children;
         std::vector<AnyComponent> components;
+        glm::ivec3 imageOffset;
         bool operator==(const Definition&) const = default;
     };
     using Material = std::tuple<std::string, MaterialNumber, MaterialAsset>;
     std::vector<std::pair<Uuid, std::vector<AnyComponent>>> entities; // of the scene, in order
     std::vector<AnyComponent> looseEntity;
-    std::vector<std::byte> looseVoxels;
+    Voxels looseVoxels;
     std::map<Uuid, Definition> definitions;
     std::map<Uuid, Material> materials;
     std::map<Uuid, std::string> scripts;
+    std::map<Uuid, std::pair<std::string, std::vector<std::byte>>> images; // name and file
     float voxelSize = 0.0f;
     bool operator==(const WorldState&) const = default;
 };
 
 inline void checkDerived(const VoxelVolume& volume) { // it must be what the cells say, whatever happened before
-    ChunkMap chunks;
-    for (const auto& [coord, chunk] : volume.chunks) chunks[coord] = *chunk;
-    const VoxelVolume copy = makeVolume(std::move(chunks));
-    CHECK(copy.usage == volume.usage && copy.chunks.size() == volume.chunks.size()); // and no empty chunks are kept
+    struct Checked {
+        std::weak_ptr<const Chunk> chunk;
+        std::map<MaterialNumber, uint64_t> usage;
+    };
+    static std::map<const Chunk*, Checked> known; // those that are still there need no second look
+    std::map<MaterialNumber, uint64_t> usage;
     for (const auto& [coord, shared] : volume.chunks) {
-        const Chunk &chunk = *shared, &fresh = *copy.chunks.at(coord);
-        CHECK(chunk.occupancy == fresh.occupancy && chunk.filled == fresh.filled && chunk.lo == fresh.lo && chunk.hi == fresh.hi);
-        CHECK(chunk.cells.empty() == fresh.cells.empty()); // chunks of a single material are stored as one number
+        Checked& checked = known[shared.get()];
+        if (checked.chunk.lock() != shared) {
+            const Chunk& chunk = *shared;
+            ChunkMap alone;
+            alone[coord] = chunk;
+            const VoxelVolume copy = makeVolume(std::move(alone));
+            CHECK(copy.chunks.size() == 1); // no empty chunks are kept
+            const Chunk& fresh = *copy.chunks.at(coord);
+            CHECK(chunk.occupancy == fresh.occupancy && chunk.filled == fresh.filled && chunk.lo == fresh.lo && chunk.hi == fresh.hi);
+            CHECK(chunk.cells.empty() == fresh.cells.empty()); // chunks of a single material are stored as one number
+            checked = {shared, copy.usage};
+        }
+        for (const auto& [number, cells] : checked.usage) usage[number] += cells;
     }
+    CHECK(usage == volume.usage);
+    if (known.size() > 10'000) std::erase_if(known, [](const auto& entry) { return entry.second.chunk.expired(); });
 }
 
 inline WorldState capture(const World& world) {
@@ -58,14 +88,14 @@ inline WorldState capture(const World& world) {
     const auto voxels = [&](const VoxelVolume& volume) {
         checkDerived(volume);
         for (const auto& [coord, chunk] : volume.chunks) mixed += chunk->cells.empty() ? 0 : 1;
-        return *encodeVolume(volume);
+        return Voxels{volume.chunks};
     };
     for (const EntityRecord& record : recordsOf(world, {})) state.entities.emplace_back(record.id, record.components);
     state.looseEntity = snapshot(world.registry(), world.find(kLooseVoxels));
     state.looseVoxels = voxels(world.looseVoxels());
     world.assets().groups.forEach([&](AssetHandle<GroupDefinition>, const AssetInfo& info, const GroupDefinition& group) {
         WorldState::Definition& d = state.definitions[info.id];
-        d = {info.name, info.missing, group.savedAsBlueprint, voxels(group.voxels), {}, group.components};
+        d = {info.name, info.missing, group.savedAsBlueprint, voxels(group.voxels), {}, group.components, group.imageOffset};
         for (const EntityRecord& child : group.children) d.children.emplace_back(child.id, child.components);
     });
     world.assets().materials.forEach([&](AssetHandle<MaterialAsset>, const AssetInfo& info, const MaterialAsset& material) {
@@ -73,6 +103,10 @@ inline WorldState capture(const World& world) {
         CHECK(world.materialId(info.number) == info.id && world.material(info.number) == &material);
     });
     world.assets().scripts.forEach([&](AssetHandle<ScriptFile>, const AssetInfo& info, const ScriptFile&) { state.scripts[info.id] = info.name; });
+    world.assets().images.forEach([&](AssetHandle<ImageAsset>, const AssetInfo& info, const ImageAsset& image) {
+        state.images[info.id] = {info.name, image.file ? *image.file : std::vector<std::byte>{}};
+        CHECK(info.missing == !image.file);
+    });
     state.voxelSize = world.voxelSize();
     CHECK(world.mixedChunks() == mixed);
     return state;
@@ -121,6 +155,24 @@ inline VoxelVolume solidBox(glm::ivec3 size, uint32_t material = 1) {
     return volume;
 }
 
+// 16 x 8 pixels: the left half is red, the right half is blue.
+inline std::vector<std::byte> jpegFile() {
+    constexpr std::string_view kHex =
+        "ffd8ffe000104a46494600010100000100010000ffdb00430006040506050406"
+        "060506070706080a100a0a09090a140e0f0c1017141818171416161a1d251f1a"
+        "1b231c1616202c20232627292a29191f2d302d283025282928ffdb0043010707"
+        "070a080a130a0a13281a161a2828282828282828282828282828282828282828"
+        "282828282828282828282828282828282828282828282828282828282828ffc0"
+        "0011080008001003012200021101031101ffc400150001010000000000000000"
+        "0000000000000006ffc40014100100000000000000000000000000000000ffc4"
+        "001501010100000000000000000000000000000506ffc4001811000203000000"
+        "0000000000000000000000074482c2ffda000c03010002110311003f008b4901"
+        "f5dc9a68ab60c7be4fffd9";
+    std::vector<std::byte> bytes;
+    for (std::size_t i = 0; i < kHex.size(); i += 2) bytes.push_back(std::byte(std::strtoul(std::string(kHex.substr(i, 2)).c_str(), nullptr, 16)));
+    return bytes;
+}
+
 // Any command, aimed at things that mostly exist; it may still be invalid.
 class RandomCommands {
 public:
@@ -132,7 +184,7 @@ public:
         const Uuid owner = rng_() % 2 ? definition : Uuid{};
         const Uuid entity = anyEntity(owner);
         const Uuid script = anyScript();
-        switch (rng_() % 26) {
+        switch (rng_() % 29) {
         case 0: return CreateEntity{generateUuid(), {Name{"new"}, Transform{}}, owner, uint32_t(coord(5))};
         case 1:
         case 2: return CreateEntity{generateUuid(), {Name{"new group"}, at({coord(99), coord(9), 0}), GroupRef{definition}}, rng_() % 3 ? Uuid{} : anyDefinition()};
@@ -158,6 +210,13 @@ public:
         case 22: return SetComponent{entity, Scripts{{{script, {}}}}, owner};
         case 23: return CreateScript{generateUuid(), "script " + std::to_string(coord(99)) + ".lua"};
         case 24: return DestroyScript{script};
+        case 25: return CreateImage{generateUuid(), "image", {image_, {16, 8}}};
+        case 26: return DestroyImage{anyImage()};
+        case 27: {
+            MaterialAsset textured;
+            textured.images[rng_() % kSides] = anyImage();
+            return SetMaterial{material, textured};
+        }
         default: return SetVoxelSize{0.01f * float(1 + coord(99))};
         }
     }
@@ -187,6 +246,11 @@ private:
         world_.assets().scripts.forEach([&](auto, const AssetInfo& info, const ScriptFile&) { ids.push_back(info.id); });
         return choose(ids);
     }
+    Uuid anyImage() {
+        std::vector<Uuid> ids;
+        world_.assets().images.forEach([&](auto, const AssetInfo& info, const ImageAsset&) { ids.push_back(info.id); });
+        return choose(ids);
+    }
     Uuid anyMaterial() {
         std::vector<Uuid> ids;
         world_.assets().materials.forEach([&](auto, const AssetInfo& info, const MaterialAsset&) { ids.push_back(info.id); });
@@ -196,6 +260,7 @@ private:
 
     const World& world_;
     std::mt19937 rng_;
+    std::shared_ptr<const std::vector<std::byte>> image_ = std::make_shared<const std::vector<std::byte>>(jpegFile());
 };
 
 } // namespace vxtest

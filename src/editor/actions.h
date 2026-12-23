@@ -23,12 +23,15 @@ struct Level {
     Uuid owner;           // for commands: its definition; null = the scene
     glm::ivec3 origin{0}; // where its cell (0, 0, 0) is in the world
     const VoxelVolume* voxels = nullptr; // its own ones; valid until the World changes
+    glm::ivec3 imageOffset{0};           // see GroupDefinition
 
     Uuid voxelEntity() const { return group.isNull() ? kLooseVoxels : group; }
 };
 std::optional<Level> levelOf(const World& world, Uuid group); // nullopt: there is no such group, or its file is missing
 std::vector<Uuid> membersOf(const World& world, const Level& level); // the entities directly on it, in order
 Uuid memberId(const Level& level, Uuid record); // the entity that shows a record of the level's owner
+// The same material with another layout: sides that get a field of their own begin with the image they show now.
+MaterialAsset withLayout(MaterialAsset material, TextureLayout layout);
 Uuid groupAround(const World& world, Uuid entity); // null: it is in the scene itself
 // The member of the level that is or contains this entity. Null: it is on no lower level.
 Uuid memberWith(const World& world, const Level& level, Uuid entity);

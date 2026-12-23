@@ -115,6 +115,7 @@ public:
         output = editor.draw(world, info);
     }
     void afterFrame() override {
+        if (output.importImage) imageChoice = output.importImage;
         for (const Edit& edit : output.edits) CHECK(history.perform(world, edit).empty());
         for (const editor::Request request : output.requests) {
             if (request == editor::Request::Undo) history.undo(world);
@@ -138,6 +139,7 @@ public:
     UndoStack history;
     editor::Editor editor;
     editor::Output output; // of the last frame
+    std::optional<editor::ImageChoice> imageChoice; // the last one
 };
 
 } // namespace
@@ -188,6 +190,48 @@ VX_TEST("editor.delete_and_undo_by_keyboard") {
     CHECK(names() == before);
     session.press(ImGuiKey_Y, {ImGuiMod_Ctrl});
     CHECK(names().size() == before.size() - 1);
+}
+
+// The places are those of the Materials panel's fields at the size of the test's window.
+VX_TEST("editor.materials_get_images") {
+    EditorSession s;
+    const Uuid material = s.world.materialId(s.editor.state().tools.material);
+    const Uuid image = generateUuid();
+    // Together with a material that has it: what nothing uses goes away.
+    CHECK(s.history.perform(s.world, {"Image", {CreateImage{image, "wood.png", {std::make_shared<const std::vector<std::byte>>(jpegFile()), {16, 8}}},
+                                                CreateMaterial{generateUuid(), "wood", s.world.nextMaterialNumber(), [&] {
+                                                    MaterialAsset wood;
+                                                    wood.images.fill(image);
+                                                    return wood;
+                                                }()}}, 0, true}).empty());
+    const auto value = [&] { return *s.world.assets().materials.get(material); };
+    const auto choose = [&](float row, float entry) { // of the drop-down list in this row
+        s.click({200.0f, row});
+        s.click({200.0f, row + 24.0f + 17.0f * entry});
+    };
+    choose(733, 1); // "None" is 0
+    CHECK(imageOn(value(), Side::East) == image && imageOn(value(), Side::Top) == image);
+    choose(710, 1);
+    CHECK(value().layout == TextureLayout::TopSidesBottom);
+    CHECK(imageOn(value(), Side::Top) == image && imageOn(value(), Side::Bottom) == image && imageOn(value(), Side::North) == image); // as before
+    choose(756, 0);
+    CHECK(imageOn(value(), Side::Bottom).isNull() && imageOn(value(), Side::North) == image);
+    choose(710, 2);
+    CHECK(value().layout == TextureLayout::SixSides && imageOn(value(), Side::Bottom).isNull() && imageOn(value(), Side::West) == image);
+    choose(779, 0); // north
+    CHECK(imageOn(value(), Side::North).isNull() && imageOn(value(), Side::East) == image);
+
+    // A new one, from a file: the app reads it.
+    s.click({200.0f, 756.0f}); // bottom
+    s.click({200.0f, 756.0f + 24.0f + 17.0f * 2.0f + 6.0f});
+    s.type("/some"); // the dialog waits for a path
+    s.type("where/rock.jpg");
+    s.press(ImGuiKey_Enter);
+    const auto& asked = s.imageChoice;
+    CHECK(asked && asked->path == "/somewhere/rock.jpg" && asked->material == material && asked->side == Side::Bottom);
+
+    while (s.history.canUndo()) s.history.undo(s.world);
+    CHECK(value() == MaterialAsset{} && s.world.assets().images.count() == 0);
 }
 
 // ---- play ----------------------------------------------------------------------------------------------

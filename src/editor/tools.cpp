@@ -670,6 +670,28 @@ void selectInPlay(const PanelContext& c, const ViewportImage& image) {
     if (image.hasCamera) Tools(c, image).updateInPlay();
 }
 
+namespace {
+// Which way north is, in the upper right corner: for materials whose sides have different images (design v3 6.1).
+void drawCompass(ImDrawList& list, const ViewportImage& image) {
+    if (!image.hasCamera) return;
+    glm::vec3 ahead = -glm::vec3(image.worldFromCamera[2]);
+    if (std::abs(ahead.y) > 0.99f) ahead = glm::vec3(image.worldFromCamera[1]) * (ahead.y < 0.0f ? 1.0f : -1.0f); // straight up or down
+    const glm::vec2 forward = glm::normalize(glm::vec2(ahead.x, ahead.z)), right(-forward.y, forward.x);
+    const float radius = ImGui::GetFontSize() * 1.7f;
+    const ImVec2 centre(image.max.x - radius * 1.8f, image.min.y + radius * 1.8f);
+    list.AddCircleFilled(centre, radius * 1.45f, IM_COL32(20, 22, 26, 170));
+    const auto letter = [&](const char* text, glm::vec2 direction, ImU32 color) {
+        const ImVec2 at(centre.x + glm::dot(direction, right) * radius, centre.y - glm::dot(direction, forward) * radius), size = ImGui::CalcTextSize(text);
+        list.AddText({at.x - size.x * 0.5f, at.y - size.y * 0.5f}, color, text);
+        list.AddLine(centre, {centre.x + (at.x - centre.x) * 0.55f, centre.y + (at.y - centre.y) * 0.55f}, color, 1.5f);
+    };
+    letter("N", {0.0f, -1.0f}, IM_COL32(255, 120, 90, 255));
+    letter("E", {1.0f, 0.0f}, IM_COL32(225, 225, 225, 230));
+    letter("S", {0.0f, 1.0f}, IM_COL32(225, 225, 225, 230));
+    letter("W", {-1.0f, 0.0f}, IM_COL32(225, 225, 225, 230));
+}
+} // namespace
+
 void drawInPlay(const PanelContext& c, const ViewportImage& image) {
     if (!image.hasCamera) return;
     ImDrawList& list = *ImGui::GetWindowDrawList();
@@ -683,6 +705,7 @@ void drawOverlay(const PanelContext& c, const ViewportImage& image) {
     ImDrawList& list = *ImGui::GetWindowDrawList();
     list.PushClipRect(image.min, image.max, true);
     Tools(c, image).draw(list);
+    if (const MaterialAsset* active = c.world.material(c.state.tools.material); active && active->layout == TextureLayout::SixSides) drawCompass(list, image);
     list.PopClipRect();
 }
 

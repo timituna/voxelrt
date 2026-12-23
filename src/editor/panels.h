@@ -166,8 +166,9 @@ struct Editor::State {
     bool resetLayout = false, layoutChecked = false;
 
     // dialogs
-    bool openProjectSettings = false, openOpenProject = false, openImport = false, openUnsaved = false, openProblems = false;
+    bool openProjectSettings = false, openOpenProject = false, openImport = false, openImage = false, openUnsaved = false, openProblems = false;
     std::string openPath, importPath, unsavedBefore, problemsTitle;
+    ImageChoice image; // that the user is choosing a file for
     std::vector<std::string> problems;
     MaterialNumber newMaterial = kAir;      // becomes the active one as soon as it exists
     MaterialNumber materialToDelete = kAir; // it is in use, so the user is asked

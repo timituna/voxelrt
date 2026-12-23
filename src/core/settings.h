@@ -16,8 +16,11 @@ namespace vx {
 enum class RenderResolution : uint32_t { R720p, R1080p, MatchViewport };
 inline constexpr const char* kRenderResolutionNames[] = {"720p", "1080p", "Match viewport"}; // also used in the file
 
+inline constexpr uint32_t kSampleCounts[] = {1, 2, 4, 8, 16};
+
 struct RenderSettings {
     RenderResolution resolution = RenderResolution::R720p;
+    uint32_t samplesPerPixel = 1; // in every frame. The cost rises in proportion
     bool reflections = false;
     uint32_t maxSteps = 512; // DDA step limit per ray
     uint32_t maxTransparentSurfaces = 8; // per ray; the next one is drawn as opaque
@@ -36,6 +39,7 @@ struct GraphicsSettings {
 
 template <class V> void visit(RenderSettings& s, V& v) {
     v("resolution", s.resolution, Choices{kRenderResolutionNames});
+    v("samplesPerPixel", s.samplesPerPixel, OneOf{kSampleCounts});
     v("reflections", s.reflections);
     v("maxSteps", s.maxSteps, Range{16.0f, 4096.0f});
     v("maxTransparentSurfaces", s.maxTransparentSurfaces, Range{1.0f, 32.0f});

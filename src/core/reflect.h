@@ -67,6 +67,15 @@ template <class V> void visit(MaterialAsset& m, V& v) {
     v("emission", m.emission, Range{0.0f, 1000.0f});
     v("transmission", m.transmission, Range{0.0f, 1.0f});
     v("tintDistance", m.tintDistance, Range{0.01f, 10000.0f});
+    v("layout", m.layout, Choices{kTextureLayoutNames});
+    v("imageTop", m.images[std::size_t(Side::Top)], ImageRef{});
+    v("imageBottom", m.images[std::size_t(Side::Bottom)], ImageRef{});
+    v("imageNorth", m.images[std::size_t(Side::North)], ImageRef{});
+    v("imageSouth", m.images[std::size_t(Side::South)], ImageRef{});
+    v("imageEast", m.images[std::size_t(Side::East)], ImageRef{});
+    v("imageWest", m.images[std::size_t(Side::West)], ImageRef{});
+    v("imageSize", m.imageSize, Range{0.125f, 4096.0f});
+    v("filter", m.filter, Choices{kTextureFilterNames});
 }
 
 // ---- names --------------------------------------------------------------------------------------

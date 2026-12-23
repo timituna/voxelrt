@@ -2,6 +2,11 @@
   "version": 4,
   "name": "Box",
   "savedAsBlueprint": false,
+  "imageOffset": [
+    0,
+    0,
+    0
+  ],
   "components": {
     "SpotLight": {
       "color": [

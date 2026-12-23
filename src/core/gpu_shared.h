@@ -22,11 +22,15 @@ VX_CONST uint kLocalSize      = 8u;
 VX_CONST uint kNone           = 0xFFFFFFFFu;
 
 // All lengths are in voxels (design v2 4.4).
-struct Material {                      // 32 B, the same fields as MaterialAsset
+struct Material {                      // 52 B
     vec3  albedo;       float roughness;
     float metallic;     float emission;
     float transmission; float tintDistance;
+    uvec3 images;       float imageScale;       // one more than the index of the image for each Side, 16 bits each; 0 = none
+    uint  flags;                                // imageScale: repetitions per voxel
 };
+VX_CONST uint kSmooth         = 1u;    // Material::flags: how its images are magnified
+VX_CONST uint kImages         = 256u;  // that the shader can choose from
 struct Light {                         // 52 B: a point light or a spotlight
     vec3 position;      float range;
     vec3 color;         float intensity;
@@ -56,12 +60,12 @@ VX_CONST uint kTurned         = 4u;    // not on the grid of the world: rays are
 // One visible volume: a group or the loose voxels. The cells of those that are not turned lie on the grid of the
 // world, so where two of them share a face, rays reach both at exactly the same distance; the higher priority is
 // seen then.
-struct VolumeInstance {                // 192 B
+struct VolumeInstance {                // 200 B
     mat4  localFromWorld; mat4 worldFromLocal;
     ivec3 regionMin;      uint directory;       // where it begins; it covers regionDims regions from this one on
     uvec3 regionDims;     uint priority;
     ivec3 boxLo;          uint flags;           // all of its voxels are in [boxLo, boxHi), in its own cells
-    ivec3 boxHi;          uint _r0;
+    ivec3 boxHi;          ivec3 imageOffset;    // from its own cells to those that place the images
 };
 
 // The instances' boxes as a tree in depth-first order. `next` is the node after everything below this one.
@@ -75,20 +79,20 @@ struct PickResult {                    // what the ray through the cursor pixel 
     uint  instance; uint hit;
 };
 
-struct Frame {                         // push constants, 96 B
+struct Frame {                         // push constants, 88 B
     vec3 camPos;     float tanHalfFovY;
     vec3 camRight;   float aspect;
     vec3 camUp;      uint  frameIndex;
     vec3 camForward; uint  sampleIndex;
-    vec2 jitter;     uint  resetAccum;  float maxDistance;
-    uvec2 cursor;    uint  pickSlot;    uint _r0;       // cursor.x = kNone: nobody asks
+    float maxDistance; uint samples; uint resetAccum; uint pickSlot; // `samples` per pixel, from sampleIndex on
+    uvec2 cursor;                                        // cursor.x = kNone: nobody asks
 };
 
 #ifdef __cplusplus
-  static_assert(sizeof(Material) == 32 && sizeof(Light) == 52);
+  static_assert(sizeof(Material) == 52 && sizeof(Light) == 52);
   static_assert(sizeof(Scene) == 80);
-  static_assert(sizeof(VolumeInstance) == 192 && sizeof(Node) == 32 && sizeof(PickResult) == 24);
-  static_assert(sizeof(Frame) == 96);
+  static_assert(sizeof(VolumeInstance) == 200 && sizeof(Node) == 32 && sizeof(PickResult) == 24);
+  static_assert(sizeof(Frame) == 88);
   static_assert(kChunk == 32 && kBrick == 8 && kRegion == 8); // the shader shifts by their logarithms
   }  // namespace vx::gpu
 #endif

@@ -1,4 +1,5 @@
 // Projects on disk (design v2 8): nothing is lost, damage is survived, a failed save hurts nothing.
+#include "images.h"
 #include "world_state.h"
 
 #include "app/scenes.h"
@@ -47,6 +48,7 @@ WorldState savedStateOf(const World& world) {
     WorldState state = capture(world);
     const std::vector<Uuid> used = definitionsInUse(world);
     std::erase_if(state.definitions, [&](const auto& entry) { return !std::binary_search(used.begin(), used.end(), entry.first); });
+    std::erase_if(state.images, [&](const auto& entry) { return !isImageUsed(world, entry.first); });
     return state;
 }
 uint64_t voxelsShown(World& world) {
@@ -116,6 +118,7 @@ VX_TEST("project.save_and_load_keep_everything") {
     CHECK(loaded.name == "My \"project\"");
     CHECK(capture(*loaded.world) == savedStateOf(world));
     CHECK(definitionsInUse(world).size() > 3 && world.assets().groups.count() > definitionsInUse(world).size());
+    CHECK(!capture(*loaded.world).images.empty());
 
     // Saving what was loaded writes the same files.
     const auto before = filesIn(dir.path() / "p");
@@ -532,6 +535,13 @@ void buildSampleProject(World& world, int version) { // what it is in memory, wh
         apply(SetComponent{id(10), Scripts{{{id(30), values}, {id(31), {}}}}, id(10)});
         apply(SetComponent{id(10), SpotLight{.color = {1.0f, 0.9f, 0.8f}, .intensity = 40.0f, .range = 900.0f, .important = true}, id(10)});
         apply(SetComponent{id(12), Collision{false}, id(12)});
+        apply(CreateImage{id(40), "stripes.jpg", io::imageFrom(jpegFile())});
+        MaterialAsset lamp = *world.material(4);
+        lamp.layout = TextureLayout::TopSidesBottom;
+        lamp.images[std::size_t(Side::South)] = id(40);
+        lamp.imageSize = 8.0f;
+        lamp.filter = TextureFilter::Smooth;
+        apply(SetMaterial{id(3), lamp});
     }
     // The order in old projects: by a number, and then by id.
     apply(CreateEntity{id(20), {Name{"Settings"}, Environment{{0.2f, 0.4f, 0.8f}, {0.7f, 0.8f, 0.8f}, 0.7f}}});
@@ -640,6 +650,21 @@ VX_TEST("project.old_projects_become_groups") {
     session->save(storage);
     CHECK(filesIn(backup) == old); // once
     CHECK(io::loadProject(backup).format == 2);
+}
+
+VX_TEST("project.the_first_save_keeps_the_files_of_version_3") {
+    const TempDir dir;
+    const fs::path folder = dir.path() / "p";
+    fs::copy(fs::path(VX_SOURCE_DIR) / "tests/projects/v3", folder, fs::copy_options::recursive);
+    const auto old = filesIn(folder);
+    io::Storage storage;
+    const auto session = app::Session::open(folder);
+    const WorldState state = capture(session->world());
+    session->save(storage);
+    const fs::path backup = folder / io::backupFolder(3);
+    CHECK(filesIn(backup) == old);
+    CHECK(io::loadProject(backup).format == 3 && capture(*io::loadProject(backup).world) == state);
+    CHECK(io::loadProject(folder).format == io::kProjectFormatVersion && capture(*io::loadProject(folder).world) == state);
 }
 
 VX_TEST("project.autosave_and_recovery") { // E13

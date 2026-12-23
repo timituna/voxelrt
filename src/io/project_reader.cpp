@@ -103,6 +103,11 @@ void ProjectReader::readMaterials(bool numbered) {
         JsonReader reader(json);
         visit(entry.value, reader);
         if (!reader.problem().empty()) warn(std::format("Material \"{}\": {}; using the default.", entry.name, reader.problem()));
+        for (const Uuid image : entry.value.images) {
+            if (image.isNull() || world_.assets().images.find(image).isValid()) continue;
+            if (!apply(CreateImage{image, "missing image", {}})) entry.value.images = {};
+            warn(std::format("Material \"{}\" has an image that the project does not know: {}.", entry.name, toString(image)));
+        }
         if (*id == kDefaultMaterial) { // every World has it from the start
             std::string error;
             apply(RenameAsset{*id, entry.name});

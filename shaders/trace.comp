@@ -1,7 +1,8 @@
-// The renderer (design 6.5): one dispatch per frame, one sample per pixel, accumulated over frames.
+// The renderer (design 6.5): one dispatch per frame, one or a few samples per pixel, accumulated over frames.
 #version 460
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_nonuniform_qualifier : require
 #ifdef VX_DEBUG_PRINTF
 #extension GL_EXT_debug_printf : require
 #endif
@@ -11,6 +12,7 @@
 #include "include/dda.glsl"
 #include "include/sky.glsl"
 #include "include/brdf.glsl"
+#include "include/images.glsl"
 #include "include/transparency.glsl"
 #include "include/integrator.glsl"
 #include "include/tonemap.glsl"
@@ -18,7 +20,7 @@
 layout(local_size_x = kLocalSize, local_size_y = kLocalSize) in;
 
 Ray cameraRay(ivec2 pixel, ivec2 size) {
-    const vec2 uv = (vec2(pixel) + 0.5 + frame.jitter) / vec2(size) * 2.0 - 1.0;
+    const vec2 uv = (vec2(pixel) + 0.5 + pixelJitter()) / vec2(size) * 2.0 - 1.0;
     const vec2 offset = vec2(uv.x * frame.aspect, -uv.y) * frame.tanHalfFovY;
     return Ray(frame.camPos, normalize(frame.camForward + offset.x * frame.camRight + offset.y * frame.camUp));
 }
@@ -55,20 +57,26 @@ void main() {
     const ivec2 size = imageSize(sceneImage);
     if (any(greaterThanEqual(pixel, size))) return;
 
-    uint rng = seedRng(uvec2(pixel));
-    const Ray ray = cameraRay(pixel, size);
+    vec3 radiance = vec3(0.0);
     bool found;
     Hit first;
-    vec3 radiance = sampleRadiance(ray, rng, found, first);
-    if (uvec2(pixel) == frame.cursor) reportPick(found, first);
-    const uint flags = found ? instances[first.instance].flags : scene.dimSky * kDimmed;
-    if ((flags & kHighlighted) != 0u) radiance = highlight(radiance, first, 2.0 * frame.tanHalfFovY / float(size.y));
-    if ((flags & kDimmed) != 0u) radiance = dimmed(radiance);
+    for (uint i = 0u; i < frame.samples; ++i) {
+        sampleIndex = frame.sampleIndex + i;
+        uint rng = seedRng(uvec2(pixel));
+        const Ray ray = cameraRay(pixel, size);
+        vec3 seen = sampleRadiance(ray, rng, found, first);
+        if (i == 0u && uvec2(pixel) == frame.cursor) reportPick(found, first);
+        const uint flags = found ? instances[first.instance].flags : scene.dimSky * kDimmed;
+        if ((flags & kHighlighted) != 0u) seen = highlight(seen, first, 2.0 * frame.tanHalfFovY / float(size.y));
+        if ((flags & kDimmed) != 0u) seen = dimmed(seen);
+        radiance += seen;
+    }
+    radiance /= float(frame.samples);
 
     // Running average over the samples since the last reset.
     if (frame.resetAccum == 0u) {
         const vec3 mean = imageLoad(accumImage, pixel).rgb;
-        radiance = mean + (radiance - mean) / float(frame.sampleIndex + 1u);
+        radiance = mean + (radiance - mean) * float(frame.samples) / float(frame.sampleIndex + frame.samples);
     }
     imageStore(accumImage, pixel, vec4(radiance, 1.0));
     imageStore(sceneImage, pixel, vec4(srgbEncode(toneMap(radiance)), 1.0));

@@ -36,6 +36,7 @@ struct ExtraBytes { // beyond sizeof(Command)
         return size + bytesOf(c.components);
     }
     std::size_t operator()(const CreateMaterial& c) const { return c.name.size(); }
+    std::size_t operator()(const CreateImage& c) const { return c.name.size() + (c.image.file ? c.image.file->size() : 0); }
     std::size_t operator()(const RenameAsset& c) const { return c.name.size(); }
     std::size_t operator()(const auto&) const { return 0; }
 };
@@ -85,8 +86,16 @@ void addInverse(std::vector<Command>& inverses, Command inverse) {
     inverses.push_back(std::move(inverse));
 }
 
-// The definitions that lose a user, a blueprint or their outer group with the change that `inverse` takes back.
-void addReleased(const Command& inverse, std::vector<Uuid>& released) {
+// The definitions that lose a user, a blueprint or their outer group with the change that `inverse` takes back, and the
+// images that lose a material.
+void addReleased(const Command& inverse, std::vector<Uuid>& released, std::vector<Uuid>& images) {
+    const auto addImages = [&](const MaterialAsset& material) {
+        for (const Uuid id : material.images)
+            if (!id.isNull()) images.push_back(id);
+    };
+    if (const auto* c = std::get_if<SetMaterial>(&inverse)) addImages(c->value);
+    if (const auto* c = std::get_if<CreateMaterial>(&inverse)) addImages(c->value);
+    if (const auto* c = std::get_if<DestroyImage>(&inverse)) images.push_back(c->id); // new, but maybe for nothing
     const auto add = [&](const AnyComponent& component) {
         if (const GroupRef* ref = std::get_if<GroupRef>(&component)) released.push_back(ref->definition);
     };
@@ -97,11 +106,13 @@ void addReleased(const Command& inverse, std::vector<Uuid>& released) {
         for (const EntityRecord& child : c->children) std::for_each(child.components.begin(), child.components.end(), add);
 }
 
-// A definition that nothing uses any more moves from the World into the undo step: compressed there, counted by
+// What nothing uses any more moves from the World into the undo step: compressed there, counted by
 // the memory limit, and gone with the step. Undoing the step brings it back first.
 void removeUnused(World& world, std::vector<Command>& inverses) {
-    std::vector<Uuid> released;
-    for (const Command& inverse : inverses) addReleased(inverse, released);
+    std::vector<Uuid> released, images;
+    for (const Command& inverse : inverses) addReleased(inverse, released, images);
+    for (const Uuid id : images) // refused if it is gone already, or in use
+        if (ApplyResult result = world.apply(DestroyImage{id}); result.ok) inverses.push_back(std::move(result.inverse));
     if (released.empty()) return;
     const std::vector<Uuid> used = definitionsInUse(world);
     while (!released.empty()) {
@@ -110,7 +121,7 @@ void removeUnused(World& world, std::vector<Command>& inverses) {
         if (std::binary_search(used.begin(), used.end(), id)) continue;
         ApplyResult result = world.apply(DestroyDefinition{id}); // refused if it is gone already, or while another unused one needs it
         if (!result.ok) continue;
-        addReleased(result.inverse, released);
+        addReleased(result.inverse, released, images);
         inverses.push_back(std::move(result.inverse));
     }
 }

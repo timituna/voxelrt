@@ -217,7 +217,8 @@ std::vector<PlacedVolume> placedVolumes(const World& world, Uuid openGroup) {
             const VoxelVolume* volume = world.volume(ref->definition);
             if (!volume) continue;
             const glm::mat4& pose = registry.get<WorldTransform>(entity).worldFromLocal;
-            volumes.push_back({idOf(registry, entity), ref->definition, volume, gridOrigin(registry, entity), uint32_t(volumes.size()), pose, isOnGrid(pose)});
+            volumes.push_back({idOf(registry, entity), ref->definition, volume, gridOrigin(registry, entity), uint32_t(volumes.size()), pose, isOnGrid(pose),
+                               world.assets().groups.get(ref->definition)->imageOffset});
         }
     };
     add(0, openFirst);

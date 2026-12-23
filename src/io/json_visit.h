@@ -57,6 +57,8 @@ private:
     template <class T> static Json toJson(const T& v, Color) { return toJson(v); }
     template <class T> static Json toJson(const T& v, Angle) { return toJson(v); }
     template <class T> static Json toJson(const T& v, AssetRef) { return toJson(v); }
+    template <class T> static Json toJson(const T& v, ImageRef) { return toJson(v); }
+    template <class T> static Json toJson(const T& v, OneOf) { return toJson(v); }
     template <class E> static Json toJson(const E& v, Choices c) { return c.names[static_cast<std::size_t>(v)]; }
 
     Json& object_;
@@ -169,6 +171,13 @@ private:
     template <class T> static bool fromJson(const Json& j, T& v, Color) { return fromJson(j, v); }
     template <class T> static bool fromJson(const Json& j, T& v, Angle) { return fromJson(j, v); }
     template <class T> static bool fromJson(const Json& j, T& v, AssetRef) { return fromJson(j, v); }
+    template <class T> static bool fromJson(const Json& j, T& v, ImageRef) { return fromJson(j, v); }
+    static bool fromJson(const Json& j, uint32_t& v, OneOf choices) {
+        uint32_t value = 0;
+        if (!fromJson(j, value) || std::find(choices.values.begin(), choices.values.end(), value) == choices.values.end()) return false;
+        v = value;
+        return true;
+    }
     template <class E> static bool fromJson(const Json& j, E& v, Choices c) {
         const auto it = std::find_if(c.names.begin(), c.names.end(), [&](const char* name) { return j == name; });
         if (it == c.names.end()) return false;

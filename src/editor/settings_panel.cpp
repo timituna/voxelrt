@@ -9,6 +9,8 @@ namespace {
 
 const std::map<std::string, std::string, std::less<>> kHelp{
     {"resolution", "Render resolution. Independent of the window size: the image is scaled to fit."},
+    {"samplesPerPixel", "How many rays each pixel gets in every frame. While something moves, more of them keep edges and textures "
+                        "smooth, but the cost rises in proportion. A picture that stands still becomes smooth by itself."},
     {"reflections", "One glossy reflection ray per pixel. Slower, but metals look right."},
     {"maxSteps", "How many cells a ray may visit before it gives up. Lower is faster, but distant voxels disappear."},
     {"maxTransparentSurfaces", "How many transparent surfaces a ray passes through. Behind that, glass is drawn as opaque. "

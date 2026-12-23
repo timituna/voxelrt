@@ -10,6 +10,8 @@
 #include "app/settings_control.h"
 #include "core/log.h"
 #include "core/systems.h"
+#include "io/image_import.h"
+#include "io/image_io.h"
 #include "io/project_file.h"
 #include "io/recent_projects.h"
 #include "io/vox_import.h"
@@ -176,7 +178,7 @@ private:
         const glm::uvec2 size = resolution_.resolve(settings_.customSize(), settings_.current().render.resolution, viewport_, {1280, 720});
         renderer_ = std::make_unique<render::Renderer>(
             context_, render::RendererDesc{.shaderDir = baseDir() / "shaders", .extent = {size.x, size.y},
-                                           .settings = settings_.current().render, .debugPrintf = options_.debugPrintf});
+                                           .settings = settings_.current().render, .decodeImage = io::decodeImage, .debugPrintf = options_.debugPrintf});
         sceneTexture_ = display_.setSceneImage(renderer_->output().view());
         session_->history().setChunkLimit(renderer_->maxChunks());
         window_.setTitle((session_->name() + " - voxel-app").c_str());
@@ -549,6 +551,7 @@ private:
         if (!isAllDone) return;
         if (ui.openProject) leave("opening another project", [this, path = *ui.openProject] { tryToOpen(path); });
         if (ui.importVox) importVox(*ui.importVox);
+        if (ui.importImage) importImage(*ui.importImage);
         if (ui.unsavedAnswer) {
             const auto action = std::exchange(leaveAction_, nullptr);
             if (*ui.unsavedAnswer == editor::UnsavedAnswer::Discard || (*ui.unsavedAnswer == editor::UnsavedAnswer::Save && save()))
@@ -575,6 +578,10 @@ private:
             if (fileDialog_.chooseFile(window_.handle(), "MagicaVoxel scenes", "vox"))
                 dialogAnswer_ = [this](const std::string& path) { if (session_) editor_.onVoxFileChosen(path); };
             break;
+        case editor::Request::BrowseForImage:
+            if (fileDialog_.chooseFile(window_.handle(), "Images", "png;jpg;jpeg"))
+                dialogAnswer_ = [this](const std::string& path) { if (session_) editor_.onImageChosen(path); };
+            break;
         case editor::Request::Play: play(); break;
         case editor::Request::Pause:
             if (game_) playState_ = PlayState::Paused;
@@ -597,6 +604,18 @@ private:
         const fs::path file = library_->fileOf(path);
         if (const std::string error = present::openInDefaultProgram(file); !error.empty())
             editor_.showProblems("No program could be started for this kind of file.", {error, "Open this file in a text editor of your choice: " + file.string()});
+    }
+
+    void importImage(const editor::ImageChoice& choice) {
+        const std::string name = fs::path(choice.path).filename().string();
+        std::string error;
+        try {
+            World& world = session_->world();
+            error = session_->history().perform(world, {"Add " + name, io::importImage(choice.path, world, choice.material, choice.side), 0, true});
+        } catch (const std::exception& failure) {
+            error = failure.what();
+        }
+        if (!error.empty()) editor_.showProblems("The image was not added.", {error});
     }
 
     void importVox(const std::string& path) {

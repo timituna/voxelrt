@@ -2,6 +2,7 @@
 // (design 6.1, 6.7). It only ever sees a SceneView.
 #pragma once
 
+#include "core/assets.h"
 #include "core/settings.h"
 #include "core/voxel_ops.h"
 #include "gpu/gpu_timer.h"
@@ -14,9 +15,11 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -27,6 +30,8 @@ struct RendererDesc {
     std::filesystem::path shaderDir;
     VkExtent2D extent{1280, 720};
     RenderSettings settings; // `resolution` is ignored: `extent` is what it means in pixels
+    // For the images of materials, PNG or JPEG. Throws std::runtime_error. May be called on several threads at once.
+    std::function<ImageRgba8(std::span<const std::byte>)> decodeImage;
     bool debugPrintf = false;
 };
 
@@ -75,7 +80,8 @@ public:
     const gpu::Image& output() const { return sceneImage_; }
 
     uint32_t samples() const { return sampleCount_; } // accumulated since the last reset
-    const std::string& problem() const { return problem_; } // non-empty: why some voxels are not shown
+    const std::string& problem() const { return problem_; } // non-empty: why something is not shown
+    bool isMemoryFull() const { return isMemoryFull_; }     // that is why
     VkDeviceSize voxelMemory() const { return cells_.size() + bricks_.size(); }
     uint64_t chunksUploaded() const { return chunksUploaded_; } // since the start
     uint32_t maxChunks() const; // how many can be stored, not counting those of a single material
@@ -116,13 +122,19 @@ private:
         glm::uvec3 regions{0};    // 0: it did not fit
         bool isPresent = false;
     };
+    struct Texture { // one of the images that materials have
+        std::shared_ptr<const std::vector<std::byte>> file; // null: the place is free
+        gpu::Image image; // empty: it could not be made, and the material is plain
+        bool isDamaged = false;
+    };
     struct PendingPick {
         PickRequest request;
         std::vector<Uuid> entities; // of that same frame: GPU instance index -> entity
     };
 
     void createPipelineLayout();
-    gpu::UniquePipeline createPipeline(bool transparency) const;
+    gpu::UniquePipeline createPipeline(std::size_t variant) const;
+    void createSamplers();
     void createRenderImages();
     void writeDescriptors();
 
@@ -133,6 +145,7 @@ private:
     bool updateChunks(const SceneView& view); // true if the chunk tables have to change
     void updateTables(const SceneView& view, bool chunksChanged);
     void updateInstances(const SceneView& view, gpu::Scene& scene);
+    void updateTextures(const SceneView& view);
     void uploadNow();
     void recordUploads(VkCommandBuffer cmd, uint32_t frameSlot);
 
@@ -147,9 +160,9 @@ private:
     gpu::UniquePipelineLayout pipelineLayout_;
     gpu::UniqueDescriptorPool descriptorPool_;
     VkDescriptorSet set_ = VK_NULL_HANDLE;
-    // [1] can follow rays through transparent materials. Made when a scene first needs it, because
-    // [0] is faster (design v2 7).
-    std::array<gpu::UniquePipeline, 2> pipelines_;
+    // Bit 0: can follow rays through transparent materials (design v2 7). Bit 1: reflections. Each is made when it is
+    // first needed, because the ones that can do less are faster.
+    std::array<gpu::UniquePipeline, 4> pipelines_;
 
     gpu::Image sceneImage_, accumulation_;
 
@@ -168,6 +181,10 @@ private:
     Mirror<uint32_t> tables_;
     Mirror<gpu::Material> materials_;
     Mirror<gpu::Node> nodes_;
+    std::vector<Texture> textures_; // by index in SceneView::images
+    gpu::Image white_; // for the places without a texture
+    gpu::UniqueSampler pixelated_, smooth_;
+    std::function<ImageRgba8(std::span<const std::byte>)> decodeImage_;
     gpu::Buffer pickBuffer_;
     gpu::StagingRing staging_;
     std::vector<Write> writes_;
@@ -177,6 +194,7 @@ private:
     std::vector<Box> boxes_;          // likewise: what the tree was made from
     bool hasTransparency_ = false;    // some visible voxel is transparent
     std::string problem_;
+    bool isMemoryFull_ = false;
     CameraView lastCamera_;
 
     bool resetAccumulation_ = true;

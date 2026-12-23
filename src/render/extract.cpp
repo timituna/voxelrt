@@ -81,10 +81,20 @@ void extractLights(const entt::registry& registry, SceneView& view) {
 
 void extractMaterials(const World& world, SceneView& view) {
     view.materialsRevision = world.materialsRevision();
+    std::unordered_map<Uuid, uint32_t> images; // one more than the index
+    world.assets().images.forEach([&](AssetHandle<ImageAsset> handle, const AssetInfo& info, const ImageAsset& image) {
+        if (!image.file) return; // without it the material is plain
+        if (view.images.size() <= handle.index) view.images.resize(std::size_t(handle.index) + 1);
+        view.images[handle.index] = image.file; // indices stay below kMaxImages, see AssetTable
+        images.emplace(info.id, handle.index + 1);
+    });
     world.assets().materials.forEach([&](AssetHandle<MaterialAsset>, const AssetInfo& info, const MaterialAsset& m) {
         if (view.materials.size() <= info.number) view.materials.resize(std::size_t(info.number) + 1);
-        view.materials[info.number] = {.albedo = m.albedo, .roughness = m.roughness, .metallic = m.metallic,
-                                       .emission = m.emission, .transmission = m.transmission, .tintDistance = m.tintDistance};
+        gpu::Material& out = view.materials[info.number];
+        out = {.albedo = m.albedo, .roughness = m.roughness, .metallic = m.metallic, .emission = m.emission, .transmission = m.transmission,
+               .tintDistance = m.tintDistance, .images = {}, .imageScale = 1.0f / m.imageSize, .flags = m.filter == TextureFilter::Smooth ? gpu::kSmooth : 0u};
+        for (uint32_t side = 0; side < kSides; ++side)
+            if (const auto image = images.find(imageOn(m, Side(side))); image != images.end()) out.images[int(side / 2)] |= image->second << (16 * (side % 2));
     });
 }
 
@@ -119,11 +129,13 @@ void extractVolumes(World& world, const ViewOptions& options, SceneView& view) {
         const auto [entry, isNew] = indices.try_emplace(v.owner, static_cast<uint32_t>(view.volumes.size()));
         if (isNew) view.volumes.push_back({v.volume, world.takeDirtyChunks(v.owner)});
         const bool isDimmed = open != entt::null && !isInside(world, world.find(v.entity), open);
-        view.instances.push_back({v.entity, entry->second, v.worldFromLocal, v.isOnGrid, v.priority, isDimmed ? gpu::kDimmed : 0u});
+        view.instances.push_back({v.entity, entry->second, v.worldFromLocal, v.isOnGrid, v.priority, isDimmed ? gpu::kDimmed : 0u, v.imageOffset});
     }
     if (options.selection && !options.selection->chunks.empty()) {
+        const auto level = std::find_if(placed.begin(), placed.end(), [&](const PlacedVolume& v) { return v.entity == options.openGroup; });
+        const glm::ivec3 imageOffset = level == placed.end() ? options.selectionOrigin : options.selectionOrigin - level->origin + level->imageOffset;
         view.instances.push_back({{}, static_cast<uint32_t>(view.volumes.size()), glm::translate(glm::mat4(1.0f), glm::vec3(options.selectionOrigin)), true, ~0u,
-                                  gpu::kHighlighted});
+                                  gpu::kHighlighted, imageOffset});
         view.volumes.push_back({options.selection, std::exchange(options.selection->dirtyChunks, {})});
     }
 }

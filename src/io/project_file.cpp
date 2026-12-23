@@ -3,6 +3,7 @@
 #include "core/systems.h"
 #include "core/volume_codec.h"
 #include "core/voxel_ops.h"
+#include "io/image_io.h"
 #include "io/project_reader.h"
 
 #include <algorithm>
@@ -19,13 +20,27 @@ namespace fs = std::filesystem;
 constexpr const char* kSceneFile = "scenes/main.vxscene";
 constexpr const char* kLooseFile = "scenes/main.vxm";
 constexpr const char* kGroupsFolder = "groups";
+constexpr const char* kTexturesFolder = "textures";
 constexpr const char* kTemporarySuffix = ".new";
 
 std::string groupFile(Uuid id, const char* extension) {
     return std::format("{}/{}{}", kGroupsFolder, toString(id), extension);
 }
+std::string imageFile(Uuid id, const char* extension) {
+    return std::format("{}/{}{}", kTexturesFolder, toString(id), extension);
+}
+constexpr uint64_t kNeverChanges = 1; // for SavedFiles: an image with other contents has another id
 
 // ---- writing ------------------------------------------------------------------------------------
+
+std::vector<Uuid> imagesInUse(const World& world) { // in order, so that the file only changes when they do
+    std::vector<Uuid> images;
+    world.assets().images.forEach([&](AssetHandle<ImageAsset>, const AssetInfo& info, const ImageAsset&) {
+        if (isImageUsed(world, info.id)) images.push_back(info.id);
+    });
+    std::sort(images.begin(), images.end());
+    return images;
+}
 
 Json projectJson(const World& world, const std::string& name, const std::vector<Uuid>& definitions) {
     Json groups = Json::array();
@@ -35,8 +50,10 @@ Json projectJson(const World& world, const std::string& name, const std::vector<
     std::sort(scripts.begin(), scripts.end());
     Json scriptList = Json::array();
     for (const auto& [path, id] : scripts) scriptList.push_back({{"id", toString(id)}, {"path", path}});
+    Json images = Json::array();
+    for (const Uuid id : imagesInUse(world)) images.push_back({{"id", toString(id)}, {"name", world.assets().images.info(id)->name}});
     return {{"version", kProjectFormatVersion}, {"scriptApi", kScriptApiVersion}, {"name", name}, {"voxelSize", world.voxelSize()},
-            {"groups", groups}, {"scripts", scriptList}, {"scenes", Json::array({kSceneFile})}};
+            {"groups", groups}, {"images", images}, {"scripts", scriptList}, {"scenes", Json::array({kSceneFile})}};
 }
 
 Json materialsJson(const World& world) {
@@ -74,7 +91,7 @@ Json groupJson(const World& world, Uuid id) {
     Json children = Json::array();
     for (const EntityRecord& record : group.children) children.push_back(entityJson(record));
     return {{"version", kProjectFormatVersion}, {"name", world.assets().groups.info(id)->name},
-            {"savedAsBlueprint", group.savedAsBlueprint}, {"components", componentsJson(group.components)}, {"children", std::move(children)}};
+            {"savedAsBlueprint", group.savedAsBlueprint}, {"imageOffset", {group.imageOffset.x, group.imageOffset.y, group.imageOffset.z}}, {"components", componentsJson(group.components)}, {"children", std::move(children)}};
 }
 
 // ---- reading ------------------------------------------------------------------------------------
@@ -85,7 +102,9 @@ public:
 
     void run(const Json& project) {
         readSettings(project);
+        readImages(project);
         readMaterials(true);
+        removeUnusedImages();
         readScripts(project);
 
         const Json* groups = arrayIn(project, "groups");
@@ -106,10 +125,36 @@ public:
         createEntities({}, *list);
         if (!out_.warnings.empty()) readUnlistedGroups();
         keepLostGroups();
-        out_.saved.keepGroups = !out_.warnings.empty();
+        out_.saved.keepUnused = !out_.warnings.empty();
     }
 
 private:
+    void readImages(const Json& project) {
+        const Json* images = arrayIn(project, "images"); // there are none in version 3
+        if (!images) return;
+        for (const Json& entry : *images) {
+            const std::optional<Uuid> id = idIn(entry);
+            if (!id) {
+                warn("An image without a valid id was skipped.");
+                continue;
+            }
+            CreateImage command{*id, nameIn(entry, "Image"), {}};
+            std::string file = imageFile(*id, ".png"), error;
+            if (std::error_code ignored; !fs::exists(folder_ / file, ignored)) file = imageFile(*id, ".jpg");
+            try {
+                command.image = imageFrom(readFile(folder_ / file));
+                out_.saved.states[file] = kNeverChanges;
+            } catch (const std::runtime_error& failure) { // a placeholder: references and files stay as they are
+                warn(std::format("The image \"{}\" is missing or damaged, and materials that have it are plain. {}: {}.", command.name, file, failure.what()));
+            }
+            if (!apply(command, &error)) warn(std::format("The image \"{}\" was left out: {}.", command.name, error));
+        }
+    }
+    void removeUnusedImages() {
+        std::vector<Uuid> all;
+        world_.assets().images.forEach([&](AssetHandle<ImageAsset>, const AssetInfo& info, const ImageAsset&) { all.push_back(info.id); });
+        for (const Uuid id : all) apply(DestroyImage{id}); // refused if a material has it
+    }
     void readScripts(const Json& project) {
         const Json* scripts = arrayIn(project, "scripts"); // there are none in version 3
         if (!scripts) return;
@@ -187,6 +232,9 @@ private:
         const std::string name = nameIn(root, "Group");
         const auto saved = root.find("savedAsBlueprint");
         CreateDefinition definition{id, name, nullptr, {}, saved != root.end() && saved->is_boolean() && saved->get<bool>()};
+        if (const Json* offset = arrayIn(root, "imageOffset"); offset && offset->size() == 3)
+            for (int i = 0; i < 3; ++i)
+                if (const Json& value = (*offset)[std::size_t(i)]; value.is_number_integer() && std::abs(value.get<double>()) < 1e6) definition.imageOffset[i] = value.get<int>();
 
         if (const auto own = root.find("components"); own != root.end() && own->is_object()) {
             definition.components = readComponents(*own, [](const std::string&, const Json&) { return false; });
@@ -316,7 +364,7 @@ void keepOldProject(const fs::path& folder) {
     const fs::path unfinished = fs::path(backup).concat(kTemporarySuffix);
     fs::remove_all(unfinished);
     fs::create_directories(unfinished);
-    for (const char* part : {kProjectFileName, kMaterialsFile, "scenes", "models"})
+    for (const char* part : {kProjectFileName, kMaterialsFile, "scenes", kGroupsFolder, "models"})
         if (fs::exists(folder / part)) fs::copy(folder / part, unfinished / part, fs::copy_options::recursive);
     fs::rename(unfinished, backup);
 }
@@ -338,7 +386,10 @@ bool isUnreadable(const fs::path& file) {
 
 void saveProject(const fs::path& folder, const World& world, const std::string& name, SavedFiles& saved, Storage& storage) {
     std::error_code error;
-    for (const fs::path& directory : {folder, folder / kGroupsFolder, folder / "scenes"}) {
+    const std::vector<Uuid> images = imagesInUse(world);
+    std::vector<fs::path> directories{folder, folder / kGroupsFolder, folder / "scenes"};
+    if (!images.empty()) directories.push_back(folder / kTexturesFolder);
+    for (const fs::path& directory : directories) {
         fs::create_directories(directory, error);
         if (error) throw std::runtime_error(std::format("cannot create {}: {}", directory.string(), error.message()));
     }
@@ -350,7 +401,7 @@ void saveProject(const fs::path& folder, const World& world, const std::string& 
     }
 
     std::vector<std::string> written; // final names, relative; still under their temporary names
-    SavedFiles nowSaved{.states = {}, .keepGroups = saved.keepGroups};
+    SavedFiles nowSaved{.states = {}, .keepUnused = saved.keepUnused};
     const auto write = [&](const std::string& file, uint64_t state, const auto& contents) {
         nowSaved.states[file] = state;
         const auto known = saved.states.find(file);
@@ -367,15 +418,16 @@ void saveProject(const fs::path& folder, const World& world, const std::string& 
         write(file, std::hash<std::string>{}(text), [&] { return bytesOf(text); });
     };
     const std::vector<Uuid> definitions = definitionsInUse(world);
-    std::set<std::string> groupFiles;
     try {
         for (const Uuid id : definitions) {
             const std::string json = groupFile(id, ".json"), voxels = groupFile(id, ".vxm");
-            groupFiles.insert({json, voxels});
             if (world.assets().groups.info(id)->missing) continue; // whatever is on disk stays there
             writeVolume(voxels, *world.volume(id));
             writeText(json, groupJson(world, id));
         }
+        for (const Uuid id : images)
+            if (const auto& bytes = world.assets().images.get(id)->file) // otherwise whatever is on disk stays there
+                write(imageFile(id, imageExtension(*bytes)), kNeverChanges, [&] { return std::span<const std::byte>(*bytes); });
         writeText(kMaterialsFile, materialsJson(world));
         writeVolume(kLooseFile, world.looseVoxels());
         writeText(kSceneFile, sceneJson(world));
@@ -392,17 +444,22 @@ void saveProject(const fs::path& folder, const World& world, const std::string& 
     for (const std::string& file : written) storage.rename((folder / file).concat(kTemporarySuffix), folder / file);
     saved = std::move(nowSaved);
 
-    // Groups that no longer belong to the project, and what older versions wrote. Files with other names are
+    // Groups and images that no longer belong to the project, and what older versions wrote. Files with other names are
     // not ours.
     std::vector<fs::path> leftovers;
-    for (const std::string directory : {kGroupsFolder, "models"}) {
-        if (directory == kGroupsFolder && saved.keepGroups) continue;
+    const auto addLeftovers = [&](const char* directory, std::initializer_list<const char*> extensions, const std::vector<Uuid>& used) {
         for (const fs::directory_entry& entry : fs::directory_iterator(folder / directory, error)) {
             const fs::path& path = entry.path();
-            const bool isOurs = (path.extension() == ".vxm" || path.extension() == ".json") && parseUuid(path.stem().string());
-            if (isOurs && !groupFiles.contains(std::format("{}/{}", directory, path.filename().string()))) leftovers.push_back(path);
+            const std::optional<Uuid> id = parseUuid(path.stem().string());
+            const bool isOurs = id && std::find(extensions.begin(), extensions.end(), path.extension()) != extensions.end();
+            if (isOurs && std::find(used.begin(), used.end(), *id) == used.end()) leftovers.push_back(path);
         }
+    };
+    if (!saved.keepUnused) {
+        addLeftovers(kGroupsFolder, {".vxm", ".json"}, definitions);
+        addLeftovers(kTexturesFolder, {".png", ".jpg"}, images);
     }
+    addLeftovers("models", {".vxm", ".json"}, {});
     for (const fs::path& path : leftovers) storage.remove(path);
     fs::remove(folder / "models", error); // only if nothing is left in it
 }

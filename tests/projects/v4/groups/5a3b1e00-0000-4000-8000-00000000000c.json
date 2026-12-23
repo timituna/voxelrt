@@ -2,6 +2,11 @@
   "version": 4,
   "name": "Blueprint",
   "savedAsBlueprint": true,
+  "imageOffset": [
+    0,
+    0,
+    0
+  ],
   "components": {
     "Collision": {
       "solid": false

@@ -56,6 +56,7 @@ struct Converter {
     static ScriptValue get(bool v) { return v; }
     static ScriptValue get(uint32_t v, Range = {}) { return v; }
     static ScriptValue get(int32_t v, Range = {}) { return v; }
+    static ScriptValue get(uint32_t v, OneOf) { return v; }
     static ScriptValue get(float v, Range = {}) { return v; }
     static ScriptValue get(float v, Angle) { return double(std::round(glm::degrees(v) * 1e4f)) / 1e4; } // 30, not 30.000002
     static ScriptValue get(const std::string& v) { return v; }
@@ -73,6 +74,12 @@ struct Converter {
         const double number = numberFrom(name, value, range.min, range.max);
         if (number != std::floor(number)) throw ScriptError(std::format("{} must be a whole number", name));
         v = Int(number);
+    }
+    static void set(std::string_view name, uint32_t& v, const ScriptValue& value, OneOf choices) {
+        if (!value.as<double>()) throw wrongType(name, ApiType::Number, value);
+        for (const uint32_t choice : choices.values)
+            if (*value.as<double>() == double(choice)) return void(v = choice);
+        throw ScriptError(std::format("{} must be {}, not {:.6g}", name, limits(choices), *value.as<double>()));
     }
     static void set(std::string_view name, float& v, const ScriptValue& value, Range range = {-1e9f, 1e9f}) {
         v = std::clamp(float(numberFrom(name, value, range.min, range.max)), range.min, range.max);
@@ -108,6 +115,12 @@ struct Converter {
     static std::string limits() { return {}; }
     static std::string limits(Range range) { return std::format("{:.6g} to {:.6g}", range.min, range.max); }
     static std::string limits(Angle range) { return std::format("{:.4g} to {:.4g} degrees", glm::degrees(range.min), glm::degrees(range.max)); }
+    static std::string limits(OneOf choices) {
+        std::string all;
+        for (std::size_t i = 0; i < choices.values.size(); ++i)
+            all += std::format("{}{}", i == 0 ? "" : i + 1 == choices.values.size() ? " or " : ", ", choices.values[i]);
+        return all;
+    }
     static std::string limits(Color) { return "red, green and blue, 0 to 1 each"; }
     static std::string limits(ObjectRef) { return "or nothing"; }
     static std::string limits(Choices choices) {
@@ -263,7 +276,8 @@ std::string_view fieldDescription(std::string_view component, std::string_view f
                        {"important", "used before all others when there are more lights than the graphics settings allow"}}},
         {"environment", {{"sky_top", "colour of the sky"}, {"sky_bottom", "colour at the horizon"}, {"ambient", "light that comes from everywhere"}}},
         {"collision", {{"solid", "characters collide with it"}}},
-        {"graphics", {{"resolution", "a change takes a moment"}, {"reflections", "a change can take a moment the first time"},
+        {"graphics", {{"resolution", "a change takes a moment"}, {"samples_per_pixel", "in every frame; safe to change during action"},
+                      {"reflections", "a change can take a moment the first time"},
                       {"max_steps", "how far rays go; safe to change during action"},
                       {"max_transparent_surfaces", "that one ray passes; safe to change during action"},
                       {"max_lights", "that are used at the same time; safe to change during action"}}},

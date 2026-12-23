@@ -62,7 +62,7 @@ inline void withGpu(const std::function<void(gpu::Context&)>& body, gpu::Validat
 class Session {
 public:
     Session(gpu::Context& context, VkExtent2D extent)
-        : context_(context), renderer_(context, {.shaderDir = kShaderDir, .extent = extent}), frames_(context), timer_(context) {}
+        : context_(context), renderer_(context, {.shaderDir = kShaderDir, .extent = extent, .decodeImage = io::decodeImage}), frames_(context), timer_(context) {}
     ~Session() { context_.waitIdle(); }
 
     render::Renderer& renderer() { return renderer_; }

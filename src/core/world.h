@@ -26,6 +26,7 @@ struct GroupDefinition { // the contents of a group (ADR-0034): the scene has th
     std::vector<AnyComponent> components; // of the group itself: see belongsToContents(). In AnyComponent order
     bool savedAsBlueprint = false;
     uint64_t structure = 0; // changes with the children and the components
+    glm::ivec3 imageOffset{0}; // from its cells to those that place the images of materials: grouping does not move them
 };
 struct ScriptFile {}; // its name is its path below scripts/. The text is read when it is needed
 
@@ -33,6 +34,7 @@ struct Assets {
     AssetTable<GroupDefinition> groups; // when nothing uses one any more, UndoStack takes it out
     AssetTable<MaterialAsset> materials;
     AssetTable<ScriptFile> scripts;
+    AssetTable<ImageAsset> images; // like the groups: UndoStack takes out those that no material uses any more
 };
 
 // Everything that is shown, depth first in the order of the Scene panel: later ones are drawn over earlier
@@ -117,6 +119,9 @@ private:
     ApplyResult applyOne(const SetComponent& c);
     ApplyResult applyOne(const RemoveComponent& c);
     ApplyResult applyOne(const EditVolume& c);
+    ApplyResult applyOne(const CreateImage& c);
+    ApplyResult applyOne(const DestroyImage& c);
+    std::string checkMaterial(const MaterialAsset& value) const;
     ApplyResult applyOne(const CreateDefinition& c);
     ApplyResult applyOne(const DestroyDefinition& c);
     ApplyResult applyOne(const SaveBlueprint& c);
@@ -194,6 +199,7 @@ EditVolume voxelEdit(const World& world, Uuid owner, std::span<const VoxelRun> r
 
 // Whether an object or a definition of the project has this script.
 bool isScriptUsed(const World& world, Uuid script);
+bool isImageUsed(const World& world, Uuid image); // by a material, even if its layout does not show it
 
 // How many voxels of the project have this material.
 uint64_t voxelsWith(const World& world, MaterialNumber material);

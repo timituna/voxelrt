@@ -53,6 +53,8 @@ public:
     void operator()(const char* name, uint32_t& value);
     void operator()(const char* name, uint32_t& value, Range range);
     void operator()(const char* name, Uuid& value, AssetRef);
+    void operator()(const char*, Uuid&, ImageRef) {} // the materials panel draws these
+    void operator()(const char* name, uint32_t& value, OneOf choices);
     void operator()(const char*, std::vector<ScriptUse>&) {} // the inspector draws these, see script_editor.cpp
 
     // For fields that no visit() list describes.

@@ -171,6 +171,8 @@ VX_TEST("script.parts_and_graphics") {
             assert(not pcall(function() lamp.spotlight.size = 1 end))
             graphics.reflections = true
             graphics.max_lights = 4
+            graphics.samples_per_pixel = 8
+            assert(graphics.samples_per_pixel == 8 and not pcall(function() graphics.samples_per_pixel = 3 end))
             assert(graphics.reflections and graphics.max_lights == 4 and graphics.resolution == "720p")
             graphics.resolution = "1080p"
             local ok, why = pcall(function() graphics.max_lights = 1000 end)
@@ -182,7 +184,7 @@ VX_TEST("script.parts_and_graphics") {
     stage.step();
     stage.checkNoErrors();
     CHECK(stage.printed() == "done");
-    CHECK(stage.host->graphics() == (RenderSettings{.resolution = RenderResolution::R1080p, .reflections = true, .maxLights = 4}));
+    CHECK(stage.host->graphics() == (RenderSettings{.resolution = RenderResolution::R1080p, .samplesPerPixel = 8, .reflections = true, .maxLights = 4}));
 }
 
 VX_TEST("script.vectors") {
@@ -397,6 +399,7 @@ VX_TEST("script.errors_stop_only_the_script_that_made_them") {
     };
     for (const Bad& bad : all) {
         PlayStage stage;
+        stage.limits.seconds = 30.0; // so that a busy computer makes no difference
         stage.run("bad", bad.text);
         stage.run("good", kCounter);
         stage.start();

@@ -29,6 +29,15 @@ struct Skipped : std::runtime_error { // e.g. no Vulkan device on this machine
     throw Failure(std::format("{}:{}: {}", file, line, what));
 }
 
+template <class Exception, class F> bool throws(F&& f) {
+    try {
+        f();
+    } catch (const Exception&) {
+        return true;
+    }
+    return false;
+}
+
 } // namespace vxtest
 
 #define VX_CONCAT2(a, b) a##b

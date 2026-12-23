@@ -40,6 +40,10 @@ struct FieldValidator {
     void operator()(const char*, uint32_t) {}
     void operator()(const char*, bool) {}
     void operator()(const char*, Uuid, AssetRef) {}
+    void operator()(const char*, Uuid, ImageRef) {}
+    template <class E> void operator()(const char* field, const E& value, Choices choices) {
+        if (std::size_t(value) >= choices.names.size()) reject(field, "is not one of the choices");
+    }
     void operator()(const char* field, const std::vector<ScriptUse>& list) {
         const auto isFinite = [](const PropertyValue& value) {
             if (const double* number = std::get_if<double>(&value)) return std::isfinite(*number);
@@ -430,6 +434,7 @@ ApplyResult World::applyOne(const CreateDefinition& c) {
     group.components = c.components;
     sortComponents(group.components);
     group.savedAsBlueprint = c.savedAsBlueprint;
+    group.imageOffset = c.imageOffset;
     group.voxels.identity = newIdentity();
     group.voxels.revision = ++revision_;
     mixedChunks_ += countMixed(group.voxels);
@@ -451,7 +456,7 @@ ApplyResult World::applyOne(const DestroyDefinition& c) {
     if (isUsed) return fail("DestroyDefinition: groups still use it");
     GroupDefinition& group = *assets_.groups.get(handle);
     CreateDefinition inverse{c.id, info->name, info->missing ? nullptr : encodeVolume(group.voxels), std::move(group.children), group.savedAsBlueprint,
-                             std::move(group.components)};
+                             std::move(group.components), group.imageOffset};
     mixedChunks_ -= countMixed(group.voxels);
     assets_.groups.destroy(handle);
     structure_ = ++revision_;
@@ -466,14 +471,14 @@ ApplyResult World::applyOne(const SaveBlueprint& c) {
 
 // ---- materials and project ----------------------------------------------------------------------
 
-namespace {
-std::string checkMaterial(const MaterialAsset& value) {
+std::string World::checkMaterial(const MaterialAsset& value) const {
     FieldValidator fields;
     MaterialAsset copy = value;
     visit(copy, fields);
+    if (fields.error.empty() && std::any_of(value.images.begin(), value.images.end(), [&](Uuid id) { return !id.isNull() && !assets_.images.find(id).isValid(); }))
+        return "one of its images does not exist";
     return fields.error;
 }
-} // namespace
 
 Uuid World::materialId(MaterialNumber number) const {
     return number < materialIds_.size() ? materialIds_[number] : Uuid{};
@@ -529,6 +534,28 @@ ApplyResult World::applyOne(const SetMaterial& c) {
     return done(SetMaterial{c.id, std::exchange(*material, c.value)});
 }
 
+ApplyResult World::applyOne(const CreateImage& c) {
+    if (c.id.isNull()) return fail("CreateImage: the id is null");
+    if (assets_.images.find(c.id).isValid()) return fail("CreateImage: the id is already in use");
+    if (assets_.images.count() >= kMaxImages) return fail(std::format("a project can have at most {} different images", kMaxImages));
+    if (c.image.file && (c.image.size.x == 0 || c.image.size.y == 0 || c.image.size.x > kMaxImageSize || c.image.size.y > kMaxImageSize))
+        return fail(std::format("an image can have at most {0} x {0} pixels, not {1} x {2}", kMaxImageSize, c.image.size.x, c.image.size.y));
+    materialsRevision_ = ++revision_;
+    assets_.images.create(c.image, {.id = c.id, .name = c.name, .missing = !c.image.file});
+    return done(DestroyImage{c.id});
+}
+
+ApplyResult World::applyOne(const DestroyImage& c) {
+    const AssetHandle<ImageAsset> handle = assets_.images.find(c.id);
+    const AssetInfo* info = assets_.images.info(handle);
+    if (!info) return fail("DestroyImage: the image does not exist");
+    if (isImageUsed(*this, c.id)) return fail("DestroyImage: materials still have the image");
+    CreateImage inverse{c.id, info->name, *assets_.images.get(handle)};
+    assets_.images.destroy(handle);
+    materialsRevision_ = ++revision_;
+    return done(std::move(inverse));
+}
+
 ApplyResult World::applyOne(const RenameAsset& c) {
     AssetInfo* info = assets_.groups.info(assets_.groups.find(c.id));
     if (!info) info = assets_.materials.info(assets_.materials.find(c.id));
@@ -578,11 +605,12 @@ std::unique_ptr<World> World::playCopy() const {
 
     copy->assets_.materials.destroy(copy->assets_.materials.find(kDefaultMaterial));
     assets_.materials.forEach([&](AssetHandle<MaterialAsset>, const AssetInfo& info, const MaterialAsset& m) { copy->assets_.materials.create(m, info); });
+    assets_.images.forEach([&](AssetHandle<ImageAsset>, const AssetInfo& info, const ImageAsset& image) { copy->assets_.images.create(image, info); });
     copy->materialIds_ = materialIds_;
     copy->numbersUsed_ = numbersUsed_;
     assets_.scripts.forEach([&](AssetHandle<ScriptFile>, const AssetInfo& info, const ScriptFile& s) { copy->assets_.scripts.create(s, info); });
     assets_.groups.forEach([&](AssetHandle<GroupDefinition>, const AssetInfo& info, const GroupDefinition& group) {
-        copy->assets_.groups.create({share(group.voxels), group.children, group.components, group.savedAsBlueprint, group.structure}, info);
+        copy->assets_.groups.create({share(group.voxels), group.children, group.components, group.savedAsBlueprint, group.structure, group.imageOffset}, info);
     });
 
     const auto takeOver = [&](Entity from, Entity to) {
@@ -653,6 +681,14 @@ EntityKey keyOf(const World& world, Entity entity, std::size_t componentType) {
     const GroupRef* ref = world.registry().try_get<GroupRef>(entity);
     if (ref && !world.isPlayCopy() && belongsToContents(componentType)) return {ref->definition, ref->definition};
     return keyOf(world.registry(), entity);
+}
+
+bool isImageUsed(const World& world, Uuid image) {
+    bool isUsed = false;
+    world.assets().materials.forEach([&](AssetHandle<MaterialAsset>, const AssetInfo&, const MaterialAsset& material) {
+        isUsed |= std::find(material.images.begin(), material.images.end(), image) != material.images.end();
+    });
+    return isUsed;
 }
 
 bool isScriptUsed(const World& world, Uuid script) {

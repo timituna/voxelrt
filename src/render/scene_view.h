@@ -5,7 +5,9 @@
 #include "core/uuid.h"
 #include "core/voxel_volume.h"
 
+#include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace vx::render {
@@ -36,6 +38,7 @@ struct InstanceView { // one visible group, the loose voxels, or the selected on
     bool isOnGrid = true; // it is not turned, and stands on whole voxels
     uint32_t priority = 0; // the highest is seen where several have a voxel in the same cell
     uint32_t flags = 0;    // gpu::kDimmed, gpu::kHighlighted
+    glm::ivec3 imageOffset{0}; // see gpu::VolumeInstance
 };
 
 // What the editor adds to the picture. Headless images never have it (design v2.5 3.3, 7.3).
@@ -54,6 +57,7 @@ struct SceneView {
     std::vector<InstanceView> instances;  // at most gpu::kMaxInstances
     uint32_t instancesLeftOut = 0;        // beyond that limit
     std::vector<gpu::Material> materials; // by number; [0] is unused
+    std::vector<std::shared_ptr<const std::vector<std::byte>>> images; // the files that the materials name by index; null = none
     uint64_t materialsRevision = 0;       // changes with them
     bool spreadUploads = false;           // many changed chunks may arrive over several frames (design v3 5.3)
 };

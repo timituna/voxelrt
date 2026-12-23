@@ -133,6 +133,9 @@ void Editor::onFolderChosen(std::string path) {
     state_->openPath = std::move(path);
 }
 
+void Editor::onImageChosen(std::string path) {
+    state_->image.path = std::move(path);
+}
 void Editor::onVoxFileChosen(std::string path) {
     state_->importPath = std::move(path);
 }
