@@ -168,6 +168,60 @@
       }
     },
     {
+      "id": "5a3b1e00-0000-4000-8000-00000000001d",
+      "components": {
+        "Name": {
+          "value": "Spray"
+        },
+        "Transform": {
+          "position": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "ParticleEmitter": {
+          "source": "Shore",
+          "boxSize": [
+            20.0,
+            20.0,
+            20.0
+          ],
+          "water": "5a3b1e00-0000-4000-8000-00000000001c",
+          "emitting": true,
+          "rate": 1.5,
+          "burst": 7,
+          "lifetime": 2.0,
+          "size": 1.0,
+          "speed": 40.0,
+          "direction": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "spread": 0.5,
+          "gravity": -0.25,
+          "startColor": [
+            0.5,
+            0.25,
+            1.0
+          ],
+          "endColor": [
+            0.6000000238418579,
+            0.6000000238418579,
+            0.6000000238418579
+          ],
+          "contact": "Stop"
+        }
+      }
+    },
+    {
       "id": "5a3b1e00-0000-4000-8000-00000000001b",
       "components": {
         "Name": {

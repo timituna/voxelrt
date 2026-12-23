@@ -2,6 +2,7 @@
 add_library(vx_play STATIC
     character.cpp
     follow_camera.cpp
+    particles.cpp
     play_world.cpp
     shore.cpp
     simulation.cpp

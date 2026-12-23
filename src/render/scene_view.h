@@ -2,6 +2,7 @@
 #pragma once
 
 #include "core/gpu_shared.h"
+#include "core/particle.h"
 #include "core/uuid.h"
 #include "core/voxel_volume.h"
 #include "core/water.h"
@@ -9,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <vector>
 
 namespace vx::render {
@@ -49,11 +51,13 @@ struct WaterView { // the water of one entity
     uint32_t flags = 0; // gpu::kDimmed
 };
 
-// What the editor adds to the picture. Headless images never have it (design v2.5 3.3, 7.3).
 struct ViewOptions {
+    // What the editor adds to the picture. Headless images never have it (design v2.5 3.3, 7.3).
     Uuid openGroup; // it and everything in it is seen first, and the rest is dimmed; null = no group is open
     VoxelVolume* selection = nullptr; // drawn over everything else, highlighted. Not const: its dirty chunks are taken
     glm::ivec3 selectionOrigin{0};
+    // What the simulation has made (design v3 9). Valid until the view is drawn.
+    std::span<const VisibleParticle> particles = {};
 };
 
 struct SceneView {
@@ -65,6 +69,8 @@ struct SceneView {
     std::vector<InstanceView> instances;  // at most gpu::kMaxInstances
     uint32_t instancesLeftOut = 0;        // beyond that limit
     std::vector<WaterView> waters;        // together with the instances not more than that, either
+    std::span<const VisibleParticle> particles; // at most kMostParticles
+    bool mayHaveParticles = false;        // something can make them, so the renderer gets ready in time
     std::vector<gpu::Material> materials; // by number; [0] is unused
     std::vector<std::shared_ptr<const std::vector<std::byte>>> images; // the files that the materials name by index; null = none
     uint64_t materialsRevision = 0;       // changes with them

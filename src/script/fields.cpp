@@ -207,6 +207,7 @@ constexpr Known kKnown[] = {
     {componentIndex<Character>(), "character", "On groups that walk around. The engine handles gravity, walls, steps and moving platforms."},
     {componentIndex<FollowCamera>(), "followcamera", "On cameras that stay with an object. The action \"look\" turns them while they are the active camera."},
     {componentIndex<Water>(), "water", "On water. Every setting can change while the scene runs, for example to begin a storm."},
+    {componentIndex<ParticleEmitter>(), "particles", "On whatever makes particles: small coloured cubes for smoke, sparks or spray. At most 16384 of them exist at once."},
 };
 
 } // namespace
@@ -316,6 +317,13 @@ std::string_view fieldDescription(std::string_view component, std::string_view f
                    {"wave2_height", "of the second wave"}, {"wave2_length", "likewise"}, {"wave2_speed", "likewise"}, {"wave2_direction", "likewise"},
                    {"wave3_height", "of the third wave"}, {"wave3_length", "likewise"}, {"wave3_speed", "likewise"}, {"wave3_direction", "likewise"},
                    {"wave4_height", "of the fourth wave"}, {"wave4_length", "likewise"}, {"wave4_speed", "likewise"}, {"wave4_direction", "likewise"}}},
+        {"particles", {{"source", "where they begin: at the object, in a box around it, or where waves of some water meet the land"},
+                       {"box_size", "of the box, in voxels"}, {"water", "whose shore it is; nothing: that of all water"}, {"emitting", "whether new ones appear; the others live on"},
+                       {"rate", "how many per second; from the shore, how many for each contact of a wave"}, {"burst", "how many appear at once when it begins"},
+                       {"lifetime", "in seconds"}, {"size", "of the cubes, in voxels"}, {"speed", "at the beginning, in voxels per second. From the shore, the speed of the rising water is added"},
+                       {"direction", "in which they fly, as the object sees it"}, {"spread", "how far they stray from that direction"},
+                       {"gravity", "1: they fall like everything else, 0: not at all, -1: upwards"}, {"start_color", "when they appear"}, {"end_color", "at the end of their life"},
+                       {"contact", "what happens at voxels. What disappears also does so when it falls into water"}}},
         {"graphics", {{"resolution", "a change takes a moment"}, {"samples_per_pixel", "in every frame; safe to change during action"},
                       {"reflections", "a change can take a moment the first time"},
                       {"max_steps", "how far rays go; safe to change during action"},

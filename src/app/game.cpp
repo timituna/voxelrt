@@ -17,7 +17,7 @@ Game::Game(const World& edited, Desc desc)
                     },
                     .limits = desc.limits,
                     .seed = desc.seed}),
-      simulation_(play_) {
+      simulation_(play_, desc.seed) {
     host_.graphics() = desc.graphics;
 }
 

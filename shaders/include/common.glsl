@@ -23,6 +23,7 @@ layout(constant_id = 1) const bool REFLECTIONS = false;   // --reflections: one 
 
 layout(constant_id = 2) const bool TRANSPARENCY = false;  // set while something transparent is in the scene
 layout(constant_id = 3) const bool WATER = false;         // likewise for water
+layout(constant_id = 4) const bool PARTICLES = false;     // likewise for something that makes particles
 
 // What a ray travels through, besides the number of a transparent material:
 const uint kAir = 0xFFFFFFFFu;
@@ -49,7 +50,9 @@ struct Hit {
 };
 
 Material materialOf(Hit hit) {
-    return materials[hit.material];
+    if (!PARTICLES || hit.material != kParticle) return materials[hit.material];
+    const vec3 color = vec3(hit.instance & 1023u, (hit.instance >> 10) & 1023u, hit.instance >> 20) / 1023.0;
+    return Material(color * color, 0.9, 0.0, 0.0, 0.0, 1.0, uvec3(0u), 1.0, 0u);
 }
 
 // The share of the light that a surface lets through. Metals let nothing through.

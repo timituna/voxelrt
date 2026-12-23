@@ -1363,6 +1363,21 @@ VX_TEST("editor.water_is_selected_and_reached_through") { // design v3 8.1
     CHECK(!s.output.previewWaves);
 }
 
+VX_TEST("editor.emitters_have_an_icon") { // design v3 9
+    ToolSession s;
+    const Uuid emitter = addEntity(s.world, "Smoke", {at({8, 5, 9}), ParticleEmitter{.source = ParticleSource::Box}});
+    s.updateAndDraw();
+    s.clickAt({8, 5, 9});
+    CHECK(s.isOnlySelected(emitter));
+    s.dragArrow({8, 5, 9}, 3.3f); // it goes anywhere, not only to whole voxels
+    CHECK_MSG(std::abs(s.positionOf(emitter).x - 11.3f) < 0.3f, "{}", s.positionOf(emitter).x);
+    // It can be in a group, or belong to one.
+    CHECK(isUseful(componentIndex<ParticleEmitter>(), true, false) && isUseful(componentIndex<ParticleEmitter>(), false, false));
+    s.press(ImGuiKey_G, {ImGuiMod_Ctrl});
+    CHECK(s.world.find(emitter) == entt::null && s.state().selection.entities.size() == 1);
+    s.undoAll();
+}
+
 VX_TEST("editor.the_world_ends_somewhere") {
     ToolSession s;
     mustApply(s.world, SetComponent{s.crate, at({kWorldHi.x - 4, -4, -12})});

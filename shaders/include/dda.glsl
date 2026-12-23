@@ -153,6 +153,7 @@ bool traceVolume(Node node, GridRay ray, float tMax, uint medium, out GridHit hi
 }
 
 #include "water.glsl"
+#include "particles.glsl"
 
 bool traceInstance(Node node, GridRay ray, float tMax, uint medium, out GridHit hit, out Leave leave) {
     if (WATER && (instances[node.instance].flags & kWater) != 0u) return traceWater(node, ray, tMax, medium, hit, leave);
@@ -213,6 +214,19 @@ bool traceScene(Ray ray, float tMax, uint medium, out Hit hit, out Leave leave) 
         hit.material = candidate.material;
         hit.cell = candidate.cell;
         hit.localNormal = candidate.normal;
+    }
+    if (PARTICLES && seesParticles) {
+        vec3 normal;
+        uint color;
+        if (traceParticles(r, hit.t, normal, color)) {
+            hit.instance = color;
+            hit.material = kParticle;
+            hit.cell = ivec3(0);
+            hit.normal = hit.localNormal = normal;
+            hit.position = ray.origin + hit.t * ray.dir;
+            hit.rayOrigin = hit.position + normal * surfaceBias(hit.position, ray.origin);
+            return true;
+        }
     }
     if (hit.instance == kNone) return false;
 

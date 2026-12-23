@@ -192,6 +192,22 @@ public:
             }
         }
     }
+    // Where selected emitters make particles, and where these go.
+    void drawEmitters(ImDrawList& list) const {
+        const entt::registry& registry = c_.world.registry();
+        for (const Uuid id : c_.state.selection.entities) {
+            const Entity entity = c_.world.find(id);
+            if (entity == entt::null || !registry.all_of<ParticleEmitter, WorldTransform>(entity)) continue;
+            const ParticleEmitter& emitter = registry.get<ParticleEmitter>(entity);
+            if (emitter.source == ParticleSource::Shore) continue;
+            const glm::mat4& pose = registry.get<WorldTransform>(entity).worldFromLocal;
+            constexpr ImU32 kEmitterColor = IM_COL32(150, 230, 170, 220);
+            if (emitter.source == ParticleSource::Box) image_.box(list, -glm::abs(emitter.boxSize) * 0.5f, glm::abs(emitter.boxSize) * 0.5f, kEmitterColor, 1.5f, pose);
+            const float length = glm::length(emitter.direction);
+            const glm::vec3 direction = length > 1e-6f ? glm::mat3(pose) * emitter.direction / length : glm::vec3(0, 1, 0), from(pose[3]);
+            image_.line(list, from, from + direction * std::clamp(emitter.speed * 0.25f, 3.0f, 30.0f), kEmitterColor, 2.0f);
+        }
+    }
     void drawInPlay(ImDrawList& list) const {
         const entt::registry& registry = c_.world.registry();
         if (c_.frame.play == PlayState::Paused) forEachIcon([&](Uuid id, ImVec2 at) { drawIcon(list, at, c_.world.find(id), c_.state.selection.contains(id)); });
@@ -199,6 +215,7 @@ public:
         drawCones(list);
         drawCharacterBoxes(list);
         drawWaterAreas(list);
+        drawEmitters(list);
         const Entity selected = c_.world.find(c_.state.selection.entities[0]);
         const TreeNode* node = registry.try_get<TreeNode>(selected);
         if (!node) return;
@@ -252,7 +269,7 @@ private:
         const entt::registry& registry = c_.world.registry();
         const Entity open = level_.group.isNull() ? Entity{entt::null} : c_.world.find(level_.group);
         for (const auto [entity, id, transform] : registry.view<const PersistentId, const WorldTransform>(entt::exclude<Hidden, GroupRef>).each()) {
-            if (!registry.any_of<PointLight, SpotLight, SunLight, Camera>(entity) || id.value == image_.cameraEntity) continue;
+            if (!registry.any_of<PointLight, SpotLight, SunLight, Camera, ParticleEmitter>(entity) || id.value == image_.cameraEntity) continue;
             if (open != entt::null && !isInside(c_.world, entity, open)) continue; // out of reach
             glm::vec3 place(transform.worldFromLocal[3]);
             if (registry.all_of<SunLight>(entity)) // in the sky, where the light comes from
@@ -529,6 +546,7 @@ public:
         drawCones(list);
         drawCharacterBoxes(list);
         drawWaterAreas(list);
+        drawEmitters(list);
 
         if (!level_.group.isNull())
             if (const auto box = boundsOf(c_.world, level_.group)) image_.box(list, box->lo, box->hi, IM_COL32(110, 190, 255, 170), 1.5f);
@@ -643,6 +661,12 @@ private:
         }
         const PointLight* light = registry.try_get<PointLight>(entity);
         const SpotLight* spot = registry.try_get<SpotLight>(entity);
+        const ParticleEmitter* emitter = registry.try_get<ParticleEmitter>(entity);
+        if (emitter && !light && !spot && !registry.all_of<SunLight>(entity)) { // cubes that fly up
+            for (const ImVec2 cube : {ImVec2(-0.1f, 0.9f), {-0.9f, 0.1f}, {0.7f, 0.0f}, {-0.2f, -0.9f}})
+                list.AddRectFilled({at.x + (cube.x - 0.3f) * r, at.y + (cube.y - 0.3f) * r}, {at.x + (cube.x + 0.35f) * r, at.y + (cube.y + 0.35f) * r}, color);
+            return;
+        }
         if (light || spot) {
             const glm::vec3 shown = light ? light->color : spot->color;
             color = ImGui::ColorConvertFloat4ToU32(toImGui(shown / std::max({shown.r, shown.g, shown.b, 1e-6f})));

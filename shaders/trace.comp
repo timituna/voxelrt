@@ -65,8 +65,13 @@ void main() {
         uint rng = seedRng(uvec2(pixel));
         const Ray ray = cameraRay(pixel, size);
         vec3 seen = sampleRadiance(ray, rng, found, first);
-        if (i == 0u && uvec2(pixel) == frame.cursor) reportPick(found, first);
-        const uint flags = found ? instances[first.instance].flags : scene.dimSky * kDimmed;
+        const bool isParticle = PARTICLES && found && first.material == kParticle;
+        if (i == 0u && uvec2(pixel) == frame.cursor) {
+            Hit behind = first; // particles cannot be selected
+            const bool isBehind = isParticle ? traceScene(ray, frame.maxDistance, WATER && TRANSPARENCY ? scene.cameraMedium : kAir, behind) : found;
+            reportPick(isBehind, behind);
+        }
+        const uint flags = isParticle ? 0u : found ? instances[first.instance].flags : scene.dimSky * kDimmed;
         if ((flags & kHighlighted) != 0u) seen = highlight(seen, first, 2.0 * frame.tanHalfFovY / float(size.y));
         if ((flags & kDimmed) != 0u) seen = dimmed(seen);
         radiance += seen;

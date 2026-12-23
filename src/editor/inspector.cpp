@@ -29,7 +29,7 @@ void drawNotes(const PanelContext& c, Entity entity, std::size_t type) {
             warningText(std::format("Not used: a scene has one sun, and \"{}\" comes first. Hide that one to see this.", nameOf(registry, sun)).c_str());
     }
     const bool needsPose = type == componentIndex<Camera>() || type == componentIndex<SunLight>() || type == componentIndex<PointLight>() ||
-                           type == componentIndex<SpotLight>() || type == componentIndex<Water>();
+                           type == componentIndex<SpotLight>() || type == componentIndex<Water>() || type == componentIndex<ParticleEmitter>();
     if (needsPose && !registry.all_of<Transform>(entity)) warningText("Has no effect without a Transform.");
     if (type == componentIndex<Character>()) ImGui::TextDisabled("The box in the image is what bumps into things.\nA script makes it walk.");
     if (const FollowCamera* follow = registry.try_get<FollowCamera>(entity); follow && type == componentIndex<FollowCamera>() && follow->target.isNull())
@@ -151,6 +151,30 @@ void drawWater(const PanelContext& c, Water& water, FieldEditor& fields) {
     ImGui::SetItemTooltip("Lets the waves of all waters move while you edit. Otherwise they stand still.");
 }
 
+void drawEmitter(const PanelContext& c, ParticleEmitter& emitter, FieldEditor& fields) {
+    static const std::map<std::string, std::string, std::less<>> kHelp{
+        {"source", "Where they begin: at the object, anywhere in a box around it, or where waves meet the land"},
+        {"water", "The water whose waves count. None: all of them"},
+        {"emitting", "Whether new ones appear. Scripts can start and stop them"},
+        {"rate", "New ones per second. From the shore: for each place that a wave reaches"},
+        {"burst", "As many as this appear at once when it begins"},
+        {"lifetime", "In seconds"}, {"size", "In voxels"},
+        {"speed", "At the beginning, in voxels per second. From the shore, the speed of the rising water is added"},
+        {"direction", "As the object sees it"}, {"spread", "How far they stray from the direction"},
+        {"gravity", "1: they fall like everything else. 0: they do not. Below that they rise, like smoke"},
+        {"contact", "What happens when they meet voxels. What disappears also does so when it falls into water"}};
+    FieldEditor::Unavailable unavailable;
+    if (emitter.source != ParticleSource::Box) unavailable["boxSize"] = "Only if the source is a box";
+    if (emitter.source != ParticleSource::Shore) unavailable["water"] = "Only if the source is the shore";
+    else unavailable["burst"] = "The shore has no beginning: its particles come with the waves";
+    fields.help = &kHelp;
+    fields.unavailable = &unavailable;
+    visit(emitter, fields);
+    fields.unavailable = nullptr;
+    fields.help = nullptr;
+    if (!c.isPlaying()) ImGui::TextDisabled("They appear when the scene is played.");
+}
+
 void drawComponent(const PanelContext& c, Entity entity, Uuid id, std::size_t type) {
     const entt::registry& registry = c.world.registry();
     const EntityKey key = keyOf(c.world, entity, type);
@@ -172,6 +196,7 @@ void drawComponent(const PanelContext& c, Entity entity, Uuid id, std::size_t ty
         if (transform && registry.all_of<SunLight>(entity)) sunDirection(c, entity, id, *transform, visitor);
         else if (transform && registry.all_of<Water>(entity) && !c.isPlaying()) waterPosition(*transform, visitor);
         else if (Water* water = std::get_if<Water>(&*component)) drawWater(c, *water, visitor);
+        else if (ParticleEmitter* emitter = std::get_if<ParticleEmitter>(&*component)) drawEmitter(c, *emitter, visitor);
         else if (transform && registry.all_of<GroupRef>(entity) && !c.isPlaying()) groupPosition(c, entity, id, *transform, visitor);
         else if (group) groupContents(c, id, *group);
         else if (Scripts* scripts = std::get_if<Scripts>(&*component)) visitor.changed |= drawScripts(c, entity, *scripts);

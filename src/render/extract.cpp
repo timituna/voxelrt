@@ -169,6 +169,8 @@ SceneView extract(World& world, const ViewOptions& options) {
     extractMaterials(world, view);
     extractWater(world, options, view);
     extractVolumes(world, options, view);
+    view.particles = options.particles.first(std::min(options.particles.size(), kMostParticles));
+    view.mayHaveParticles = !view.particles.empty() || !world.registry().view<const ParticleEmitter>().empty();
     return view;
 }
 

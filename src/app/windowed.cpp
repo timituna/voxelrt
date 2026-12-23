@@ -446,9 +446,10 @@ private:
 #if VX_HAS_EDITOR
             if (!game_) {
                 const editor::ViewAdditions additions = editor_.additions(session_->world());
-                options = {additions.openGroup, additions.selection, additions.selectionOrigin};
+                options = {additions.openGroup, additions.selection, additions.selectionOrigin, {}};
             }
 #endif
+            if (game_) options.particles = game_->particles();
             view = render::extract(shownWorld(), options);
             view->spreadUploads = game_ != nullptr;
             instancesLeftOut_ = view->instancesLeftOut;

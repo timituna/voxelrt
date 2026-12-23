@@ -48,6 +48,7 @@ vec3 imageColor(Material m, Hit hit, vec3 dir, float distance) {
 // The material of a surface as it is seen: with its image.
 Material seenMaterial(Hit hit, vec3 dir, float distance) {
     Material m = materialOf(hit);
+    if (PARTICLES && hit.material == kParticle) return m;
     m.albedo *= imageColor(m, hit, dir, distance);
     return m;
 }

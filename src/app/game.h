@@ -37,6 +37,7 @@ public:
     World& world() { return play_.world(); }
     const World& world() const { return play_.world(); }
     play::PlayWorld& play() { return play_; }
+    const std::vector<VisibleParticle>& particles() const { return simulation_.particles(); }
     const RenderSettings& graphics() { return host_.graphics(); }
     void setGraphics(const RenderSettings& settings) { host_.graphics() = settings; } // from the settings tab
     const std::deque<ConsoleLine>& console() const { return host_.console(); }

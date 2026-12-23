@@ -5,6 +5,7 @@
 #include "core/water.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <random>
 
@@ -90,8 +91,11 @@ VX_TEST("render.water_looks_like_voxels") {
                 session.settings.reflections = reflections;
                 const std::vector<uint8_t> water = session.image(stage.world, 1);
                 VoxelVolume shape = stage.asVoxels(); // where something else is, there is no water
-                for (const PlacedVolume& other : placedVolumes(stage.world))
-                    for (VoxelRun run : allRuns(*other.volume)) applyRuns(shape, std::vector{runAt(run.cell(), kAir, run.length)});
+                for (const PlacedVolume& other : placedVolumes(stage.world)) {
+                    std::vector<VoxelRun> taken = allRuns(*other.volume);
+                    for (VoxelRun& run : taken) run.material = kAir;
+                    applyRuns(shape, taken);
+                }
                 const std::vector<VoxelRun> runs = allRuns(shape);
                 setVoxels(stage.world, {}, runs); // the loose voxels are behind everything else, too
                 mustApply(stage.world, SetComponent{stage.sea, Disabled{}});
@@ -136,5 +140,87 @@ VX_TEST("render.under_water_everything_has_its_colour") {
         stage.set(stage.materials[2], {.albedo = glm::vec3(0.4f) * glm::pow(tint, glm::vec3(1.5f)), .roughness = 1.0f, .emission = 1.0f});
         const glm::vec3 expected = middle();
         CHECK_MSG(glm::all(glm::lessThanEqual(glm::abs(wet - expected), glm::vec3(2.0f))), "({} {} {}) instead of ({} {} {})", wet.x, wet.y, wet.z, expected.x, expected.y, expected.z);
+    });
+}
+
+// Particles look like voxels in the same place, also under water and behind glass, but only the camera sees them: they
+// have no shadow and are not in reflections (design v3 9).
+VX_TEST("render.particles_look_like_voxels_without_a_shadow") {
+    withGpu([](gpu::Context& context) {
+        Session session(context, kSmall);
+        Shore stage({.albedo = {0.2f, 0.5f, 0.6f}, .roughness = 0.05f, .transmission = 0.8f, .tintDistance = 20.0f});
+        VoxelVolume pane;
+        fillBox(pane, {-14, 6, 8}, {4, 24, 9}, vxtest::addMaterial(stage.world, "glass", {.albedo = {0.9f, 0.3f, 0.3f}, .transmission = 0.6f, .tintDistance = 5.0f}));
+        stage.place(addDefinition(stage.world, pane, "glass"), {0, 0, 0});
+        const std::array<glm::vec3, 3> colors{{{1.0f, 1.0f, 1.0f}, {0.9f, 0.5f, 0.05f}, {0.02f, 0.02f, 0.02f}}};
+        std::array<MaterialNumber, 3> materials;
+        for (std::size_t i = 0; i < 3; ++i) materials[i] = vxtest::addMaterial(stage.world, "particle", {.albedo = colors[i], .roughness = 0.9f});
+
+        std::vector<VisibleParticle> particles;
+        VoxelVolume same;
+        std::mt19937 rng(3);
+        for (int i = 0; i < 90; ++i) {
+            const glm::ivec3 cell(int(rng() % 70) - 35, int(rng() % 24) - 6, int(rng() % 60) - 30);
+            if (cellAt(*stage.world.volume(stage.landId), cell) != kAir || cellAt(same, cell) != kAir) continue;
+            particles.push_back({glm::vec3(cell) + 0.5f, 1.0f, colors[std::size_t(i % 3)]});
+            fillBox(same, cell, cell + 1, materials[std::size_t(i % 3)]);
+        }
+        const Uuid group = stage.place(addDefinition(stage.world, same, "the same"), {0, 0, 0});
+        mustApply(stage.world, SetComponent{group, Disabled{}});
+        for (const bool reflections : {false, true}) {
+            session.settings.reflections = reflections;
+            session.options = {};
+            mustApply(stage.world, RemoveComponent{group, componentIndex<Disabled>()});
+            const std::vector<uint8_t> voxels = session.image(stage.world, 1);
+            mustApply(stage.world, SetComponent{group, Disabled{}});
+            const std::vector<uint8_t> without = session.image(stage.world, 1);
+            session.options.particles = particles;
+            const std::vector<uint8_t> image = session.image(stage.world, 1);
+
+            const auto differs = [](const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, std::size_t i, int limit) {
+                return std::abs(int(a[i]) - int(b[i])) > limit || std::abs(int(a[i + 1]) - int(b[i + 1])) > limit || std::abs(int(a[i + 2]) - int(b[i + 2])) > limit;
+            };
+            int seen = 0, wrong = 0, shadows = 0;
+            for (std::size_t i = 0; i < image.size(); i += 4) {
+                if (differs(image, without, i, 0)) {
+                    ++seen;
+                    wrong += differs(image, voxels, i, 6);
+                } else {
+                    shadows += differs(voxels, without, i, 6);
+                }
+            }
+            CHECK_MSG(seen > 150 && wrong * 20 < seen, "reflections {}: {} of {} differ", reflections, wrong, seen);
+            CHECK_MSG(shadows > 20, "only {}", shadows); // the voxels do have some, so that there is something to compare
+        }
+    });
+}
+
+VX_TEST("render.particles_can_be_anywhere_and_clicks_go_through") {
+    withGpu([](gpu::Context& context) {
+        Stage stage;
+        const Uuid wall = stage.place(stage.box({40, 40, 2}, stage.materials[0]), {0, 0, 0});
+        Session session(context, kSmall);
+        const glm::uvec2 middle(80, 45);
+        const std::vector<uint8_t> before = session.image(stage.world, 1);
+        const auto isChanged = [&](const std::vector<uint8_t>& image, glm::uvec2 at) { return image[(at.y * kSmall.width + at.x) * 4 + 1] != before[(at.y * kSmall.width + at.x) * 4 + 1]; };
+
+        std::vector<VisibleParticle> particles{{{0.0f, 0.0f, 30.0f}, 2.5f, {0.0f, 1.0f, 0.0f}}};
+        session.options.particles = particles;
+        CHECK(isChanged(session.image(stage.world, 1), middle));
+        const render::Pick pick = session.pick(stage.world, middle);
+        CHECK(pick.hit && pick.entity == wall);
+
+        particles[0].position.z = -30.0f; // behind the wall
+        CHECK(!isChanged(session.image(stage.world, 1), middle));
+        particles[0] = {{0.0f, 0.0f, 60.0f}, 10.0f, {0.0f, 1.0f, 0.0f}}; // the camera is in it
+        CHECK(!isChanged(session.image(stage.world, 1), middle));
+
+        // As many as there can be, in one place and far away.
+        particles.assign(kMostParticles + 10, {{0.0f, 0.0f, 30.0f}, 2.5f, {0.0f, 1.0f, 0.0f}});
+        for (std::size_t i = 100; i < particles.size(); ++i) particles[i].position = glm::vec3(float(i % 97) * 1e3f, float(i % 89) * -1e3f, float(i % 83) * 1e2f);
+        session.options.particles = particles;
+        CHECK(isChanged(session.image(stage.world, 1), middle));
+        session.options.particles = {};
+        CHECK(session.image(stage.world, 1) == before);
     });
 }

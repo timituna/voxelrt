@@ -46,7 +46,8 @@ struct Scene {                         // uniform buffer, 96 B
     uint nodeCount;    uint  maxTransparentSurfaces;
     uint dimSky;       uint  hides;    // while a group is open, everything outside of it is dimmed. hides: something
                                        // has kNotForCamera
-    uint cameraMedium; uint _r0; uint _r1; uint _r2;    // what the camera is in: the material of water, or kNone
+    uint cameraMedium; uint particleNodes;     // what the camera is in: the material of water, or kNone
+    uint _r0;          uint _r1;
 };
 
 // Where a volume's chunks are (design v2.5 7.1). Its directory has an entry for every region of kRegion^3 chunks in its
@@ -80,6 +81,10 @@ struct Node {
     vec3 lo; uint next;
     vec3 hi; uint instance;            // kNone: an inner node
 };
+
+// Particles are nodes, too, in a tree of their own: a leaf is a cube, and its `instance` is its colour. That has 10 bits
+// for the square root of each part, red in the lowest ones, so it is never kNone.
+VX_CONST uint kParticle       = 0xFFFFFFFDu; // in the place of a material: Hit::instance is that colour
 
 struct PickResult {                    // what the ray through the cursor pixel hit first
     ivec3 cell; uint face;             // of the world; face = 2 * axis + (1 if the normal points up the axis)

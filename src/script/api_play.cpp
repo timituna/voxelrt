@@ -1,6 +1,7 @@
 // What scripts can do with the user's input and with characters (design v3 7).
 #include "core/water.h"
 #include "play/character.h"
+#include "play/particles.h"
 #include "script/host.h"
 
 #include <format>
@@ -30,6 +31,12 @@ play::CharacterState& stateOf(ApiContext& c, Arguments a) {
     if (!registry.all_of<Character>(entity)) throw ScriptError(std::format("{} is not a character", quotedName(c, entity)));
     if (!registry.all_of<play::CharacterState>(entity)) registry.emplace<play::CharacterState>(entity); // it is new
     return registry.get<play::CharacterState>(entity);
+}
+
+ParticleEmitter& emitterOf(ApiContext& c, Arguments a) {
+    const Entity entity = objectAt(c, a, 0);
+    if (ParticleEmitter* const emitter = c.play.registry().try_get<ParticleEmitter>(entity)) return *emitter;
+    throw ScriptError(std::format("{} makes no particles", quotedName(c, entity)));
 }
 
 } // namespace
@@ -85,6 +92,31 @@ void addPlayApi(std::vector<ApiEntry>& entries) {
                  const play::CharacterState& state = stateOf(c, a);
                  return state.isPlaced && isInWater(c.play.world(), state.shown + glm::vec3(0.0f, 0.01f, 0.0f));
              });
+    const auto particles = [&](std::string_view name, std::vector<ApiParam> params, std::string_view description, ApiCall call) {
+        entries.push_back({"particles", name, ApiKind::Method, std::move(params), ApiType::Nothing, description, call});
+    };
+    particles("start", {}, "New ones appear from now on, beginning with a burst. If it is running already, nothing happens.", [](ApiContext& c, Arguments a) -> ScriptValue {
+        emitterOf(c, a).emitting = true;
+        return {};
+    });
+    particles("stop", {}, "No new ones appear. Those that exist live on.", [](ApiContext& c, Arguments a) -> ScriptValue {
+        emitterOf(c, a).emitting = false;
+        return {};
+    });
+    particles("emit", {{"count", ApiType::Number, "how many; as many as a burst has if it is left out", true}}, "Makes some at once, whether it is running or not. This does not work with the shore as the source.",
+              [](ApiContext& c, Arguments a) -> ScriptValue {
+                  const ParticleEmitter& emitter = emitterOf(c, a);
+                  const double count = numberOr(a, 1, double(emitter.burst));
+                  if (!(count >= 0.0 && count <= double(kMostParticles))) throw ScriptError(std::format("particles:emit: the count must be between 0 and {}", kMostParticles));
+                  if (emitter.source == ParticleSource::Shore) throw ScriptError("particles:emit: these particles come with the waves, because their source is the shore");
+                  entt::registry& registry = c.play.registry();
+                  const Entity entity = objectAt(c, a, 0);
+                  if (!registry.all_of<play::EmitterState>(entity)) registry.emplace<play::EmitterState>(entity);
+                  uint32_t& wanted = registry.get<play::EmitterState>(entity).wanted;
+                  wanted = std::min(wanted + uint32_t(count), uint32_t(kMostParticles));
+                  return {};
+              });
+
     property("standing_on", ApiType::Object, "The group that it stands on, or nothing: then it is in the air or on loose voxels.",
              [](ApiContext& c, Arguments a) -> ScriptValue { return objectOrNothing(c, stateOf(c, a).platform); });
     property("velocity", ApiType::Vec3, "How fast it really moves, in voxels per second, also through what it stands on.", [](ApiContext& c, Arguments a) -> ScriptValue { return stateOf(c, a).speed; });

@@ -59,7 +59,8 @@ HeadlessResult renderHeadless(gpu::Context& context, World& world, const Headles
             desc.game->advance(Game::kStep);
             play.add("play", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         } else if (!desc.game) updateDerived(world);
-        const render::SceneView view = render::extract(desc.game ? desc.game->world() : world);
+        const render::SceneView view = desc.game ? render::extract(desc.game->world(), {.selection = nullptr, .particles = desc.game->particles()})
+                                                 : render::extract(world);
         renderer.prepare(view);
         if (renderer.isMemoryFull()) throw gpu::Error(renderer.problem());
 

@@ -27,6 +27,7 @@ struct ApiTest {
 // "Bulb" in the tower. There are two cameras, "Camera" at (0, 5, 30) and "Second", and the blueprint "Crate". At
 // (100, 0, 0) the character "Walker" stands on loose voxels. In the first frame the user has just pressed W, Space and
 // Shift and moved the mouse up and to the right; then Shift is released. "Sea" is calm water up to 5 around (200, 5, 0).
+// "Fountain" at (0, 0, 300) makes particles.
 constexpr ApiTest kApiTests[] = {
     {"object.name", R"(assert(self.object.name == "Lamp"))"},
     {"object.exists", R"(assert(self.object.exists and scene.find("Bulb").exists))"},
@@ -74,6 +75,10 @@ constexpr ApiTest kApiTests[] = {
     {"character.velocity", R"(local w = scene.find("Walker"); assert(w.character.velocity == vec3(0, 0, 0)); w.character:walk(vec3(0, 0, -7)); later(function() near(w.character.velocity, vec3(0, 0, -7), 0.01) end))"},
     {"character.in_water", R"(local w = scene.find("Walker"); later(function() assert(not w.character.in_water); scene.find("Sea").position = vec3(100, 3, 0)
                                  later(function() assert(w.character.in_water); scene.find("Sea").position = vec3(100, -1, 0); later(function() assert(not w.character.in_water) end) end) end))"},
+    {"particles.start", R"(local p = scene.find("Fountain").particles; p.emitting = false; p:start(); assert(p.emitting and p.rate == 40 and p.source == "point"))"},
+    {"particles.stop", R"(local p = scene.find("Fountain").particles; p:stop(); assert(not p.emitting))"},
+    {"particles.emit", R"(local p = scene.find("Fountain").particles; p:emit(100); p:emit(); p.source = "shore"; assert(not pcall(function() p:emit(1) end)); p.source = "box"
+                          assert(not pcall(function() p:emit(-1) end) and not pcall(function() p:emit(1e6) end)))"},
     {"voxels.get", R"(assert(voxels.get(vec3(100, -1, 0)) == "Default" and voxels.get(vec3(100.7, -0.2, 19.9)) == "Default" and voxels.get(vec3(100, 0, 0)) == nil and voxels.get(vec3(1e9, 0, 0)) == nil)
                       assert(voxels.get(vec3(0, 19, 0), scene.find("Tower")) == "Default" and voxels.get(vec3(0, 20, 0), scene.find("Tower")) == nil))"},
     {"voxels.place", R"(voxels.place(vec3(0, 50, 0), "Default"); assert(voxels.get(vec3(0, 50, 0)) == "Default"); assert(scene.raycast(vec3(0.5, 60, 0.5), vec3(0, -1, 0)).cell == vec3(0, 50, 0))
@@ -131,6 +136,7 @@ void buildApiScene(PlayStage& stage) {
     std::vector<VoxelRun> floor;
     for (int z = -20; z < 20; ++z) floor.push_back(runAt({80, -1, z}, kDefaultNumber, 40));
     setVoxels(stage.world, {}, floor);
+    addEntity(stage.world, "Fountain", {Transform{{0, 0, 300}, {1, 0, 0, 0}}, ParticleEmitter{}});
     addEntity(stage.world, "Sea", {Transform{{200, 5, 0}, {1, 0, 0, 0}}, Water{.width = 20, .length = 20, .depth = 5, .material = {}, .waves = {}}});
     const Uuid crate = addDefinition(stage.world, solidBox({3, 3, 3}), "Crate");
     addEntity(stage.world, "Label", {Transform{}, PointLight{}}, crate);

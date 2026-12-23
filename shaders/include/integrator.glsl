@@ -81,8 +81,10 @@ vec3 sampleRadiance(Ray ray, inout uint rng, out bool found, out Hit first) {
     for (uint i = 0u; i <= MAX_BOUNCES + surfaces; ++i) {
         Hit hit;
         isFromCamera = scene.hides != 0u;
+        seesParticles = true;
         const bool isHit = TRANSPARENCY ? nextSurface(path, throughput, hit) : traceScene(path.ray, path.distance, kAir, hit);
         isFromCamera = false;
+        seesParticles = false;
         if (i == 0u) {
             found = isHit;
             first = hit;

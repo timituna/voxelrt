@@ -85,6 +85,25 @@ template <class V> void visit(Water& c, V& v) {
                                                                      {"wave4Height", "wave4Length", "wave4Speed", "wave4Direction"}}};
     for (std::size_t i = 0; i < kWaves; ++i) visit(c.waves[i], v, kNames[i]);
 }
+inline constexpr const char* kParticleSourceNames[] = {"Point", "Box", "Shore"};
+inline constexpr const char* kParticleContactNames[] = {"Pass through", "Stop", "Disappear"};
+template <class V> void visit(ParticleEmitter& c, V& v) {
+    v("source", c.source, Choices{kParticleSourceNames});
+    v("boxSize", c.boxSize);
+    v("water", c.water, ObjectRef{});
+    v("emitting", c.emitting);
+    v("rate", c.rate, Range{0.0f, 100000.0f});
+    v("burst", c.burst, Range{0.0f, 16384.0f});
+    v("lifetime", c.lifetime, Range{0.02f, 1000.0f});
+    v("size", c.size, Range{0.05f, 64.0f});
+    v("speed", c.speed, Range{0.0f, 10000.0f});
+    v("direction", c.direction);
+    v("spread", c.spread, Angle{0.0f, 3.141593f});
+    v("gravity", c.gravity, Range{-100.0f, 100.0f});
+    v("startColor", c.startColor, Color{});
+    v("endColor", c.endColor, Color{});
+    v("contact", c.contact, Choices{kParticleContactNames});
+}
 template <class V> void visit(Environment& c, V& v) {
     v("skyTop", c.skyTop, Color{});
     v("skyBottom", c.skyBottom, Color{});
@@ -127,6 +146,7 @@ template <> constexpr std::string_view componentName<Collision>() { return "Coll
 template <> constexpr std::string_view componentName<Character>() { return "Character"; }
 template <> constexpr std::string_view componentName<FollowCamera>() { return "FollowCamera"; }
 template <> constexpr std::string_view componentName<Water>() { return "Water"; }
+template <> constexpr std::string_view componentName<ParticleEmitter>() { return "ParticleEmitter"; }
 
 // Name of the component type with the given AnyComponent index.
 constexpr std::string_view componentName(std::size_t typeIndex) {

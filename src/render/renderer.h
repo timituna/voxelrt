@@ -147,6 +147,7 @@ private:
     void updateInstances(const SceneView& view, gpu::Scene& scene);
     void updateTextures(const SceneView& view);
     void updateWater(const SceneView& view);
+    void updateParticles(const SceneView& view, gpu::Scene& scene);
     void uploadNow();
     void recordUploads(VkCommandBuffer cmd, uint32_t frameSlot);
 
@@ -162,8 +163,8 @@ private:
     gpu::UniqueDescriptorPool descriptorPool_;
     VkDescriptorSet set_ = VK_NULL_HANDLE;
     // Bit 0: can follow rays through transparent materials (design v2 7). Bit 1: reflections.
-    // Bit 2: water. Each is made when it is first needed, because the ones that can do less are faster.
-    std::array<gpu::UniquePipeline, 8> pipelines_;
+    // Bit 2: water. Bit 3: particles. Each is made when it is first needed, because the ones that can do less are faster.
+    std::array<gpu::UniquePipeline, 16> pipelines_;
 
     gpu::Image sceneImage_, accumulation_;
 
@@ -182,6 +183,7 @@ private:
     Mirror<uint32_t> tables_;
     Mirror<gpu::Material> materials_;
     Mirror<gpu::Node> nodes_;
+    Mirror<gpu::Node> particles_; // see gpu::kParticle
 
     struct WaterPlace { // in waterWords_
         std::size_t blocks, columns;
@@ -204,6 +206,7 @@ private:
     std::vector<Box> boxes_;          // likewise: what the tree was made from
     bool hasTransparency_ = false;    // some visible voxel or water is transparent
     bool hasWater_ = false;
+    bool mayHaveParticles_ = false;
     std::string problem_;
     bool isMemoryFull_ = false;
     CameraView lastCamera_;

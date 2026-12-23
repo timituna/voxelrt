@@ -589,6 +589,8 @@ void buildSampleProject(World& world, int version) { // what it is in memory, wh
         water.waves[0] = {2.5f, 90.0f, 11.0f, 0.5f};
         water.waves[3] = {1.0f, 13.0f, 0.0f, -1.0f};
         apply(CreateEntity{id(28), {Name{"Sea"}, at({-40, 2, 9}), water}});
+        const ParticleEmitter spray{.source = ParticleSource::Shore, .water = id(28), .rate = 1.5f, .burst = 7, .spread = 0.5f, .gravity = -0.25f, .startColor = {0.5f, 0.25f, 1.0f}, .contact = ParticleContact::Stop};
+        apply(CreateEntity{id(29), {Name{"Spray"}, Transform{}, spray}});
     }
     if (version >= 2) {
         setVoxels(world, {}, {runAt({-100, -1, -70}, 4, 200), runAt({2000, 40, 3}, 1)});

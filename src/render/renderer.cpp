@@ -69,6 +69,7 @@ constexpr Binding kBindings[]{
     {VK_DESCRIPTOR_TYPE_SAMPLER},        // 12 pixelated
     {VK_DESCRIPTOR_TYPE_SAMPLER},        // 13 smooth
     {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, // 14 heights of the water
+    {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, // 15 tree of the particles
 };
 
 template <class T> bool sameBytes(const T& a, const T& b) {
@@ -96,6 +97,7 @@ Renderer::Renderer(gpu::Context& context, const RendererDesc& desc)
     mirror(materials_, "materials", 256);
     mirror(instances_, "instances", 64);
     mirror(nodes_, "tree", 128);
+    mirror(particles_, "particles", 64);
     mirror(tables_, "chunk tables", 1024);
     pickBuffer_ = gpu::Buffer(context_, {.size = sizeof(gpu::PickResult) * gpu::kFramesInFlight,
                                          .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
@@ -176,11 +178,12 @@ void Renderer::createSamplers() {
 
 gpu::UniquePipeline Renderer::createPipeline(std::size_t variant) const {
     const gpu::UniqueShaderModule module = gpu::loadShaderModule(context_, shaderPath_);
-    const std::array<gpu::SpecConstant, 4> constants{{
+    const std::array<gpu::SpecConstant, 5> constants{{
         {0, 0},                               // MAX_BOUNCES: direct lighting only
         {1, uint32_t(variant >> 1 & 1)},      // REFLECTIONS
         {2, uint32_t(variant & 1)},           // TRANSPARENCY
-        {3, uint32_t(variant >> 2)},          // WATER
+        {3, uint32_t(variant >> 2 & 1)},      // WATER
+        {4, uint32_t(variant >> 3)},          // PARTICLES
     }};
     return gpu::createComputePipeline(context_, pipelineLayout_.get(), module.get(), constants, "trace pipeline");
 }
@@ -212,7 +215,7 @@ void Renderer::writeDescriptors() {
     images.push_back({smooth_.get(), VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED});
     std::vector<VkDescriptorBufferInfo> buffers;
     for (const gpu::Buffer* buffer : {&cells_, &bricks_, &scene_.buffer, &lights_.buffer, &instances_.buffer, &materials_.buffer,
-                                      &pickBuffer_, &tables_.buffer, &nodes_.buffer, &water_})
+                                      &pickBuffer_, &tables_.buffer, &nodes_.buffer, &water_, &particles_.buffer})
         buffers.push_back({buffer->handle(), 0, VK_WHOLE_SIZE});
 
     std::vector<VkWriteDescriptorSet> writes;
@@ -619,6 +622,24 @@ void Renderer::updateInstances(const SceneView& view, gpu::Scene& scene) {
     scene.nodeCount = boxes_.empty() ? 0u : static_cast<uint32_t>(nodes_.contents.size());
 }
 
+// Both change in every frame, so the tree is made anew.
+void Renderer::updateParticles(const SceneView& view, gpu::Scene& scene) {
+    mayHaveParticles_ = view.mayHaveParticles;
+    scene.particleNodes = 0;
+    if (view.particles.empty()) return;
+    std::vector<Box> boxes;
+    boxes.reserve(view.particles.size());
+    for (const VisibleParticle& particle : view.particles) boxes.push_back({particle.position - particle.size * 0.5f, particle.position + particle.size * 0.5f});
+    std::vector<gpu::Node> nodes = buildTree(boxes);
+    for (gpu::Node& node : nodes) {
+        if (node.instance == gpu::kNone) continue;
+        const glm::uvec3 color(glm::sqrt(glm::clamp(view.particles[node.instance].color, 0.0f, 1.0f)) * 1023.0f + 0.5f);
+        node.instance = color.r | color.g << 10 | color.b << 20;
+    }
+    scene.particleNodes = uint32_t(nodes.size());
+    update(particles_, std::move(nodes));
+}
+
 void Renderer::prepare(const SceneView& view) {
     assert(writes_.empty()); // record() or skip() came after the last call
     updateTextures(view);
@@ -628,6 +649,7 @@ void Renderer::prepare(const SceneView& view) {
     scene.maxTransparentSurfaces = settings_.maxTransparentSurfaces;
     updateWater(view);
     updateInstances(view, scene);
+    updateParticles(view, scene);
     scene.lightCount = static_cast<uint32_t>(std::min<std::size_t>(view.lights.size(), settings_.maxLights)); // the first ones matter most
     update(lights_, view.lights);
     update(scene_, {scene});
@@ -721,7 +743,7 @@ std::optional<Pick> Renderer::collectPick(uint32_t frameSlot) {
 
 void Renderer::record(VkCommandBuffer cmd, uint32_t frameSlot, const SceneView& view, gpu::GpuTimer& timer,
                       std::optional<PickRequest> pick) {
-    const std::size_t variant = (hasTransparency_ ? 1u : 0u) | (settings_.reflections ? 2u : 0u) | (hasWater_ ? 4u : 0u);
+    const std::size_t variant = (hasTransparency_ ? 1u : 0u) | (settings_.reflections ? 2u : 0u) | (hasWater_ ? 4u : 0u) | (mayHaveParticles_ ? 8u : 0u);
     gpu::UniquePipeline& pipeline = pipelines_[variant];
     if (!pipeline.get()) pipeline = createPipeline(variant);
 
@@ -784,7 +806,7 @@ bool Renderer::reloadShaderIfChanged() {
     if (error || time == shaderTime_) return false;
     shaderTime_ = time;
     try {
-        std::array<gpu::UniquePipeline, 8> fresh;
+        decltype(pipelines_) fresh;
         for (std::size_t i = 0; i < fresh.size(); ++i)
             if (pipelines_[i].get()) fresh[i] = createPipeline(i);
         context_.waitIdle();

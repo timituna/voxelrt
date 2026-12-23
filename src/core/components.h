@@ -130,9 +130,29 @@ struct Water { // of an entity of the scene itself: a sea or a pool, blocky but 
     bool operator==(const Water&) const = default;
 };
 
+enum class ParticleSource : uint32_t { Point, Box, Shore };
+enum class ParticleContact : uint32_t { PassThrough, Stop, Disappear };
+struct ParticleEmitter { // makes small coloured cubes during play: smoke, sparks, spray (design v3 9). In voxels and seconds
+    ParticleSource source = ParticleSource::Point;
+    glm::vec3 boxSize{20.0f}; // Box: they begin anywhere in it; the object is in the middle
+    Uuid water;               // Shore: where waves meet the land. null: of all water
+    bool emitting = true;
+    float rate = 40.0f;     // per second. Shore: for each contact
+    uint32_t burst = 0;     // that many at once when it begins
+    float lifetime = 2.0f;
+    float size = 1.0f;
+    float speed = 40.0f;
+    glm::vec3 direction{0.0f, 1.0f, 0.0f}; // as the object sees it
+    float spread = 0.349066f; // up to this angle away from the direction
+    float gravity = 1.0f;     // 1: they fall like everything else; 0: they do not; -1: they fall up
+    glm::vec3 startColor{1.0f}, endColor{0.6f};
+    ParticleContact contact = ParticleContact::PassThrough;
+    bool operator==(const ParticleEmitter&) const = default;
+};
+
 // The component types that are saved, undoable and shown in the inspector.
 using AnyComponent = std::variant<Name, Transform, Disabled, GroupRef, Camera, ActiveCamera, SunLight, PointLight, Environment,
-                                  SpotLight, Scripts, Collision, Character, FollowCamera, Water>;
+                                  SpotLight, Scripts, Collision, Character, FollowCamera, Water, ParticleEmitter>;
 
 inline constexpr std::size_t kComponentTypeCount = std::variant_size_v<AnyComponent>;
 
