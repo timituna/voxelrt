@@ -102,6 +102,18 @@ std::vector<AnyComponent> movedComponents(const World& world, Uuid entity, glm::
     return components;
 }
 
+// What is left of a group when its voxels and entries are taken out: its lights, scripts and so on. Empty: nothing.
+std::vector<AnyComponent> restOfGroup(const World& world, Uuid group) {
+    const GroupRef* ref = groupRefOf(world, group);
+    std::vector<AnyComponent> rest = snapshot(world.registry(), world.find(group));
+    if (const GroupDefinition* definition = world.assets().groups.get(ref->definition)) rest.insert(rest.end(), definition->components.begin(), definition->components.end());
+    std::erase_if(rest, [](const AnyComponent& component) { return isOnlyForGroups(component.index()) || component.index() == componentIndex<GroupRef>(); });
+    const bool hasAny = std::any_of(rest.begin(), rest.end(), [](const AnyComponent& component) {
+        return component.index() != componentIndex<Name>() && component.index() != componentIndex<Transform>();
+    });
+    return hasAny ? rest : std::vector<AnyComponent>{};
+}
+
 // Why this entity has to stay on the level of the scene; empty = it need not.
 std::string whyNotInGroup(const World& world, Uuid entity) {
     const Entity e = world.find(entity);
@@ -595,6 +607,11 @@ Plan ungroup(const World& world, const Level& level, std::span<const Uuid> group
         const EntityKey key = keyOf(world.registry(), entity);
         plan.commands.push_back(DestroyEntity{key.id, key.owner});
         order.erase(order.begin() + std::ptrdiff_t(i));
+        if (std::vector<AnyComponent> rest = restOfGroup(world, group); !rest.empty()) {
+            plan.commands.push_back(CreateEntity{key.id, std::move(rest), key.owner, uint32_t(i)});
+            plan.result.entities.push_back(group);
+            order.insert(order.begin() + std::ptrdiff_t(i++), group);
+        }
         for (const Uuid child : membersOf(world, *inside)) {
             // Copies, not moves: other linked copies keep their contents.
             const Uuid record = keyOf(world.registry(), world.find(child)).id;

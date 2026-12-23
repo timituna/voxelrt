@@ -16,9 +16,6 @@ namespace vx::script {
 
 class ScriptHost;
 
-// Raised when an entry changes so that existing scripts may stop working. Projects store it.
-inline constexpr int kApiVersion = 1;
-
 enum class ApiType { Nothing, Any, YesNo, Number, Text, Vec2, Vec3, Object, List, Record };
 std::string_view typeName(ApiType type); // "a number", as in messages and the reference
 ApiType typeOf(const ScriptValue& value);

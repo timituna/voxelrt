@@ -22,7 +22,7 @@ glm::vec3 eulerDegrees(const glm::quat& rotation) {
     const glm::mat3 m = glm::mat3_cast(rotation);
     const float x = std::asin(std::clamp(-m[2][1], -1.0f, 1.0f));
     if (std::abs(m[2][1]) > 0.99999f) return glm::degrees(glm::vec3(x, std::atan2(-m[0][2], m[0][0]), 0.0f)); // straight up or down
-    return glm::degrees(glm::vec3(x, std::atan2(m[2][0], m[2][2]), std::atan2(m[0][1], m[1][1])));
+    return glm::degrees(glm::vec3(x, std::atan2(m[2][0], m[2][2]), std::atan2(m[0][1], m[1][1]))) + 0.0f; // no "-0.0"
 }
 
 glm::quat fromEulerDegrees(glm::vec3 degrees) {

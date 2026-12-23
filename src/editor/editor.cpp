@@ -13,11 +13,13 @@ void buildDefaultLayout(ImGuiID dockspace) {
     ImGui::DockBuilderRemoveNode(dockspace);
     ImGui::DockBuilderAddNode(dockspace, ImGuiDockNodeFlags_DockSpace);
     ImGui::DockBuilderSetNodeSize(dockspace, ImGui::GetMainViewport()->WorkSize);
-    ImGuiID center = dockspace, left = 0, right = 0, leftBottom = 0, rightBottom = 0;
+    ImGuiID center = dockspace, left = 0, right = 0, leftBottom = 0, rightBottom = 0, below = 0;
     ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, 0.19f, &left, &center);
     ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, 0.28f, &right, &center);
     ImGui::DockBuilderSplitNode(left, ImGuiDir_Down, 0.55f, &leftBottom, &left);
     ImGui::DockBuilderSplitNode(right, ImGuiDir_Down, 0.36f, &rightBottom, &right);
+    ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.18f, &below, &center);
+    ImGui::DockBuilderDockWindow(kConsoleWindow, below);
     ImGui::DockBuilderDockWindow(kSceneWindow, left);
     ImGui::DockBuilderDockWindow(kMaterialsWindow, leftBottom);
     ImGui::DockBuilderDockWindow(kBlueprintsWindow, leftBottom);
@@ -31,7 +33,7 @@ void buildDefaultLayout(ImGuiID dockspace) {
 
 // A layout that was stored before a panel existed would leave that panel floating over the others.
 bool isLayoutComplete() {
-    for (const char* name : {kSceneWindow, kMaterialsWindow, kBlueprintsWindow, kVoxelWindow, kInspectorWindow, kSettingsWindow, kStatsWindow, kViewportWindow})
+    for (const char* name : {kSceneWindow, kMaterialsWindow, kBlueprintsWindow, kVoxelWindow, kInspectorWindow, kSettingsWindow, kStatsWindow, kConsoleWindow, kViewportWindow})
         if (!ImGui::FindWindowSettingsByID(ImHashStr(name))) return false;
     return true;
 }
@@ -58,7 +60,7 @@ bool PanelContext::act(std::string name, Plan plan) const {
     return plan.problem.empty();
 }
 void PanelContext::request(Request r) const {
-    if (r == Request::Save || r == Request::CloseProject || r == Request::Quit) putDown(*this);
+    if (r == Request::Save || r == Request::CloseProject || r == Request::Quit || r == Request::Play) putDown(*this);
     out.requests.push_back(r);
 }
 void PanelContext::change(std::string name, std::vector<Command> commands) const {
@@ -93,6 +95,7 @@ Output Editor::draw(const World& world, const FrameInfo& frame) {
     drawInspectorPanel(context);
     drawSettingsPanel(context);
     drawStatsPanel(context);
+    drawConsolePanel(context);
     drawViewportPanel(context);
     drawDialogs(context);
     if (out.openProject || out.importVox || out.unsavedAnswer) putDown(context);
@@ -100,6 +103,7 @@ Output Editor::draw(const World& world, const FrameInfo& frame) {
 }
 
 void Editor::reset() {
+    edited_.reset();
     const CameraControl camera = state_->camera;
     state_ = std::make_unique<State>();
     state_->camera.speed = camera.speed;
@@ -113,6 +117,11 @@ void Editor::showProblems(std::string title, std::vector<std::string> lines) {
     state_->problemsTitle = std::move(title);
     state_->problems = std::move(lines);
     state_->openProblems = true;
+}
+
+void Editor::addProblems(std::string title, std::vector<std::string> lines) {
+    if (!state_->openProblems) return showProblems(std::move(title), std::move(lines));
+    state_->problems.insert(state_->problems.end(), lines.begin(), lines.end());
 }
 
 void Editor::askAboutUnsavedChanges(std::string before) {
@@ -172,6 +181,34 @@ void Editor::select(Uuid entity) {
     state_->selection = {{}, {entity}};
     state_->floating.reset();
     state_->isShownCurrent = false;
+}
+
+Uuid Editor::selectedEntity() const {
+    const Selection& selection = state_->selection;
+    return selection.entities.size() == 1 ? selection.entities[0] : Uuid{};
+}
+
+void Editor::beginPlay() {
+    state_->tools.stroke.reset(); // what the mouse was doing is over
+    state_->tools.click.reset();
+    state_->tools.move.reset();
+    edited_ = std::exchange(state_, std::make_unique<State>());
+    state_->camera.speed = edited_->camera.speed;
+    state_->tools.lastQuestion = edited_->tools.lastQuestion; // so that no answer is taken for that to another question
+    state_->tools.material = edited_->tools.material;
+    state_->layoutChecked = true;
+    state_->viewportPixels = edited_->viewportPixels;
+    if (edited_->selection.entities.size() == 1) state_->selection.entities = edited_->selection.entities;
+}
+
+void Editor::endPlay() {
+    if (!edited_) return;
+    edited_->camera.speed = state_->camera.speed;
+    edited_->tools.lastQuestion = state_->tools.lastQuestion;
+    edited_->viewportPixels = state_->viewportPixels;
+    edited_->linesSeen = state_->linesSeen;
+    edited_->notice = state_->notice;
+    state_ = std::move(edited_);
 }
 
 ViewAdditions Editor::additions(const World& world) {

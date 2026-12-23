@@ -46,7 +46,7 @@ bool GuiTest::step(const Actions& a) {
     const auto edit = [&](std::vector<Command> commands) { a.edits.push_back({"Test", std::move(commands), 0, true}); };
 
     // Each step checks the effect of the one before it.
-    const std::array<std::function<void()>, 17> steps{
+    const std::array<std::function<void()>, 21> steps{
         [&] { window_.resize(900, 700); },
         [&] {
             expect(swapchainFitsWindow(), "swapchain follows a smaller window");
@@ -115,8 +115,26 @@ bool GuiTest::step(const Actions& a) {
         },
         [&] {
             expect(isExtent(renderer_.extent(), 1280, 720), "back to 720p");
-            window_.setVisible(false);
+            uploads_ = renderer_.chunksUploaded();
+            a.play(true);
         },
+        [&] {
+            expect(a.game != nullptr, "play starts");
+            expect(renderer_.chunksUploaded() == uploads_, "play shares the voxels with the edited scene");
+            for (const auto [entity, ref] : a.game->world().registry().view<const GroupRef>().each())
+                a.game->play().setLocalPose(entity, {{20, 5, 0}, glm::angleAxis(0.5f, glm::vec3(0, 1, 0))});
+            edit({SetMaterial{world_.materialId(kDefaultNumber), {.albedo = {1, 0, 0}}}}); // of the running copy
+        },
+        [&] {
+            expect(renderer_.samples() == 1 || a.game->time() > 0.0, "time goes on");
+            expect(a.game->world().material(kDefaultNumber)->albedo == glm::vec3(1, 0, 0), "materials can be changed while the game runs");
+            a.play(false);
+        },
+        [&] {
+            expect(!a.game && world_.material(kDefaultNumber)->albedo != glm::vec3(1, 0, 0) && !session_.hasUnsavedChanges(), "stop brings the scene back");
+            expect(renderer_.problem().empty() && renderer_.chunksUploaded() == uploads_, "nothing has to be uploaded for that");
+        },
+        [&] { window_.setVisible(false); },
         [&] { window_.setVisible(true); }, // in case it was never reported as hidden
         [&] {
             expect(waitsWhileHidden_ >= 4, "a hidden window is noticed");

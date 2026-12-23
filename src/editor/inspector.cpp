@@ -37,6 +37,7 @@ void groupContents(const PanelContext& c, Uuid id, const GroupRef& ref) {
     const GroupDefinition* group = c.world.assets().groups.get(ref.definition);
     if (!group) return warningText("The file with the contents of this group is missing or damaged, so it is not shown.");
     drawVoxelInfo(c, group->voxels);
+    if (c.isPlaying()) return;
     if (const std::size_t inside = group->children.size(); inside > 0) ImGui::Text("%zu %s inside", inside, inside == 1 ? "entry" : "entries");
     else if (group->voxels.chunks.empty()) ImGui::TextDisabled("Empty. Open it and draw something.");
 
@@ -99,24 +100,28 @@ void drawComponent(const PanelContext& c, Entity entity, Uuid id, std::size_t ty
     const bool isHidden = type == componentIndex<Disabled>();
     const std::string title = group ? "Group" : isHidden ? "Hidden" : displayName(componentName(type));
     const bool belongsToGroup = group || (registry.all_of<GroupRef>(entity) && type == componentIndex<Transform>());
-    const bool removable = type != componentIndex<Name>() && type != componentIndex<ActiveCamera>() && !belongsToGroup;
+    const bool removable = type != componentIndex<Name>() && type != componentIndex<ActiveCamera>() && !belongsToGroup && (!c.isPlaying() || isHidden);
     ImGui::PushID(static_cast<int>(type));
     bool keep = true;
     const bool open = ImGui::CollapsingHeader(title.c_str(), removable ? &keep : nullptr, ImGuiTreeNodeFlags_DefaultOpen);
     if (open) {
         FieldEditor visitor(id, c.state.euler);
+        if (c.isPlaying()) visitor.held = &c.state.held;
         Transform* transform = std::get_if<Transform>(&*component);
         if (transform && registry.all_of<SunLight>(entity)) sunDirection(c, entity, id, *transform, visitor);
-        else if (transform && registry.all_of<GroupRef>(entity)) groupPosition(c, entity, id, *transform, visitor);
+        else if (transform && registry.all_of<GroupRef>(entity) && !c.isPlaying()) groupPosition(c, entity, id, *transform, visitor);
         else if (group) groupContents(c, id, *group);
+        else if (Scripts* scripts = std::get_if<Scripts>(&*component)) visitor.changed |= drawScripts(c, entity, *scripts);
         else std::visit([&](auto& value) { visit(value, visitor); }, *component);
         if (visitor.changed) {
             const Name* name = std::get_if<Name>(&*component);
             // Renaming a group also renames what it is a copy of, if it is the only one.
-            if (!name) c.change("Change " + lowerFirst(title), {SetComponent{key.id, *component, key.owner}});
+            if (!name || c.isPlaying()) c.change("Change " + lowerFirst(title), {SetComponent{key.id, *component, key.owner}});
             else if (!name->value.empty()) c.change("Rename", renameEntity(c.world, id, name->value).commands);
         }
         drawNotes(c, entity, type);
+        if (const GroupRef* ref = registry.try_get<GroupRef>(entity); ref && !c.isPlaying() && belongsToContents(type))
+            if (const std::size_t copies = linkedCopies(c.world, ref->definition); copies > 1) ImGui::TextDisabled("The same for all %zu linked copies.", copies);
         if (type == componentIndex<ActiveCamera>()) ImGui::TextDisabled("The scene is seen through this camera.");
         if (isHidden) ImGui::TextDisabled("Not shown, and neither is anything in it.");
         ImGui::Spacing();
@@ -132,8 +137,15 @@ void drawAddComponentMenu(const PanelContext& c, Entity entity) {
         if (hasComponent(c.world.registry(), entity, type) || type == componentIndex<GroupRef>()) continue; // groups are made of a selection
         const EntityKey key = keyOf(c.world, entity, type);
         const bool onlyInScene = type == componentIndex<ActiveCamera>() || type == componentIndex<Environment>();
-        if (onlyInScene && !key.owner.isNull()) continue;
+        if ((onlyInScene && !key.owner.isNull()) || (isOnlyForGroups(type) && !c.world.registry().all_of<GroupRef>(entity))) continue;
         const std::string name = displayName(componentName(type));
+        if (type == componentIndex<Scripts>()) {
+            if (ImGui::BeginMenu("Script")) {
+                drawScriptMenu(c, idOf(c.world.registry(), entity));
+                ImGui::EndMenu();
+            }
+            continue;
+        }
         if (ImGui::MenuItem(name.c_str())) c.act("Add " + lowerFirst(name), {SetComponent{key.id, defaultComponent(type), key.owner}});
     }
     ImGui::EndPopup();
@@ -145,7 +157,7 @@ void drawEntity(const PanelContext& c, Uuid id) {
     const EntityKey key = keyOf(c.world.registry(), entity);
     ImGui::PushID(static_cast<int>(entt::to_integral(entity)));
     for (std::size_t type = 0; type < kComponentTypeCount; ++type) drawComponent(c, entity, id, type);
-    drawAddComponentMenu(c, entity);
+    if (!c.isPlaying()) drawAddComponentMenu(c, entity);
     ImGui::TextDisabled("%s", toString(key.id).c_str());
     ImGui::PopID();
 }
@@ -169,6 +181,7 @@ void drawSeveral(const PanelContext& c) {
 
 void drawInspectorPanel(const PanelContext& c) {
     if (ImGui::Begin(kInspectorWindow)) {
+        drawPlayNotice(c);
         const Selection selection = c.state.selection; // a click in here may change it
         if (!selection.cells.empty()) drawVoxelSelection(c);
         if (selection.entities.size() == 1) drawEntity(c, selection.entities[0]);

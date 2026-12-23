@@ -4,6 +4,7 @@ add_library(vx_editor STATIC
     actions.cpp
     blueprints_panel.cpp
     camera_controller.cpp
+    console_panel.cpp
     editor.cpp
     field_editor.cpp
     gizmo.cpp
@@ -11,7 +12,9 @@ add_library(vx_editor STATIC
     launcher.cpp
     materials_panel.cpp
     menus.cpp
+    play_controls.cpp
     scene_panel.cpp
+    script_editor.cpp
     selection.cpp
     settings_panel.cpp
     stats_panel.cpp

@@ -24,6 +24,7 @@ inline constexpr const char* kMaterialsWindow = "Materials";
 inline constexpr const char* kBlueprintsWindow = "Blueprints";
 inline constexpr const char* kStatsWindow = "Stats";
 inline constexpr const char* kSettingsWindow = "Settings";
+inline constexpr const char* kConsoleWindow = "Console";
 
 inline constexpr const char* kBlueprintDrag = "VX_BLUEPRINT"; // drag and drop: the Uuid of a definition
 
@@ -129,6 +130,12 @@ struct SunCache { // like EulerCache: what was typed stays, also straight overhe
     SunAngles angles;
 };
 
+struct NewScript { // the dialog that asks for its name
+    Uuid entity; // that gets it
+    std::string name;
+    bool open = false;
+};
+
 struct Editor::State {
     Uuid openGroup;      // null: new voxels are loose. Otherwise they belong to this group
     Selection selection; // on the level of the open group
@@ -168,6 +175,12 @@ struct Editor::State {
     Uuid blueprintToDelete;
     bool openDeleteBlueprint = false;
     AssetRename assetRename;
+    NewScript newScript;
+
+    // play (design v3 3)
+    HeldValue held;
+    uint64_t linesSeen = 0; // in the console
+    bool scrollConsole = false;
 };
 
 struct PanelContext {
@@ -185,6 +198,7 @@ struct PanelContext {
     void change(std::string name, std::vector<Command> commands) const;
 
     void request(Request r) const; // the app performs the edits of the frame first
+    bool isPlaying() const { return frame.play != PlayState::Edit; } // running or paused: only values can be changed
     void notify(std::string text) const { state.notice = {std::move(text), ImGui::GetTime()}; }
 
     Level level() const { return *levelOf(world, state.openGroup); } // refresh() makes sure that it exists
@@ -206,6 +220,18 @@ void drawMaterialsPanel(const PanelContext& c);
 void drawBlueprintsPanel(const PanelContext& c);
 void drawStatsPanel(const PanelContext& c);
 void drawSettingsPanel(const PanelContext& c);
+void drawConsolePanel(const PanelContext& c);
+
+// ---- play (play_controls.cpp, script_editor.cpp) ------------------------------------------------------
+void drawPlayControls(const PanelContext& c); // in the menu bar
+void playShortcuts(const PanelContext& c);
+void drawPlayNotice(const PanelContext& c);   // at the top of a panel whose changes are lost at the end
+void drawPlayFrame();                         // around the window that is being drawn
+
+// The fields of a Scripts component. Returns true if something was changed.
+bool drawScripts(const PanelContext& c, Entity entity, Scripts& scripts);
+void drawScriptMenu(const PanelContext& c, Uuid entity); // the items: attach one of them, or a new one
+void drawNewScriptDialog(const PanelContext& c);
 
 void drawMenuBar(const PanelContext& c);
 void drawDialogs(const PanelContext& c);
@@ -257,6 +283,8 @@ void updateFlyCamera(const PanelContext& c, bool imageHovered, bool viewportFocu
 void drawToolButtons(const PanelContext& c);
 void setTool(const PanelContext& c, Tool tool);
 void updateTools(const PanelContext& c, const ViewportImage& image);
+void selectInPlay(const PanelContext& c, const ViewportImage& image); // instead of the tools
+void drawInPlay(const PanelContext& c, const ViewportImage& image);   // instead of the overlay
 void drawOverlay(const PanelContext& c, const ViewportImage& image);
 void acceptBlueprint(const PanelContext& c, const ViewportImage& image); // dropped on the image. Right after drawing that
 void updateGizmo(const PanelContext& c, const ViewportImage& image); // the sun has rings instead of arrows. Before updateTools: it comes first at a click

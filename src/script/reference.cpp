@@ -68,7 +68,7 @@ std::string referenceMarkdown() {
         "Made by the engine from its own list of functions (API version {}). Positions and distances are in voxels, angles in degrees and times in\n"
         "seconds. A `?` marks values that can be left out.\n\n"
         "## Events\n\nFunctions that a script can have. The engine calls them.\n\n",
-        kApiVersion);
+        kScriptApiVersion);
     for (std::size_t i = 0; i < kEventCount; ++i) {
         const EventInfo& event = eventInfo(Event(i));
         text += std::format("#### `{}(self{}{})`\n\n{}\n\n", event.name, event.params.empty() ? "" : ", ", parameters(event.params), event.description);

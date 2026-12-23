@@ -47,6 +47,7 @@ struct LoadedProject {
     SavedFiles saved;
     std::vector<std::string> warnings; // what was damaged or missing, for the user
     int format = kProjectFormatVersion; // an older one: saving keeps the old files in backupFolder(format)
+    int scriptApi = kScriptApiVersion;  // for which its scripts were written
 };
 
 std::string backupFolder(int format); // within the project's folder

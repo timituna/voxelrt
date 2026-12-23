@@ -60,6 +60,10 @@ void whenSettled(const PanelContext& c, std::function<void(const PanelContext&)>
 void refresh(const PanelContext& c) {
     Editor::State& state = c.state;
     ToolState& tools = state.tools;
+    if (c.isPlaying()) { // no levels: every object is one of its own, and scripts may remove any of them
+        std::erase_if(state.selection.entities, [&](Uuid id) { return c.world.find(id) == entt::null; });
+        return;
+    }
     if (state.floating) {
         state.floating->isLifted = true;
         if (state.floating->isLanding) { // nobody objected: they are in the world again
@@ -120,6 +124,7 @@ Combine combineByKeys() {
 void selectEntity(const PanelContext& outer, Uuid entity, Combine how) {
     whenSettled(outer, [entity, how](const PanelContext& c) {
         if (c.world.find(entity) == entt::null) return;
+        if (c.isPlaying()) return select(c, {{}, {entity}});
         const Uuid around = groupAround(c.world, entity);
         if (around != c.state.openGroup) { // only what is on the level can be selected
             if (!levelOf(c.world, around)) return;
@@ -160,7 +165,7 @@ std::string describe(const PanelContext& c, std::size_t voxels, const std::vecto
         const Entity entity = c.world.find(id);
         if (entity == entt::null) continue;
         if (registry.all_of<GroupRef>(entity)) ++groups;
-        else if (registry.any_of<PointLight, SunLight>(entity)) ++lights;
+        else if (registry.any_of<PointLight, SpotLight, SunLight>(entity)) ++lights;
         else if (registry.all_of<Camera>(entity)) ++cameras;
     }
     std::string text;

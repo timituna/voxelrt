@@ -7,6 +7,7 @@
 
 #include <format>
 #include <stdexcept>
+#include <string_view>
 
 namespace vx::present {
 namespace {
@@ -36,6 +37,18 @@ std::filesystem::path preferencesPath() {
     const std::filesystem::path result(path);
     SDL_free(path);
     return result;
+}
+
+std::string openInDefaultProgram(const std::filesystem::path& file) {
+    std::string url = "file://"; // with the characters that mean something in a URL written as numbers
+    const std::u8string path = file.generic_u8string();
+    if (!path.starts_with(u8'/')) url += '/'; // "C:/..."
+    for (const char8_t c : path) {
+        const bool isPlain = (c >= u8'a' && c <= u8'z') || (c >= u8'A' && c <= u8'Z') || (c >= u8'0' && c <= u8'9') || std::u8string_view(u8"/-_.~:").find(c) != std::u8string_view::npos;
+        if (isPlain) url += static_cast<char>(c);
+        else url += std::format("%{:02X}", static_cast<unsigned>(c));
+    }
+    return SDL_OpenURL(url.c_str()) ? std::string() : std::string(SDL_GetError());
 }
 
 Window::Window(const char* title, int width, int height) {

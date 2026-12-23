@@ -11,12 +11,14 @@ namespace {
 
 void fileMenu(const PanelContext& c) {
     const ProjectInfo& project = c.frame.project;
-    if (ImGui::MenuItem("Save", "Ctrl+S", false, !project.path.empty())) c.request(Request::Save);
+    const bool isEditing = !c.isPlaying();
+    if (ImGui::MenuItem("Save", "Ctrl+S", false, !project.path.empty() && isEditing)) c.request(Request::Save);
     if (project.path.empty()) ImGui::SetItemTooltip("This is a built-in scene without a project folder.");
+    else if (!isEditing) ImGui::SetItemTooltip("Stop the game first: what has changed in it is never saved.");
     if (ImGui::MenuItem("Open project...")) c.state.openOpenProject = true;
-    if (ImGui::MenuItem("Import .vox...")) c.state.openImport = true;
+    if (ImGui::MenuItem("Import .vox...", nullptr, false, isEditing)) c.state.openImport = true;
     ImGui::SetItemTooltip("Adds a scene made with MagicaVoxel to this project.");
-    if (ImGui::MenuItem("Project settings...")) c.state.openProjectSettings = true;
+    if (ImGui::MenuItem("Project settings...", nullptr, false, isEditing)) c.state.openProjectSettings = true;
     ImGui::Separator();
     if (ImGui::MenuItem("Close project")) c.request(Request::CloseProject);
     if (ImGui::MenuItem("Quit", "Ctrl+Q")) c.request(Request::Quit);
@@ -63,14 +65,20 @@ void editMenu(const PanelContext& c) {
 void shortcuts(const PanelContext& c) {
     // Not in the middle of a drag, and not while typing: a text field has an undo of its own.
     if (isBusy(c.state) || ImGui::GetIO().WantTextInput || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) return;
+    playShortcuts(c);
     constexpr ImGuiInputFlags kGlobal = ImGuiInputFlags_RouteGlobal;
     constexpr ImGuiInputFlags kRepeat = kGlobal | ImGuiInputFlags_Repeat;
+    if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Q, kGlobal)) c.request(Request::Quit);
+    if (c.isPlaying()) {
+        if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_S, kGlobal)) c.notify("Stop the game first: what has changed in it is never saved.");
+        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) deselect(c);
+        return;
+    }
     if (mayUndo(c) && ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Z, kRepeat)) undo(c);
     if (mayRedo(c) && (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z, kRepeat) ||
                        ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Y, kRepeat)))
         c.request(Request::Redo);
     if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_S, kGlobal) && !c.frame.project.path.empty()) c.request(Request::Save);
-    if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Q, kGlobal)) c.request(Request::Quit);
     if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_D, kGlobal)) duplicateSelected(c, false);
     if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_D, kGlobal)) duplicateSelected(c, true);
     if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_G, kGlobal)) groupSelected(c);
@@ -176,7 +184,7 @@ void drawMenuBar(const PanelContext& c) {
         fileMenu(c);
         ImGui::EndMenu();
     }
-    if (ImGui::BeginMenu("Edit")) {
+    if (ImGui::BeginMenu("Edit", !c.isPlaying())) {
         editMenu(c);
         ImGui::EndMenu();
     }
@@ -184,6 +192,7 @@ void drawMenuBar(const PanelContext& c) {
         if (ImGui::MenuItem("Reset layout")) c.state.resetLayout = true;
         ImGui::EndMenu();
     }
+    drawPlayControls(c);
     const std::string title = c.frame.project.name + (c.frame.project.unsaved ? " *" : "");
     ImGui::SetCursorPosX(ImGui::GetWindowWidth() - ImGui::CalcTextSize(title.c_str()).x - ImGui::GetStyle().ItemSpacing.x * 2.0f);
     ImGui::TextDisabled("%s", title.c_str());
@@ -199,6 +208,7 @@ void drawDialogs(const PanelContext& c) {
     problemsDialog(c);
     drawDeleteMaterialDialog(c);
     drawDeleteBlueprintDialog(c);
+    drawNewScriptDialog(c);
 }
 
 } // namespace vx::editor

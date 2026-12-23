@@ -53,7 +53,8 @@ void updateFlyCamera(const PanelContext& c, bool imageHovered, bool viewportFocu
         }
 
         // Looking at the scene is not a change to it: no undo step, no unsaved changes (design v2 5.2).
-        c.out.edits.push_back({"Move camera", {SetComponent{idOf(registry, entity), pose}}, 0, false});
+        if (c.isPlaying()) c.out.cameraMove = pose;
+        else c.out.edits.push_back({"Move camera", {SetComponent{idOf(registry, entity), pose}}, 0, false});
     }
 }
 

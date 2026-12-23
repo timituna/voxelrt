@@ -7,6 +7,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
+#include <format>
 #include <random>
 
 using namespace vx;
@@ -183,5 +184,33 @@ VX_TEST("render.spotlights") { // design v3 5.2
         important.important = true;
         mustApply(stage.world, SetComponent{lamp, important});
         CHECK(session.image(stage.world, 4) == image);
+    });
+}
+
+// Design v3 12.2: --headless --play. The last image shows where the scripts have brought everything, and it is the same each time.
+VX_TEST("render.a_played_scene_is_the_same_every_time") {
+    withGpu([](gpu::Context& context) {
+        World world;
+        app::buildScene(world, app::SceneKind::Test);
+        const Uuid script = generateUuid();
+        mustApply(world, CreateScript{script, "turn.lua"});
+        for (const Uuid id : world.sceneEntities()) {
+            const GroupRef* group = world.registry().try_get<GroupRef>(world.find(id));
+            if (!group) continue;
+            mustApply(world, SetComponent{group->definition, Scripts{{{script, {}}}}, group->definition});
+            break;
+        }
+        updateDerived(world);
+        const auto image = [&](uint32_t frames, float speed) {
+            app::Game game(world, {.scripts = {{"turn.lua", std::format("function update(self, dt) self.object:turn({} * dt) end", speed)}}, .graphics = {}});
+            const app::HeadlessResult result = app::renderHeadless(context, world, {.shaderDir = kShaderDir, .extent = kSmall, .samples = 4, .settings = game.graphics(), .game = &game, .playFrames = frames});
+            CHECK(game.console().empty());
+            return result.image;
+        };
+        const io::ImageRgba8 first = image(30, 60.0f), again = image(30, 60.0f), still = image(30, 0.0f);
+        CHECK(first.pixels == again.pixels);
+        const io::ImageRgba8 before = app::renderHeadless(context, world, {.shaderDir = kShaderDir, .extent = kSmall, .samples = 30}).image; // as many as the still one
+        CHECK(first.pixels != before.pixels);
+        CHECK(still.pixels == before.pixels); // running copies look like the edited scene
     });
 }

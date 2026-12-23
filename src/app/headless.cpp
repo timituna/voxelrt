@@ -7,6 +7,7 @@
 #include "render/renderer.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 
 namespace vx::app {
@@ -21,6 +22,7 @@ public:
             series.ms.push_back(pass.ms);
         }
     }
+    void add(const char* name, double ms) { add({{name, ms}}); }
     std::vector<PassStatistics> summarize() {
         std::vector<PassStatistics> result;
         for (Series& series : series_) {
@@ -47,12 +49,16 @@ HeadlessResult renderHeadless(gpu::Context& context, World& world, const Headles
                                         .debugPrintf = desc.debugPrintf});
     gpu::FrameRing frames(context);
     gpu::GpuTimer timer(context);
-    Statistics statistics;
+    Statistics statistics, play;
 
     // The same phases as the windowed loop, minus platform, UI and present.
-    while (renderer.samples() < desc.samples) {
-        updateDerived(world);
-        const render::SceneView view = render::extract(world);
+    for (uint32_t frame = 0; frame < desc.playFrames || renderer.samples() < desc.samples; ++frame) {
+        if (desc.game && frame < desc.playFrames) {
+            const auto start = std::chrono::steady_clock::now();
+            desc.game->advance(Game::kStep);
+            play.add("play", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+        } else if (!desc.game) updateDerived(world);
+        const render::SceneView view = render::extract(desc.game ? desc.game->world() : world);
         renderer.prepare(view);
         if (!renderer.problem().empty()) throw gpu::Error(renderer.problem());
 
@@ -71,6 +77,7 @@ HeadlessResult renderHeadless(gpu::Context& context, World& world, const Headles
     result.image = {desc.extent.width, desc.extent.height, std::vector<uint8_t>(bytes.size())};
     std::memcpy(result.image.pixels.data(), bytes.data(), bytes.size());
     result.passes = statistics.summarize();
+    if (std::vector<PassStatistics> summary = play.summarize(); !summary.empty()) result.play = summary[0];
     return result;
 }
 

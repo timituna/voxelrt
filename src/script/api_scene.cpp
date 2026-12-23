@@ -31,7 +31,7 @@ void addSceneApi(std::vector<ApiEntry>& entries) {
     // ---- scene --------------------------------------------------------------------------------------
     function("scene", "find", {{"name", ApiType::Text, "the name in the Scene panel"}}, ApiType::Object, "The first object with this name, also inside of groups; or nothing.",
              [](ApiContext& c, Arguments a) -> ScriptValue { return objectOrNothing(c, c.play.findByName(textAt(a, 0))); });
-    function("scene", "create", {{"blueprint", ApiType::Text, "the name in the Blueprints panel"}, {"position", ApiType::Vec3, "in the world"}, {"degrees", ApiType::Number, "how far it is turned around the vertical", true}},
+    function("scene", "create", {{"blueprint", ApiType::Text, "the name of a group with \"Keep as a blueprint\""}, {"position", ApiType::Vec3, "in the world"}, {"degrees", ApiType::Number, "how far it is turned around the vertical", true}},
              ApiType::Object, "Places a copy of a blueprint. Its scripts start in the next frame.", [](ApiContext& c, Arguments a) -> ScriptValue {
                  const Uuid blueprint = c.play.blueprintNamed(textAt(a, 0));
                  if (blueprint.isNull())

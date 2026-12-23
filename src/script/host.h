@@ -12,6 +12,7 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace vx::script {
@@ -92,6 +93,7 @@ private:
     std::map<Uuid, std::unique_ptr<ScriptProgram>> programs_; // by script; nullptr: cannot be used
     std::vector<std::unique_ptr<Instance>> instances_; // in the order of the Scene panel
     std::unordered_multimap<play::ObjectId, Instance*> byObject_;
+    std::unordered_set<play::ObjectId> seen_; // objects whose scripts were started, or could not be
     std::vector<Waiting> waiting_;
     Instance* running_ = nullptr;
     std::deque<ConsoleLine> console_;

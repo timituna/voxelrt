@@ -26,6 +26,7 @@ struct Options {
     std::optional<bool> vsync, reflections;  // unset = the user's setting (window) or the default (headless)
     uint32_t samples = 16;                   // headless: accumulated frames
     uint32_t frames = 0;                     // windowed: quit after this many; 0 = run until closed
+    uint32_t playFrames = 0;                 // headless: play so many frames first
     gpu::Validation validation;              // default depends on the build type
     bool debugPrintf = false;
     bool guiTest = false;

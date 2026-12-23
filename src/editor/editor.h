@@ -2,12 +2,14 @@
 // touches files or the GPU: it returns requests, and vx_app carries them out (design v2 9).
 #pragma once
 
+#include "core/play_info.h"
 #include "core/settings.h"
 #include "core/undo.h"
 #include "core/world.h"
 
 #include <imgui.h>
 
+#include <deque>
 #include <map>
 #include <memory>
 #include <optional>
@@ -56,6 +58,13 @@ struct FrameInfo {
         double ms;
     };
     std::vector<Pass> gpuPasses;
+
+    PlayState play = PlayState::Edit;      // unless Edit, the World is the running copy of the scene (design v3 3)
+    double playTime = 0.0;                 // seconds
+    const std::deque<ConsoleLine>* console = nullptr; // of this or the last time
+    uint64_t consoleLines = 0;             // so many were written
+    const ScriptFiles* scripts = nullptr;  // in the project's folder
+
     std::string deviceName, deviceDriver;
     std::string deviceWarning; // e.g. software rendering
     std::string renderProblem; // why some voxels are not shown
@@ -65,7 +74,7 @@ struct FrameInfo {
     uint32_t validationMessages = 0;
 };
 
-enum class Request { Undo, Redo, Save, CloseProject, Quit, BrowseForProject, BrowseForVoxFile };
+enum class Request { Undo, Redo, Save, CloseProject, Quit, BrowseForProject, BrowseForVoxFile, Play, Pause, Step, Stop };
 enum class UnsavedAnswer { Save, Discard, Cancel };
 
 struct Output {
@@ -77,6 +86,9 @@ struct Output {
     std::optional<GraphicsSettings> settings;    // not part of the World, not undoable
     bool resolutionPicked = false;               // drop customSize
     std::optional<PickQuestion> pick;
+    std::optional<Transform> cameraMove;         // during play, by flying around
+    std::optional<std::string> createScript;     // a new file below scripts/
+    std::optional<std::string> openScript;       // in the user's own editor
 };
 
 // What the renderer adds to the picture for the editor (design v2.5 3.3, 7.3).
@@ -97,6 +109,7 @@ public:
     void reset();                                       // another project was opened
     void showMessage(std::string message);              // over the viewport, for a few seconds
     void showProblems(std::string title, std::vector<std::string> lines); // until the user closes it
+    void addProblems(std::string title, std::vector<std::string> lines); // the same, together with what is shown already
     void askAboutUnsavedChanges(std::string before);    // "Save changes before <before>?"
     void onFolderChosen(std::string path);              // the answer to BrowseForProject
     void onVoxFileChosen(std::string path);             // the answer to BrowseForVoxFile
@@ -119,12 +132,18 @@ public:
     ViewAdditions additions(const World& world); // valid until the next draw()
 
     void select(Uuid entity); // of the scene itself: closes the open group
+    Uuid selectedEntity() const; // null: none, or several
+
+    // From now on draw() gets the World in which the user plays. What is selected and open in the edited one is put
+    // aside until endPlay() (design v3 3.1).
+    void beginPlay();
+    void endPlay();
 
     struct State; // internal, see panels.h
     const State& state() const { return *state_; } // for tests
 
 private:
-    std::unique_ptr<State> state_;
+    std::unique_ptr<State> state_, edited_; // edited_: exists while the user plays
 };
 
 } // namespace vx::editor

@@ -124,7 +124,7 @@ void ScriptHost::findNewScripts() {
     if (structure_ == play_.world().structure()) return;
     structure_ = play_.world().structure();
     for (const SceneTree::Node& node : play_.world().tree().nodes)
-        if (play_.registry().all_of<Scripts>(node.entity) && !byObject_.contains(play_.idOf(node.entity))) addScriptsOf(node.entity);
+        if (play_.registry().all_of<Scripts>(node.entity) && seen_.insert(play_.idOf(node.entity)).second) addScriptsOf(node.entity);
     for (const std::unique_ptr<Instance>& instance : instances_) instance->order = play_.registry().get<TreeNode>(play_.find(instance->object)).index;
     std::stable_sort(instances_.begin(), instances_.end(), [](const auto& a, const auto& b) { return a->order < b->order; });
 }

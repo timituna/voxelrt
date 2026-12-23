@@ -47,33 +47,36 @@ void FieldEditor::end(bool edited) {
 }
 
 void FieldEditor::operator()(const char* name, bool& value) {
-    const char* id = begin(name);
-    end(ImGui::Checkbox(id, &value));
+    const char* id = begin(name, value);
+    const bool edited = ImGui::Checkbox(id, &value);
+    end(edited, value);
 }
 
 void FieldEditor::operator()(const char* name, std::string& value) {
-    const char* id = begin(name);
-    end(ImGui::InputText(id, &value));
+    const char* id = begin(name, value);
+    const bool edited = ImGui::InputText(id, &value);
+    end(edited, value);
 }
 
 void FieldEditor::operator()(const char* name, glm::vec3& value) {
-    const char* id = begin(name);
+    const char* id = begin(name, value);
     const float largest = std::max({std::abs(value.x), std::abs(value.y), std::abs(value.z)});
-    end(ImGui::DragFloat3(id, &value.x, std::max(0.05f, largest * 0.002f), 0.0f, 0.0f, largest < 100.0f ? "%.2f" : "%.1f")); // has to fit into a narrow panel
+    const bool edited = ImGui::DragFloat3(id, &value.x, std::max(0.05f, largest * 0.002f), 0.0f, 0.0f, largest < 100.0f ? "%.2f" : "%.1f"); // has to fit into a narrow panel
+    end(edited, value);
 }
 
 void FieldEditor::operator()(const char* name, glm::vec3& value, Color) {
-    const char* id = begin(name);
+    const char* id = begin(name, value);
     // Shown the way a screen shows it, like the colours in the lists; stored linear.
     glm::vec3 shown = glm::pow(glm::max(value, 0.0f), glm::vec3(1.0f / 2.2f));
     const bool edited = ImGui::ColorEdit3(id, &shown.x, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
     if (edited) value = glm::pow(glm::max(shown, 0.0f), glm::vec3(2.2f));
-    end(edited);
+    end(edited, value);
     value = glm::max(value, glm::vec3(0.0f));
 }
 
 void FieldEditor::operator()(const char* name, glm::quat& value) {
-    const char* id = begin(name);
+    const char* id = begin(name, value);
     EulerCache local;
     EulerCache& euler = euler_ ? *euler_ : local;
     const bool cached = euler.entity == entity_ && std::abs(glm::dot(euler.rotation, value)) > 0.999999f;
@@ -83,34 +86,52 @@ void FieldEditor::operator()(const char* name, glm::quat& value) {
         value = glm::normalize(fromEulerDegrees(euler.degrees));
         euler.rotation = value;
     }
-    end(edited);
+    end(edited, value);
     helpTooltip("Rotation around X, Y and Z in degrees");
 }
 
 void FieldEditor::operator()(const char* name, float& value, Range range) {
-    const char* id = begin(name);
-    end(ImGui::DragFloat(id, &value, std::max(0.005f, std::abs(value) * 0.005f), range.min, range.max, "%.3f",
-                         ImGuiSliderFlags_AlwaysClamp));
+    const char* id = begin(name, value);
+    const bool edited = ImGui::DragFloat(id, &value, std::max(0.005f, std::abs(value) * 0.005f), range.min, range.max, "%.3f",
+                                         ImGuiSliderFlags_AlwaysClamp);
+    end(edited, value);
 }
 
 void FieldEditor::operator()(const char* name, float& value, Angle range) {
-    const char* id = begin(name);
+    const char* id = begin(name, value);
     float degrees = glm::degrees(value);
     const bool edited = ImGui::DragFloat(id, &degrees, 0.2f, glm::degrees(range.min), glm::degrees(range.max), "%.1f°",
                                          ImGuiSliderFlags_AlwaysClamp);
     if (edited) value = std::clamp(glm::radians(degrees), range.min, range.max);
-    end(edited);
+    end(edited, value);
 }
 
 void FieldEditor::operator()(const char* name, uint32_t& value) {
-    const char* id = begin(name);
-    end(ImGui::DragScalar(id, ImGuiDataType_U32, &value, 0.1f));
+    const char* id = begin(name, value);
+    const bool edited = ImGui::DragScalar(id, ImGuiDataType_U32, &value, 0.1f);
+    end(edited, value);
 }
 
 void FieldEditor::operator()(const char* name, uint32_t& value, Range range) {
-    const char* id = begin(name);
+    const char* id = begin(name, value);
     const auto lo = static_cast<uint32_t>(range.min), hi = static_cast<uint32_t>(range.max);
-    end(ImGui::DragScalar(id, ImGuiDataType_U32, &value, 2.0f, &lo, &hi, "%u", ImGuiSliderFlags_AlwaysClamp));
+    const bool edited = ImGui::DragScalar(id, ImGuiDataType_U32, &value, 2.0f, &lo, &hi, "%u", ImGuiSliderFlags_AlwaysClamp);
+    end(edited, value);
+}
+
+void FieldEditor::operator()(const char* name, glm::vec2& value) {
+    const char* id = begin(name, value);
+    const bool edited = ImGui::DragFloat2(id, &value.x, std::max(0.05f, std::max(std::abs(value.x), std::abs(value.y)) * 0.002f), 0.0f, 0.0f, "%.2f");
+    end(edited, value);
+}
+
+void FieldEditor::number(const char* name, double& value, std::optional<double> min, std::optional<double> max) {
+    const char* id = begin(name, value);
+    constexpr double kFar = 1e300;
+    const double lo = min.value_or(-kFar), hi = max.value_or(kFar);
+    const float speed = min && max ? float((hi - lo) / 400.0) : float(std::max(0.05, std::abs(value) * 0.005));
+    const bool edited = ImGui::DragScalar(id, ImGuiDataType_Double, &value, speed, min || max ? &lo : nullptr, min || max ? &hi : nullptr, "%.6g", ImGuiSliderFlags_AlwaysClamp);
+    end(edited, value);
 }
 
 void FieldEditor::operator()(const char*, Uuid&, AssetRef) {} // what a group contains is drawn, not chosen: see the inspector

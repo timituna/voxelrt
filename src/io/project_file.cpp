@@ -35,7 +35,7 @@ Json projectJson(const World& world, const std::string& name, const std::vector<
     std::sort(scripts.begin(), scripts.end());
     Json scriptList = Json::array();
     for (const auto& [path, id] : scripts) scriptList.push_back({{"id", toString(id)}, {"path", path}});
-    return {{"version", kProjectFormatVersion}, {"name", name}, {"voxelSize", world.voxelSize()},
+    return {{"version", kProjectFormatVersion}, {"scriptApi", kScriptApiVersion}, {"name", name}, {"voxelSize", world.voxelSize()},
             {"groups", groups}, {"scripts", scriptList}, {"scenes", Json::array({kSceneFile})}};
 }
 
@@ -412,6 +412,7 @@ LoadedProject loadProject(const fs::path& folder) {
     project.world = std::make_unique<World>();
     const Json root = readJson(folder / kProjectFileName);
     project.format = versionOf(root);
+    if (const auto api = root.find("scriptApi"); api != root.end() && api->is_number_integer()) project.scriptApi = api->get<int>();
     if (project.format < 3) readOldProject(folder, root, project);
     else Loader(folder, project).run(root);
     updateDerived(*project.world);

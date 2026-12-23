@@ -135,7 +135,9 @@ bool drawSelectionBar(const PanelContext& c, ImVec2 imageMin) {
 
 void drawViewportPanel(const PanelContext& c) {
     if (!ImGui::Begin(kViewportWindow, nullptr, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) return ImGui::End();
+    ImGui::BeginDisabled(c.isPlaying());
     drawToolButtons(c);
+    ImGui::EndDisabled();
     drawPath(c);
 
     const ImVec2 area = ImGui::GetContentRegionAvail();
@@ -153,13 +155,21 @@ void drawViewportPanel(const PanelContext& c) {
         ImGui::Image(ImTextureRef(c.frame.sceneTexture), size);
         const bool hovered = ImGui::IsItemHovered();
         ViewportImage image = ViewportImage::of(c.world, ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), c.frame.renderSize);
-        acceptBlueprint(c, image);
-        drawOverlay(c, image); // under the gizmo and the messages
-        drawMessages(c, image.min, image.max);
-        const bool isOnBar = drawSelectionBar(c, image.min);
-        image.hovered = hovered && !isOnBar && !c.state.camera.looking;
-        updateGizmo(c, image);
-        updateTools(c, image);
+        if (c.isPlaying()) {
+            drawInPlay(c, image);
+            drawMessages(c, image.min, image.max);
+            image.hovered = hovered && !c.state.camera.looking;
+            selectInPlay(c, image);
+            drawPlayFrame();
+        } else {
+            acceptBlueprint(c, image);
+            drawOverlay(c, image); // under the gizmo and the messages
+            drawMessages(c, image.min, image.max);
+            const bool isOnBar = drawSelectionBar(c, image.min);
+            image.hovered = hovered && !isOnBar && !c.state.camera.looking;
+            updateGizmo(c, image);
+            updateTools(c, image);
+        }
 
         if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) ImGui::SetWindowFocus();
         updateFlyCamera(c, hovered, ImGui::IsWindowFocused());

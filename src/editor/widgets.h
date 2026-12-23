@@ -11,6 +11,7 @@ namespace vx::editor {
 
 inline const ImVec4 kWarningColor{1.0f, 0.72f, 0.30f, 1.0f};
 inline const ImVec4 kErrorColor{1.0f, 0.42f, 0.38f, 1.0f};
+inline const ImVec4 kPlayColor{0.98f, 0.55f, 0.16f, 1.0f}; // nobody should mistake play for editing
 
 // Puts `label` in a left column and makes the next widget fill the rest of the row.
 void rowLabel(const char* label);

@@ -132,6 +132,59 @@ public:
         else tools_.hover.reset();
     }
 
+    // While the scene runs, a click only says what the inspector shows.
+    void updateInPlay() {
+        const ImVec2 mouse = ImGui::GetIO().MousePos;
+        if (image_.hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            if (clickIcon(mouse, false)) tools_.click.reset();
+            else tools_.click = ToolState::Click{{++tools_.lastQuestion, image_.pixelAt(mouse)}, mouse, false, Combine::Replace};
+        }
+        if (const std::optional<PickAnswer>& answer = c_.frame.pick; answer && tools_.click && answer->id == tools_.click->question.id) {
+            tools_.click.reset();
+            const Uuid member = answer->hit ? memberWith(c_.world, level_, answer->entity) : Uuid{};
+            if (member.isNull()) deselect(c_);
+            else selectEntity(c_, member);
+        }
+        if (tools_.click) c_.out.pick = tools_.click->question;
+    }
+    // Where a selected spotlight shines, which nothing else shows.
+    void drawCones(ImDrawList& list) const {
+        const entt::registry& registry = c_.world.registry();
+        for (const Uuid id : c_.state.selection.entities) {
+            const Entity entity = c_.world.find(id);
+            if (entity == entt::null || !registry.all_of<SpotLight, WorldTransform>(entity)) continue;
+            const SpotLight& spot = registry.get<SpotLight>(entity);
+            const glm::mat4& pose = registry.get<WorldTransform>(entity).worldFromLocal;
+            const float distance = std::min(spot.range, 60.0f), radius = distance * std::tan(std::min(spot.outerAngle, glm::radians(80.0f)));
+            const auto place = [&](int i) {
+                const float angle = float(i) * glm::two_pi<float>() / 24.0f;
+                return glm::vec3(pose * glm::vec4(radius * std::cos(angle), radius * std::sin(angle), -distance, 1.0f));
+            };
+            constexpr ImU32 kConeColor = IM_COL32(255, 205, 70, 200);
+            for (int i = 0; i < 24; ++i) {
+                image_.line(list, place(i), place(i + 1), kConeColor, 1.5f);
+                if (i % 6 == 0) image_.line(list, glm::vec3(pose[3]), place(i), kConeColor, 1.0f);
+            }
+        }
+    }
+    void drawInPlay(ImDrawList& list) const {
+        const entt::registry& registry = c_.world.registry();
+        if (c_.frame.play == PlayState::Paused) forEachIcon([&](Uuid id, ImVec2 at) { drawIcon(list, at, c_.world.find(id), c_.state.selection.contains(id)); });
+        if (c_.state.selection.entities.empty()) return;
+        drawCones(list);
+        const Entity selected = c_.world.find(c_.state.selection.entities[0]);
+        const TreeNode* node = registry.try_get<TreeNode>(selected);
+        if (!node) return;
+        const std::vector<SceneTree::Node>& nodes = c_.world.tree().nodes;
+        constexpr uint32_t kMostOutlines = 200;
+        for (uint32_t i = node->index; i < std::min(nodes[node->index].end, node->index + kMostOutlines); ++i) { // with everything in it
+            const GroupRef* ref = registry.try_get<GroupRef>(nodes[i].entity);
+            const VoxelVolume* volume = ref ? c_.world.volume(ref->definition) : nullptr;
+            const std::optional<CellBox> box = volume ? solidBounds(*volume) : std::nullopt;
+            if (box) image_.box(list, box->lo, box->hi, IM_COL32(255, 170, 40, 220), 1.5f, registry.get<WorldTransform>(nodes[i].entity).worldFromLocal);
+        }
+    }
+
 private:
     // ---- clicks -------------------------------------------------------------------------------
 
@@ -159,7 +212,7 @@ private:
         const entt::registry& registry = c_.world.registry();
         const Entity open = level_.group.isNull() ? Entity{entt::null} : c_.world.find(level_.group);
         for (const auto [entity, id, transform] : registry.view<const PersistentId, const WorldTransform>(entt::exclude<Hidden, GroupRef>).each()) {
-            if (!registry.any_of<PointLight, SunLight, Camera>(entity) || id.value == image_.cameraEntity) continue;
+            if (!registry.any_of<PointLight, SpotLight, SunLight, Camera>(entity) || id.value == image_.cameraEntity) continue;
             if (open != entt::null && !isInside(c_.world, entity, open)) continue; // out of reach
             glm::vec3 place(transform.worldFromLocal[3]);
             if (registry.all_of<SunLight>(entity)) // in the sky, where the light comes from
@@ -433,6 +486,7 @@ public:
     void draw(ImDrawList& list) const {
         forEachIcon([&](Uuid id, ImVec2 at) { drawIcon(list, at, c_.world.find(id), c_.state.selection.contains(id)); });
         drawWorldBoundary(list);
+        drawCones(list);
 
         if (!level_.group.isNull())
             if (const auto box = boundsOf(c_.world, level_.group)) image_.box(list, box->lo, box->hi, IM_COL32(110, 190, 255, 170), 1.5f);
@@ -545,10 +599,13 @@ private:
             list.AddTriangleFilled({at.x + r * 0.3f, at.y}, {at.x + r * 1.2f, at.y - r * 0.7f}, {at.x + r * 1.2f, at.y + r * 0.7f}, color);
             return;
         }
-        if (const PointLight* light = registry.try_get<PointLight>(entity)) {
-            const float strongest = std::max({light->color.r, light->color.g, light->color.b, 1e-6f});
-            color = ImGui::ColorConvertFloat4ToU32(toImGui(light->color / strongest));
-            list.AddCircleFilled(at, r * 0.9f, color);
+        const PointLight* light = registry.try_get<PointLight>(entity);
+        const SpotLight* spot = registry.try_get<SpotLight>(entity);
+        if (light || spot) {
+            const glm::vec3 shown = light ? light->color : spot->color;
+            color = ImGui::ColorConvertFloat4ToU32(toImGui(shown / std::max({shown.r, shown.g, shown.b, 1e-6f})));
+            if (light) list.AddCircleFilled(at, r * 0.9f, color);
+            else list.AddTriangleFilled({at.x, at.y - r * 1.1f}, {at.x + r, at.y + r * 0.9f}, {at.x - r, at.y + r * 0.9f}, color);
             return;
         }
         list.AddCircleFilled(at, r * 0.7f, color); // the sun
@@ -578,7 +635,7 @@ void setTool(const PanelContext& c, Tool tool) {
 void drawToolButtons(const PanelContext& c) {
     ToolState& tools = c.state.tools;
     const ImGuiIO& io = ImGui::GetIO();
-    const bool mayUseKeys = !io.WantTextInput && !io.KeyCtrl && !io.KeyAlt && !tools.stroke && !tools.usingGizmo && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
+    const bool mayUseKeys = !c.isPlaying() && !io.WantTextInput && !io.KeyCtrl && !io.KeyAlt && !tools.stroke && !tools.usingGizmo && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
     const ImGuiStyle& style = ImGui::GetStyle();
     const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
     const auto continueLine = [&](float width) { // or start another one in a narrow window
@@ -607,6 +664,18 @@ void drawToolButtons(const PanelContext& c) {
 
 void updateTools(const PanelContext& c, const ViewportImage& image) {
     if (image.hasCamera) Tools(c, image).update();
+}
+
+void selectInPlay(const PanelContext& c, const ViewportImage& image) {
+    if (image.hasCamera) Tools(c, image).updateInPlay();
+}
+
+void drawInPlay(const PanelContext& c, const ViewportImage& image) {
+    if (!image.hasCamera) return;
+    ImDrawList& list = *ImGui::GetWindowDrawList();
+    list.PushClipRect(image.min, image.max, true);
+    Tools(c, image).drawInPlay(list);
+    list.PopClipRect();
 }
 
 void drawOverlay(const PanelContext& c, const ViewportImage& image) {

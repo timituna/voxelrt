@@ -4,6 +4,7 @@
 #include "gpu/vk.h"
 
 #include <filesystem>
+#include <string>
 #include <vector>
 
 struct SDL_Window;
@@ -12,6 +13,8 @@ namespace vx::present {
 
 std::filesystem::path basePath();        // directory of the executable
 std::filesystem::path preferencesPath(); // the user's folder for this program, created if needed; empty = none
+// Shows a file with the program that the user has chosen for that kind of file. Returns why that failed, or nothing.
+std::string openInDefaultProgram(const std::filesystem::path& file);
 
 class Window {
 public:

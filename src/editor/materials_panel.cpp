@@ -41,7 +41,7 @@ void drawList(const PanelContext& c) {
         const uint64_t uses = voxels.contains(number) ? voxels[number] : 0;
         const std::string details = uses == 0 ? "" : std::format("{} {}", uses, uses == 1 ? "voxel" : "voxels");
         if (list.row({.id = info.id, .name = info.name, .details = details, .current = active == number, .swatch = &material.albedo})) active = number;
-        if (list.beginMenu()) {
+        if (!c.isPlaying() && list.beginMenu()) {
             active = number;
             if (ImGui::MenuItem("Duplicate")) {
                 const Plan copy = duplicateMaterial(c.world, number);
@@ -85,10 +85,13 @@ void drawMakeUnique(const PanelContext& c, MaterialNumber material) {
 
 void drawMaterialsPanel(const PanelContext& c) {
     if (!ImGui::Begin(kMaterialsWindow)) return ImGui::End();
+    drawPlayNotice(c);
+    ImGui::BeginDisabled(c.isPlaying());
     if (ImGui::Button("New material")) {
         const Plan plan = newMaterial(c.world);
         if (c.act("Create material", plan)) c.state.newMaterial = plan.material;
     }
+    ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::TextDisabled("(?)");
     helpTooltip("Click a material to use it with Place, Paint and Box fill. A change is seen on every voxel that has the "
@@ -106,12 +109,13 @@ void drawMaterialsPanel(const PanelContext& c) {
     ImGui::PushID(toString(id).c_str());
     FieldEditor fields;
     fields.help = &kHelp;
+    if (c.isPlaying()) fields.held = &c.state.held;
     VisibleFields visible{fields, material.transmission > 0.0f};
     visit(material, visible);
     if (fields.changed) c.change("Change material " + quoted(name), {SetMaterial{id, material}});
     if (material.metallic > 0.5f && !c.frame.settings.render.reflections)
         warningText("Metals look dark while reflections are off (Settings tab).");
-    drawMakeUnique(c, number);
+    if (!c.isPlaying()) drawMakeUnique(c, number);
     ImGui::PopID();
     ImGui::End();
 }

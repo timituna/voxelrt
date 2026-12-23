@@ -1,5 +1,6 @@
 {
   "version": 4,
+  "scriptApi": 1,
   "name": "Sample",
   "voxelSize": 0.05000000074505806,
   "groups": [

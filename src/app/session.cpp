@@ -1,6 +1,7 @@
 #include "app/session.h"
 
 #include "app/scenes.h"
+#include "app/script_library.h"
 
 #include <format>
 #include <stdexcept>
@@ -77,6 +78,7 @@ void Session::save(io::Storage& storage) {
     if (folder_.empty()) throw std::runtime_error("a built-in scene cannot be saved");
     io::saveProject(folder_, world(), project_.name, project_.saved, storage);
     history_.markSaved();
+    writeScriptHelp(folder_);
     discardRecovery();
 }
 

@@ -133,6 +133,9 @@ constexpr bool belongsToContents(std::size_t type) {
     return result;
 }
 
+// Without voxels these mean nothing.
+constexpr bool isOnlyForGroups(std::size_t type) { return type == componentIndex<Collision>(); }
+
 struct ContentsOf { // derived: the group has the components of this definition
     Uuid definition;
     uint64_t structure = 0; // of the definition when they were brought up to date

@@ -1,7 +1,9 @@
 // The editor driven through ImGui's input queue, without a window or a renderer.
 #include "world_state.h"
 
+#include "app/game.h"
 #include "app/scenes.h"
+#include "app/script_library.h"
 #include "core/cell_set.h"
 #include "core/raycast.h"
 #include "core/systems.h"
@@ -186,6 +188,194 @@ VX_TEST("editor.delete_and_undo_by_keyboard") {
     CHECK(names() == before);
     session.press(ImGuiKey_Y, {ImGuiMod_Ctrl});
     CHECK(names().size() == before.size() - 1);
+}
+
+// ---- play ----------------------------------------------------------------------------------------------
+
+namespace {
+// The editor and the game together, as the window loop does it.
+class PlaySession : public GuiSession {
+public:
+    PlaySession() {
+        const Uuid definition = addDefinition(world, solidBox({4, 4, 4}), "crate");
+        crate = addGroup(world, definition, {10, 0, 0});
+        other = addGroup(world, definition, {30, 0, 0});
+        const Uuid script = generateUuid();
+        mustApply(world, CreateScript{script, "move.lua"});
+        mustApply(world, SetComponent{definition, Scripts{{{script, {}}}}, definition});
+        addEntity(world, "camera", {Transform{{0, 5, 60}, {1, 0, 0, 0}}, Camera{}, ActiveCamera{}});
+        CHECK(history.perform(world, {"Move", {SetComponent{crate, Transform{{20, 0, 0}, {1, 0, 0, 0}}}}, 0, true}).empty());
+        updateDerived(world);
+        scripts = {{"move.lua", script::inspectScript(app::scriptLanguages(), "move.lua", [this](const std::string&) { return std::optional(kScript); })}};
+        frames(5);
+    }
+
+    void draw() override {
+        editor::FrameInfo info;
+        info.sceneTexture = 1;
+        info.renderSize = {1280, 720};
+        info.project = {.name = "Test", .path = "/test", .unsaved = history.hasUnsavedChanges(), .undo = {}, .redo = {}};
+        if (history.canUndo()) info.project.undo = history.undoName();
+        info.play = state;
+        info.scripts = &scripts;
+        if (game) {
+            info.console = &game->console();
+            info.consoleLines = game->linesWritten();
+            game->showProperties(editor.selectedEntity());
+        }
+        output = editor.draw(game ? game->world() : world, info);
+    }
+    void afterFrame() override {
+        for (const Edit& edit : output.edits) CHECK((game ? game->change(edit) : history.perform(world, edit)) == "");
+        if (output.cameraMove) state == PlayState::Paused ? game->moveFreeCamera(*output.cameraMove) : game->moveCamera(*output.cameraMove);
+        bool steps = false;
+        for (const editor::Request request : output.requests) {
+            if (request == editor::Request::Undo) history.undo(world);
+            if (request == editor::Request::Play && !game) {
+                updateDerived(world);
+                game = std::make_unique<app::Game>(world, app::Game::Desc{.scripts = {{"move.lua", kScript}}, .graphics = {}});
+                editor.beginPlay();
+            } else if (request == editor::Request::Play) game->dropFreeCamera();
+            if (request == editor::Request::Play) state = PlayState::Playing;
+            if (request == editor::Request::Pause) state = PlayState::Paused;
+            if (request == editor::Request::Step) steps = true;
+            if (request == editor::Request::Stop) {
+                game.reset();
+                editor.endPlay();
+                state = PlayState::Edit;
+            }
+        }
+        if (state == PlayState::Playing || steps) game->advance(app::Game::kStep);
+        else if (game) game->play().updateDerived();
+        else updateDerived(world);
+    }
+    glm::vec3 played(Uuid id) const { return game->world().registry().get<Transform>(game->world().find(id)).position; }
+
+    static inline const std::string kScript = "properties = { step = 1 }\nfunction update(self) self.object:move(vec3(self.step, 0, 0)) end";
+    World world;
+    UndoStack history;
+    editor::Editor editor;
+    editor::Output output;
+    std::unique_ptr<app::Game> game;
+    PlayState state = PlayState::Edit;
+    ScriptFiles scripts;
+    Uuid crate, other;
+};
+} // namespace
+
+// Design v3 12.2: change values in the inspector during play, then stop.
+VX_TEST("editor.play_changes_a_copy_and_stop_brings_everything_back") {
+    PlaySession session;
+    ImGuiIO& io = ImGui::GetIO();
+    session.editor.select(session.crate);
+    session.frames(3);
+    const WorldState before = capture(session.world);
+    const uint64_t state = session.history.state();
+
+    session.press(ImGuiKey_F5);
+    CHECK(session.game && session.state == PlayState::Playing);
+    CHECK(session.editor.selectedEntity() == session.crate); // still
+    const float x = session.played(session.crate).x;
+    session.frames(10);
+    CHECK(std::abs(session.played(session.crate).x - x - 10.0f) < 0.01f);
+
+    // The first number of the inspector: x. While it is dragged, it is what the user makes of it, although the script goes on.
+    const ImVec2 field(1376, 152);
+    session.moveTo(field);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    session.frames(2);
+    const float start = session.played(session.crate).x;
+    for (int i = 1; i <= 10; ++i) {
+        io.AddMousePosEvent(field.x - float(i) * 40.0f, field.y);
+        session.frame();
+    }
+    const float held = session.played(session.crate).x;
+    CHECK_MSG(held < start - 5.0f, "{} after dragging, {} before", held, start);
+    session.frames(20);
+    CHECK_MSG(std::abs(session.played(session.crate).x - held) < 1.5f, "{} was held, now it is {}", held, session.played(session.crate).x);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    session.frames(22);
+    CHECK(session.played(session.crate).x > held + 15.0f); // the script goes on from there
+    CHECK(session.played(session.other).x > 60.0f);         // the other copy was not changed
+
+    // Nothing else is possible.
+    session.press(ImGuiKey_Delete);
+    session.press(ImGuiKey_Z, {ImGuiMod_Ctrl});
+    session.press(ImGuiKey_D, {ImGuiMod_Ctrl});
+    session.press(ImGuiKey_G, {ImGuiMod_Ctrl});
+    session.press(ImGuiKey_2);
+    CHECK(session.game->world().find(session.crate) != entt::null);
+
+    // Pause, one frame at a time, and flying around.
+    session.press(ImGuiKey_F6);
+    CHECK(session.state == PlayState::Paused);
+    const float paused = session.played(session.crate).x;
+    session.frames(5);
+    CHECK(session.played(session.crate).x == paused);
+    session.press(ImGuiKey_F7);
+    CHECK(std::abs(session.played(session.crate).x - paused - 1.0f) < 0.01f);
+    session.moveTo({kDisplay.x * 0.5f, kDisplay.y * 0.55f});
+    io.AddMouseButtonEvent(ImGuiMouseButton_Right, true);
+    session.frames(3);
+    io.AddKeyEvent(ImGuiKey_W, true);
+    session.frames(20);
+    io.AddKeyEvent(ImGuiKey_W, false);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Right, false);
+    session.frames(2);
+    CHECK(session.game->hasFreeCamera());
+    session.press(ImGuiKey_F6);
+    CHECK(session.state == PlayState::Playing && !session.game->hasFreeCamera());
+
+    session.press(ImGuiKey_F5);
+    CHECK(!session.game && session.state == PlayState::Edit);
+    CHECK(capture(session.world) == before);
+    CHECK(session.history.state() == state && session.history.undoName() == "Move");
+    CHECK(session.editor.selectedEntity() == session.crate);
+    CHECK(session.editor.state().tools.active == editor::Tool::Select);
+    session.press(ImGuiKey_Z, {ImGuiMod_Ctrl}); // and undo works again
+    CHECK(session.world.registry().get<Transform>(session.world.find(session.crate)).position == glm::vec3(10, 0, 0));
+}
+
+VX_TEST("editor.voxels_that_float_are_put_down_before_play") {
+    PlaySession session;
+    setVoxels(session.world, {}, std::vector{runAt({0, 0, 0}, kDefaultNumber, 3)});
+    updateDerived(session.world);
+    session.moveTo({kDisplay.x * 0.5f, kDisplay.y * 0.55f});
+    session.press(ImGuiKey_A, {ImGuiMod_Ctrl});
+    session.press(ImGuiKey_D, {ImGuiMod_Ctrl}); // the copy floats
+    CHECK(session.editor.state().floating.has_value());
+    session.press(ImGuiKey_F5);
+    session.frames(3);
+    CHECK(session.game && countVoxels(session.game->world().looseVoxels()) == 6);
+    session.press(ImGuiKey_F5);
+    session.frames(3);
+    CHECK(countVoxels(session.world.looseVoxels()) == 6 && !session.editor.state().floating);
+    CHECK(session.editor.state().selection.cells.count() == 3); // still selected
+}
+
+VX_TEST("editor.scripts_are_attached_and_their_values_saved") {
+    PlaySession session;
+    // As the menu does it.
+    editor::Output out;
+    session.editor.select(session.crate);
+    session.frames(3);
+    const auto scripts = [&] { return session.world.registry().get<Scripts>(session.world.find(session.crate)).list; };
+    CHECK(scripts().size() == 1 && scripts()[0].properties.empty());
+    // Find the property in the inspector by dragging along its column.
+    const auto isChanged = [&] { return !scripts()[0].properties.empty(); };
+    for (float y = 350; y < 480 && !isChanged(); y += 5.0f) {
+        session.moveTo({1480, y});
+        ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        session.frames(2);
+        ImGui::GetIO().AddMousePosEvent(1560, y);
+        session.frames(3);
+        ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        session.frames(2);
+    }
+    CHECK(isChanged() && scripts()[0].properties[0].name == "step" && std::get<double>(scripts()[0].properties[0].value) > 1.0);
+    CHECK(session.world.registry().get<Scripts>(session.world.find(session.other)).list == scripts()); // linked copies share it
+    session.press(ImGuiKey_Z, {ImGuiMod_Ctrl});
+    CHECK(scripts()[0].properties.empty());
 }
 
 // ---- launcher ----------------------------------------------------------------------------------------
@@ -1145,6 +1335,21 @@ VX_TEST("editor.group_and_ungroup_change_nothing_that_is_seen") {
     CHECK(pictureOf(f.world) == picture && parts.cells == selection.cells && parts.entities.size() == 2);
     const WorldState now = capture(f.world);
     CHECK(now.entities == start.entities && now.looseVoxels == start.looseVoxels);
+}
+
+// What the group itself has, such as a light or a script, stays as an entry of its own.
+VX_TEST("editor.ungrouping_keeps_the_lights_of_the_group") {
+    ActionFixture f;
+    const Uuid tree = f.trees[1], definition = f.definitionOf(tree);
+    f.perform("light", {SetComponent{definition, SpotLight{.intensity = 7.0f}, definition}, SetComponent{definition, Collision{false}, definition}, SetComponent{tree, PointLight{}}});
+    const WorldState before = capture(f.world);
+    const Transform place = f.world.registry().get<Transform>(f.world.find(tree));
+    f.perform("ungroup", editor::ungroup(f.world, f.level(), std::array{tree}));
+    const Entity rest = f.world.find(tree);
+    CHECK((rest != entt::null && f.world.registry().all_of<PointLight, SpotLight>(rest) && !f.world.registry().any_of<GroupRef, Collision>(rest)));
+    CHECK(f.world.registry().get<SpotLight>(rest).intensity == 7.0f && f.world.registry().get<Transform>(rest) == place);
+    f.history.undo(f.world);
+    CHECK(capture(f.world) == before);
 }
 
 // Where groups overlap, the order decides what is seen. A new group goes where the picture stays the same if there
