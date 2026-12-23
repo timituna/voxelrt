@@ -1,5 +1,7 @@
 # 0028: One 3D image pair per model (changes ADR-0016)
 
+**Replaced by [0034](0034-chunk-pool.md).**
+
 **Decision.** Every voxel model on the GPU has a cell image and an occupancy image of its own. They are bound
 as two arrays of 32. Unused elements point to a tiny empty image. The earlier plan was one large atlas.
 

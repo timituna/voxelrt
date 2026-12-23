@@ -1,16 +1,17 @@
 # voxel-app
 
-A voxel scene editor for Linux with a ray-traced view. You build scenes from voxel models with the mouse,
-give them materials such as metal, light or glass, and save them as projects. The image is traced by a
-Vulkan 1.3 compute shader while you work.
+A voxel scene editor for Linux with a ray-traced view. You draw voxels with the mouse, group them into
+objects, give them materials such as metal, light or glass, and save the scene as a project. The image is
+traced by a Vulkan 1.3 compute shader while you work.
 
-![A village in the editor: two houses, trees and a pool](docs/screenshot.jpg)
+![A village in the editor. A wall that was just drawn is selected, ready to become a group](docs/screenshot.jpg)
 
 - **Projects** in ordinary folders, with undo for every change, automatic copies, and recovery after a crash
-- **Tools** to place, erase and paint voxels, to fill boxes, and to move models on the voxel grid
-- **Materials** shared by all models: colour, roughness, metal, emission and tinted glass that casts
+- **Drawing anywhere** in one large voxel grid: place, erase, paint, fill boxes
+- **Groups** made from any voxels you select, to move, copy, nest, open and take apart again
+- **Materials** shared by the whole project: colour, roughness, metal, emission and tinted glass that casts
   coloured shadows
-- **Up to 32 visible models** of up to 512³ voxels each, and import of MagicaVoxel `.vox` files
+- **Import** of MagicaVoxel `.vox` files
 
 - [Install and build](#install-and-build): [Fedora 45](#fedora-45), [Ubuntu 24.04](#ubuntu-2404)
 - [Using it](#using-it): [first steps](#first-steps), [tools](#tools-in-the-viewport), [projects](#projects), [command line](#command-line)
@@ -154,26 +155,50 @@ Xvfb for the window tests. CI uses the same script on both distributions.
    You get a piece of ground, a sun, a camera and some materials.
 2. **Look around:** hold the right mouse button on the image and move the mouse. **Fly** with `W` `A` `S`
    `D`, and `Q` / `E` for down / up.
-3. **Draw:** click the ground to select it. Choose **Erase** above the image and drag over the ground.
-4. **Add a model:** in the **Models** panel choose **New model...**. It appears on the ground, selected and
-   empty. Choose a material in the **Materials** panel, then **Place**, and click inside its box.
-5. **Move it:** choose **Select** and drag the arrows.
+3. **Draw:** choose a material in the **Materials** panel, then **Box fill** above the image, and drag on the
+   ground. Hold `Shift` during the drag to make the box higher. Try **Place** and **Erase**, too.
+4. **Group it:** choose **Box select** and drag on the ground around what you built. Everything that stands
+   there turns orange. Press `Ctrl+G`: now it is one object.
+5. **Move it:** drag the arrows. `Ctrl+D` makes a copy.
 6. Save with `Ctrl+S`.
+
+### Loose voxels and groups
+
+Voxels that you draw are **loose** at first. They belong to no group, like the ground of a new project. Draw as
+much as you like and group things later, or never.
+
+A **group** is an object: it can be moved, copied, hidden, renamed, and put into another group. Imported
+MagicaVoxel objects are groups. A group has no fixed size and does not harm what it touches: move it away, and
+the voxels below it are still there.
+
+| To do this | Do that |
+|---|---|
+| Make a group | Select voxels with **Box select** or **Select same**, then `Ctrl+G` |
+| Add voxels to a group | Select them, `Ctrl`+click the group, then `Ctrl+G` |
+| Change what is in a group | Double-click it with **Select**: it is **open**. What you draw now belongs to it, and the rest of the scene is protected. `Esc` or **Done** leaves it |
+| Take voxels out of a group | Open it, select them, `Ctrl+Shift+G` |
+| Take a group apart | Select it, `Ctrl+Shift+G`: its voxels are loose again |
+| Put groups together | Drag one onto another in the **Scene** panel |
+| Copy a group | `Ctrl+D` for an independent copy. `Ctrl+Shift+D` for a **linked** one, which shares its voxels: change one, and all of them change |
+
+While no group is open, *Erase*, *Paint* and *Box erase* work on everything you point at. *Box fill* only makes
+loose voxels.
 
 ### Tools in the viewport
 
-Buttons above the image, or the number keys. Except for Select and Pick, they change **only the selected
-model**, so nothing is edited by accident.
+Buttons above the image, or the number keys.
 
 | Key | Tool | What it does |
 |---|---|---|
-| `1` | Select | Click an entity to select it. Drag the arrows to move it; models move by whole voxels. Lights and cameras have icons to click |
-| `2` | Place | Adds voxels of the active material. A drag stays in one layer |
+| `1` | Select | Click a group, a loose voxel or the icon of a light or camera. Drag the arrows to move what is selected, by whole voxels |
+| `2` | Place | Adds voxels of the active material: on whatever you point at, or on the floor where nothing is. A drag stays in one layer |
 | `3` | Erase | Removes voxels, also one layer per drag |
 | `4` | Paint | Changes the material of voxels and follows the surface |
 | `5` | Pick | Makes the material of the clicked voxel the active one |
-| `6` | Box fill | Drag out a box. Hold `Shift` during the drag to set its height |
+| `6` | Box fill | Drag out a box. `Shift` during the drag sets its height |
 | `7` | Box erase | The same, but removes everything in the box |
+| `8` | Box select | Drag on the ground around something to select what stands there, or over a surface to select its voxels. `Shift` sets the height or depth. `Ctrl` adds, or takes away when you start on a selected voxel |
+| `9` | Select same | Click a voxel to select all connected ones of the same material. Both conditions can be switched off |
 
 ### Shortcuts
 
@@ -182,19 +207,22 @@ model**, so nothing is edited by accident.
 | Right mouse button | Look around; `W` `A` `S` `D` `Q` `E` to fly, `Shift` for four times the speed |
 | `Ctrl+Z`, `Ctrl+Shift+Z` or `Ctrl+Y` | Undo, redo |
 | `Ctrl+S` | Save |
-| `Ctrl+D`, `Delete`, `F2` | Duplicate, delete, rename the selected entity |
-| `Esc` | Give up a box, go back to Select, then deselect |
+| `Ctrl+G`, `Ctrl+Shift+G` | Group, ungroup |
+| `Ctrl+A` | Select all loose voxels, or all of the open group |
+| `Ctrl+D`, `Ctrl+Shift+D` | Duplicate, duplicate linked |
+| `Delete`, `F2` | Delete, rename |
+| `Esc` | One step back: give up a box, deselect, go back to Select, leave the group |
 | `Ctrl+Q` | Quit |
 
 ### Panels
 
-- **Scene:** all entities. Drag one onto another to make it a child; clear the checkbox to hide it.
-- **Inspector:** the components of the selected entity. Drag a number, or double-click it to type.
-- **Models:** the voxel models of the project. Several entities can show the same model, and an edit
-  changes all of them. *Make model unique* in the **Voxel Editor** panel gives an entity a copy of its own.
-- **Materials:** shared too. Editing one changes every voxel that uses it. *Make unique* copies it for this
-  model, or for the clicked voxel only. For glass, raise *Transmission*; *Tint distance* is the thickness,
-  in voxels, at which the glass has its full colour.
+- **Scene:** everything in the scene. Drag an entity onto another to put it in there; they then move together.
+  The checkbox hides an entity with everything below it.
+- **Inspector:** what is selected. Drag a number, or double-click it to type.
+- **Materials:** editing one changes every voxel that has it. *Make unique* gives the selected voxels or the
+  selected group a copy. For glass, raise *Transmission*; *Tint distance* is the thickness, in voxels, at which
+  the glass has its full colour.
+- **Voxels:** what new voxels belong to, which materials are in there, and editing by coordinates.
 - **Settings:** render resolution, reflections and other graphics options. They belong to you, not to the
   project, and are remembered.
 - **Stats:** frame rate, GPU times and memory.
@@ -203,6 +231,12 @@ model**, so nothing is edited by accident.
 
 Everything is measured in voxels. How large one voxel is in metres is a single number per project, in
 **File → Project settings...**; it can be changed at any time without changing the scene.
+
+**The sun** has a direction and no position. Select it and turn the rings in the middle of the scene, or set
+*Direction* and *Height* in the Inspector. The arrow shows where the light comes from.
+
+**In the background** the app saves power: a minimized window draws nothing at all, and one without the focus
+about ten pictures per second.
 
 ### Projects
 
@@ -213,8 +247,12 @@ project in the list has moved.
   the program or the computer stops, the launcher offers that copy the next time you open the project. If a
   save fails, for example because the disk is full, the previous save is untouched.
 - **MagicaVoxel:** **File → Import .vox...** adds a scene to the open project, as one undo step. Each object
-  becomes an entity. There is no export.
-- **At most 32 models are drawn**, the nearest ones. The Stats panel tells you when some are left out.
+  becomes a group. There is no export.
+- **Limits:** a voxel can be up to 2048 voxels away from the middle of the world, or from the position of its
+  group. A group can have 255 materials. The nearest 4096 groups are drawn; the Stats panel tells you when some
+  are left out.
+- **Older projects** open as before. Every model is a group now, also the ground: select it and press
+  `Ctrl+Shift+G` to make it loose. Once you save such a project, versions before 0.3 can no longer open it.
 - With git, put `.recovery/` into the project's `.gitignore`.
 
 ### Command line
@@ -226,7 +264,7 @@ project in the list has moved.
 | Option | Effect |
 |---|---|
 | `--project FOLDER` | Opens this project instead of the launcher |
-| `--scene NAME` | A built-in scene to try things: `default` (a 512³ landscape), `test`, `models` (20 models) or `glass` |
+| `--scene NAME` | A built-in scene to try things: `default` (a landscape 512 voxels wide), `test`, `models` (19 groups on some ground) or `glass` |
 | `--headless FILE.png` | Renders an image without a window, for example on a server |
 | `--size 720p`, `1080p`, `WxH` or `viewport` | Render resolution, for this run only |
 | `--samples N` | Headless: how many samples per pixel |
@@ -299,9 +337,10 @@ design 4.2 and checked by the `rules` test.
 | `shaders` | `trace.comp` and what it includes |
 | `tests` | Test program, golden images, and a sample project of every file version |
 
-More: the design in two parts, [the renderer](docs/design.md) and [the scene editor](docs/design-v2.md), which
-wins where they differ; the choices they left open, [v1 notes](docs/v1-notes.md) and
-[v2 notes](docs/v2-notes.md); [decision records](docs/adr); [performance](docs/perf.md).
+More: the design in two parts, [the renderer](docs/design.md) and [the scene editor](docs/design-v2.md);
+[decision records](docs/adr); the choices that were left open, [v1 notes](docs/v1-notes.md) and
+[v2 notes](docs/v2-notes.md); [performance](docs/perf.md). Where they differ, the newest decision record wins,
+then the scene editor design. How voxels and groups work now is in records 0032 to 0034.
 
 ## Troubleshooting
 

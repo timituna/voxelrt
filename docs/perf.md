@@ -2,27 +2,38 @@
 
 GPU timestamps, release build, default camera of a built-in scene.
 
-## Many models
+## Version 0.3: one pool of chunks
 
-The target is 30 fps at 1080p on the RTX 4080 laptop with 20 entities that share 5 models and no glass (design
-v2 2), so a `trace` median of at most 33.3 ms. **This still has to be measured there:**
+Voxels are in one buffer of chunks now and no longer in an image per model ([ADR-0034](adr/0034-chunk-pool.md)).
+On the CPU renderer that is faster in every scene. Both versions, run alternately on the same machine:
+
+| Date | Device | Scene | Resolution | 0.2.0, trace median | 0.3.0, trace median |
+|---|---|---|---|---|---|
+| 2026-12-23 | lavapipe on 4 cores | `default`, 512 voxels wide | 1080p | 2913 and 3191 ms | 1646 and 1706 ms |
+| 2026-12-23 | the same | `models` | 1080p | 915 ms | 828 ms |
+| 2026-12-23 | the same | `glass` | 1080p | 1833 ms | 1625 ms |
+| 2026-12-23 | the same | 3000 groups that share 1 model | 1080p | not possible | 2420 ms |
+
+4 or 5 samples each, 3 for the last row. **On the RTX 4080 this version has not been measured yet.** A GPU caches
+images and buffers differently, so the gain there can be smaller, or none:
+
+```bash
+./build/release/bin/voxel-app --headless perf.png --size 1080p --samples 200
+```
 
 ```bash
 ./build/release/bin/voxel-app --headless perf.png --scene models --size 1080p --samples 200
 ```
 
-It is very likely met. On the CPU renderer, all on the same machine, the 20 models need a third of the time of the
-512³ landscape, which takes 3.5 ms on the RTX 4080. So the simple loop over all boxes stays (design v2 6.1).
+The target is a `trace` median of at most 33.3 ms for both (F10, and design v2 2 with 20 entities and no glass).
 
-| Date | Device | Scene | Resolution | trace, median | trace, worst |
-|---|---|---|---|---|---|
-| 2026-12-22 | lavapipe on 4 cores | `default`, 512³ | 1080p | 2317 ms | 2887 ms |
-| 2026-12-22 | the same | `models`, 20 entities | 1080p | 710 ms | 802 ms |
-| 2026-12-22 | the same | `glass` | 1080p | 1432 ms | 2342 ms |
+## Version 0.2 on the RTX 4080
 
-These rows have 5 samples each. Do not compare them with the lavapipe rows below: the rented machine was slower
-that day. Run alternately on it, version 0.1.0 and this one draw the landscape at 720p in 1.04 to 1.07 s and 1.04
-to 1.13 s, so support for many models and glass costs one large opaque model at most a few percent.
+Read from the Stats panel while editing, with vertical sync at 144 Hz:
+
+| Date | Device | Scene | Resolution | trace |
+|---|---|---|---|---|
+| 2026-12-22 | RTX 4080 Laptop, Fedora 45 | a project with the MagicaVoxel model `monu6` | 1080p | 1.30 to 1.70 ms |
 
 ## One large model
 
@@ -59,4 +70,4 @@ If a later change misses the target, in this order:
 2. Lower *Max steps* in the **Settings** panel. It is the longest walk of a ray through the grid.
 3. Try other workgroup sizes in `trace.comp` (8 × 8 now).
 
-`upload` is at most 0.025 ms on the RTX 4080 while nothing changes. A large edit is spread over frames at 8 MiB per frame.
+`upload` is at most 0.025 ms on the RTX 4080 while nothing changes. An edit of more than 8 MiB waits for the GPU once.
