@@ -1,5 +1,7 @@
 # 0026: Materials are shared assets referenced through palettes
 
+**The palettes are replaced by [0035](0035-material-numbers.md).** Materials are still shared assets.
+
 **Decision.** A voxel is one byte: a slot in the palette of its model. A slot holds the `Uuid` of a
 `MaterialAsset`, which belongs to the project. Slot 0 is air. *Default* always exists; empty or broken
 references show it.

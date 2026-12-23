@@ -2,20 +2,18 @@
 
 GPU timestamps, release build, default camera of a built-in scene.
 
-## Version 0.3: one pool of chunks
+## Version 0.4: the village
 
-Voxels are in one buffer of chunks now and no longer in an image per model ([ADR-0034](adr/0034-chunk-pool.md)).
-On the CPU renderer that is faster in every scene. Both versions, run alternately on the same machine:
+The target of [design v2.5](design-v2.5.md) 7.4 is a `trace` median of at most **33.3 ms** at 1080p on the RTX 4080
+laptop, with 500 copies of 20 groups on 1024 × 1024 voxels of terrain. The built-in scene `village` is just that.
+**It has not been measured yet.** This does it:
 
-| Date | Device | Scene | Resolution | 0.2.0, trace median | 0.3.0, trace median |
-|---|---|---|---|---|---|
-| 2026-12-23 | lavapipe on 4 cores | `default`, 512 voxels wide | 1080p | 2913 and 3191 ms | 1646 and 1706 ms |
-| 2026-12-23 | the same | `models` | 1080p | 915 ms | 828 ms |
-| 2026-12-23 | the same | `glass` | 1080p | 1833 ms | 1625 ms |
-| 2026-12-23 | the same | 3000 groups that share 1 model | 1080p | not possible | 2420 ms |
+```bash
+./build/release/bin/voxel-app --headless village.png --scene village --size 1080p --samples 200
+```
 
-4 or 5 samples each, 3 for the last row. **On the RTX 4080 this version has not been measured yet.** A GPU caches
-images and buffers differently, so the gain there can be smaller, or none:
+These two show whether two bytes per voxel and a buffer instead of images ([ADR-0036](adr/0036-chunk-pool.md)) cost
+anything there. The first one took 3.3 to 3.5 ms in version 0.1 (below):
 
 ```bash
 ./build/release/bin/voxel-app --headless perf.png --size 1080p --samples 200
@@ -25,7 +23,36 @@ images and buffers differently, so the gain there can be smaller, or none:
 ./build/release/bin/voxel-app --headless perf.png --scene models --size 1080p --samples 200
 ```
 
-The target is a `trace` median of at most 33.3 ms for both (F10, and design v2 2 with 20 entities and no glass).
+On the CPU renderer, version 0.4 is as fast as 0.3 in the landscape and up to a fifth slower with many small groups.
+Both versions, run alternately on the same machine, 4 or 5 samples each:
+
+| Date | Device | Scene | Resolution | 0.3.0, trace median | 0.4.0, trace median |
+|---|---|---|---|---|---|
+| 2026-12-23 | lavapipe on 4 cores | `default`, 512 voxels wide | 1080p | 1448 and 1484 ms | 1455 and 1523 ms |
+| 2026-12-23 | the same | `models` | 1080p | 708 and 758 ms | 786 and 931 ms |
+| 2026-12-23 | the same | `glass` | 1080p | 1200 and 1218 ms | 1214 and 1378 ms |
+| 2026-12-23 | the same | `village` | 1080p | does not exist | 2321 ms |
+
+**The editor** itself needs little time on the CPU. Measured without rendering in the village, on one core of the same
+machine:
+
+| What | Time |
+|---|---|
+| One frame, also while painting | 0.1 to 0.3 ms; 1.6 ms at most |
+| One frame with all 47.5 million loose voxels selected | 1.9 ms |
+| Selecting all of them | 90 ms |
+| Making a group of them, and undoing that | 470 ms and 50 ms |
+
+## Version 0.3: one pool of chunks
+
+Since version 0.3, voxels are in one buffer of chunks and no longer in an image per model. On the CPU renderer that was
+faster in every scene:
+
+| Date | Device | Scene | Resolution | 0.2.0, trace median | 0.3.0, trace median |
+|---|---|---|---|---|---|
+| 2026-12-23 | lavapipe on 4 cores | `default`, 512 voxels wide | 1080p | 2913 and 3191 ms | 1646 and 1706 ms |
+| 2026-12-23 | the same | `models` | 1080p | 915 ms | 828 ms |
+| 2026-12-23 | the same | `glass` | 1080p | 1833 ms | 1625 ms |
 
 ## Version 0.2 on the RTX 4080
 
