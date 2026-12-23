@@ -13,7 +13,7 @@ of the world made it 16 MB large, and every edit built and uploaded all of it.
 
 **Difference from design v2.5 7.1.** The pool is a *buffer* and not a set of 3D images. It grows in steps of any size
 instead of 256 MiB pages, needs no indexing of an array of images, and on the software renderer it was faster than
-images. A GPU may cache images better, but on the RTX 4080 the village takes 3.75 ms, a ninth of what is allowed. Only
+images. A GPU may cache images better, but on the RTX 4080 the village takes 3.82 ms, a ninth of what is allowed. Only
 `renderer.cpp` and `dda.glsl` know the difference.
 
 **Consequences**

@@ -8,9 +8,10 @@ The target of [design v2.5](design-v2.5.md) 7.4 is a `trace` median of at most *
 laptop, with 500 copies of 20 groups on 1024 × 1024 voxels of terrain. The built-in scene `village` is just that. The
 target is met with much to spare:
 
-| Date | Device | Scene | Resolution | trace, median | trace, worst | upload, worst |
-|---|---|---|---|---|---|---|
-| 2026-12-23 | RTX 4080 Laptop, Fedora 45 | `village`, 200 samples | 1080p | **3.75 ms** | 6.25 ms | 0.01 ms |
+| Date | Version | Device | Scene | Resolution | trace, median | trace, worst | upload, worst |
+|---|---|---|---|---|---|---|---|
+| 2026-12-23 | 0.4.0 | RTX 4080 Laptop, Fedora 45 | `village`, 200 samples | 1080p | 3.75 ms | 6.25 ms | 0.01 ms |
+| 2026-12-23 | 0.4.1 | the same | the same | 1080p | **3.82 ms** | 6.47 ms | 0.00 ms |
 
 ```bash
 ./build/release/bin/voxel-app --headless village.png --scene village --size 1080p --samples 200
@@ -38,8 +39,8 @@ Both versions, run in turns on the same machine, 4 samples each time:
 | 2026-12-23 | the same | `village` | 1080p | does not exist | 2016 and 2036 ms |
 
 Version 0.4.1 finds chunks through a table with two levels ([ADR-0036](adr/0036-chunk-pool.md)). The additional lookup
-costs about 2 % on the CPU renderer. It has not been measured on the RTX 4080. Both versions in turns, three times each,
-5 samples each time:
+costs about 2 % on the CPU renderer. The village on the RTX 4080 (above) agrees with that, with one run of each version.
+On the CPU renderer, both versions in turns, three times each, 5 samples each time:
 
 | Date | Device | Scene | Resolution | 0.4.0, trace median | 0.4.1, trace median |
 |---|---|---|---|---|---|
