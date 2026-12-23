@@ -82,6 +82,36 @@ void addInverse(std::vector<Command>& inverses, Command inverse) {
     inverses.push_back(std::move(inverse));
 }
 
+// The definitions that lose a user, a blueprint or their outer group with the change that `inverse` takes back.
+void addReleased(const Command& inverse, std::vector<Uuid>& released) {
+    const auto add = [&](const AnyComponent& component) {
+        if (const GroupRef* ref = std::get_if<GroupRef>(&component)) released.push_back(ref->definition);
+    };
+    if (const auto* c = std::get_if<CreateEntity>(&inverse)) std::for_each(c->components.begin(), c->components.end(), add);
+    if (const auto* c = std::get_if<SetComponent>(&inverse)) add(c->value);
+    if (const auto* c = std::get_if<SaveBlueprint>(&inverse); c && c->saved) released.push_back(c->id);
+    if (const auto* c = std::get_if<CreateDefinition>(&inverse))
+        for (const EntityRecord& child : c->children) std::for_each(child.components.begin(), child.components.end(), add);
+}
+
+// A definition that nothing uses any more moves from the World into the undo step: compressed there, counted by
+// the memory limit, and gone with the step. Undoing the step brings it back first.
+void removeUnused(World& world, std::vector<Command>& inverses) {
+    std::vector<Uuid> released;
+    for (const Command& inverse : inverses) addReleased(inverse, released);
+    if (released.empty()) return;
+    const std::vector<Uuid> used = definitionsInUse(world);
+    while (!released.empty()) {
+        const Uuid id = released.back();
+        released.pop_back();
+        if (std::binary_search(used.begin(), used.end(), id)) continue;
+        ApplyResult result = world.apply(DestroyDefinition{id}); // refused if it is gone already, or while another unused one needs it
+        if (!result.ok) continue;
+        addReleased(result.inverse, released);
+        inverses.push_back(std::move(result.inverse));
+    }
+}
+
 } // namespace
 
 std::string UndoStack::perform(World& world, const Edit& edit) {
@@ -99,13 +129,14 @@ std::string UndoStack::perform(World& world, const Edit& edit) {
         }
         inverses.push_back(std::move(result.inverse));
     }
-    // The first test is a quick one: it also counts groups that only the undo history still knows.
+    // The first test is a quick one: it also counts groups that this edit leaves without a use.
     if (world.mixedChunks() > std::max(chunkLimit_, mixedBefore) && mixedChunksInUse(world) > chunkLimit_) {
         rollBack();
         return std::format("That needs more memory for voxels than there is on the graphics card ({} MiB).",
                            (chunkLimit_ * kChunkCells * sizeof(MaterialNumber)) >> 20);
     }
     if (inverses.empty() || !edit.undoable) return {};
+    removeUnused(world, inverses);
 
     const bool continues = edit.gesture != 0 && position_ == steps_.size() && canUndo() && steps_.back().gesture == edit.gesture;
     while (steps_.size() > position_) { // a new edit ends what could be redone

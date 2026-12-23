@@ -156,6 +156,53 @@ VX_TEST("undo.memory_is_limited") {
     CHECK(countVoxels(world.looseVoxels()) == 64u * 2000u);
 }
 
+VX_TEST("undo.deleted_groups_leave_the_memory") {
+    World world;
+    for (int i = 0; i < 9; ++i) addMaterial(world, "m");
+    const auto noise = [](uint32_t seed) {
+        VoxelVolume volume;
+        std::vector<VoxelRun> runs;
+        std::mt19937 rng(seed);
+        for (int i = 0; i < 9000; ++i) runs.push_back(runAt({int(rng() % 64), int(rng() % 64), int(rng() % 64)}, uint32_t(1 + rng() % 9)));
+        applyRuns(volume, runs);
+        return volume;
+    };
+    const Uuid inner = addDefinition(world, noise(1)), outer = addDefinition(world, noise(2)), kept = addDefinition(world, noise(3));
+    addGroup(world, inner, {}, outer);
+    const Uuid first = addGroup(world, outer), second = addGroup(world, outer), other = addGroup(world, kept);
+    mustApply(world, SaveBlueprint{kept, true});
+    UndoStack history(1'000'000);
+    const auto perform = [&](Command command) { CHECK(history.perform(world, {"Edit", {std::move(command)}, 0, true}).empty()); };
+    const WorldState start = capture(world);
+
+    perform(DestroyEntity{first}); // a linked copy is left
+    CHECK(world.assets().groups.count() == 3 && world.mixedChunks() == 24);
+    perform(DestroyEntity{second});
+    CHECK(world.assets().groups.count() == 1 && world.mixedChunks() == 8); // the group inside went with it
+    CHECK(history.memoryUsed() > 2 * 9000 && history.memoryUsed() < 200'000); // the history has them, compressed
+    perform(DestroyEntity{other});
+    CHECK(world.assets().groups.count() == 1); // a blueprint
+    perform(SaveBlueprint{kept, false});
+    CHECK(world.assets().groups.count() == 0 && world.mixedChunks() == 0);
+    const WorldState empty = capture(world);
+    for (int i = 0; i < 2; ++i) {
+        while (history.canUndo()) history.undo(world);
+        CHECK(capture(world) == start);
+        while (history.canRedo()) history.redo(world);
+        CHECK(capture(world) == empty);
+    }
+
+    // However many groups come and go, the memory limit of the history holds for all of it.
+    for (uint32_t i = 0; i < 40; ++i) {
+        const Uuid definition = generateUuid(), group = generateUuid();
+        CHECK(history.perform(world, {"Add", {CreateDefinition{definition, "g", encodeVolume(noise(i)), {}}, CreateEntity{group, {Name{"g"}, GroupRef{definition}}}}, 0, true}).empty());
+        perform(DestroyEntity{group});
+        CHECK(world.assets().groups.count() == 0 && world.mixedChunks() == 0 && history.memoryUsed() <= 1'000'000);
+    }
+    while (history.canUndo()) history.undo(world);
+    CHECK(definitionsInUse(world).size() == world.assets().groups.count());
+}
+
 VX_TEST("undo.edits_that_do_not_fit_on_the_gpu_are_refused") { // design v2.5 7.1
     Fixture f;
     f.history.setChunkLimit(3);

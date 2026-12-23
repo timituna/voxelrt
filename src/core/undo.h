@@ -1,4 +1,5 @@
-// The undo history (design v2 5.2). It performs edits, so that nothing can be done without being undoable.
+// The undo history (design v2 5.2). It performs edits, so that nothing can be done without being undoable. It also
+// keeps the groups that were deleted: the World has only those that something uses.
 #pragma once
 
 #include "core/world.h"

@@ -26,7 +26,7 @@ struct GroupDefinition { // the contents of a group (ADR-0034): the scene has th
 };
 
 struct Assets {
-    AssetTable<GroupDefinition> groups; // also those that nothing uses any more: undo may bring a copy back
+    AssetTable<GroupDefinition> groups; // when nothing uses one any more, UndoStack takes it out
     AssetTable<MaterialAsset> materials;
 };
 
