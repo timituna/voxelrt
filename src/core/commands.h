@@ -16,7 +16,8 @@ namespace vx {
 
 // ---- entities (design v2.5 6.4) -----------------------------------------------------------------
 // `owner` says whose entities are meant: null = the scene, otherwise a group definition. A change to a
-// definition shows in all of its copies.
+// definition shows in all of its copies. SetComponent and RemoveComponent also take the definition itself as the id:
+// that is for the components that belong to the contents of a group (belongsToContents()).
 inline constexpr uint32_t kAtTheEnd = ~0u;
 
 struct CreateEntity { // must contain a Name; at most one component per type
@@ -62,6 +63,7 @@ struct CreateDefinition { // the contents of a group: new, duplicated, imported,
     EncodedBytes voxels; // as in a .vxm file; null = the file is missing: a placeholder that keeps references alive
     std::vector<EntityRecord> children;
     bool savedAsBlueprint = false;
+    std::vector<AnyComponent> components{}; // of the group itself, shared by its copies
 };
 struct DestroyDefinition { // rejected while groups use it
     Uuid id;
@@ -85,7 +87,15 @@ struct SetMaterial {
     Uuid id;
     MaterialAsset value;
 };
-struct RenameAsset { // a group definition or a material
+// Script files are found in the project's folder. The project remembers which id belongs to which file (design v3 10.2).
+struct CreateScript {
+    Uuid id;
+    std::string path; // below scripts/, with '/'
+};
+struct DestroyScript { // rejected while objects have it
+    Uuid id;
+};
+struct RenameAsset { // a group definition, a material or a script, whose name is its path
     Uuid id;
     std::string name;
 };
@@ -95,7 +105,7 @@ struct SetVoxelSize { // how large one voxel is; changes no other number (design
 
 using Command = std::variant<CreateEntity, DestroyEntity, MoveEntity, SetComponent, RemoveComponent, EditVolume,
                              CreateDefinition, DestroyDefinition, SaveBlueprint, CreateMaterial, DestroyMaterial,
-                             SetMaterial, RenameAsset, SetVoxelSize>;
+                             SetMaterial, RenameAsset, SetVoxelSize, CreateScript, DestroyScript>;
 
 struct ApplyResult {
     bool ok = false;

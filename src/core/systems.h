@@ -21,7 +21,7 @@ Transform toTransform(const glm::mat4& matrix);
 // the copy and its definition contain them. Does nothing if World::structure() is still the same.
 void expandGroups(World& world);
 // Transform -> WorldTransform, and Disabled -> Hidden. Groups stand on whole voxels and do not turn what is in
-// them.
+// them, except in a play copy.
 void propagateTransforms(World& world);
 void updateDerived(World& world); // both
 
@@ -41,7 +41,10 @@ struct PlacedVolume {
     const VoxelVolume* volume = nullptr; // valid until the World changes
     glm::ivec3 origin{0};
     uint32_t priority = 0; // the highest is seen where several have a voxel in the same cell (design v2.5 3.3)
+    glm::mat4 worldFromLocal{1.0f};
+    bool isOnGrid = true; // only during play it may be false; then `origin` is about where it is
 };
+bool isOnGrid(const glm::mat4& pose); // not turned, and on whole voxels
 // Lowest priority first: the loose voxels, then the groups in the order of the Scene panel, a group before
 // what is inside it. `openGroup` and everything in it come last.
 std::vector<PlacedVolume> placedVolumes(const World& world, Uuid openGroup = {});

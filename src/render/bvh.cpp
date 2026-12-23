@@ -7,28 +7,28 @@ namespace vx::render {
 namespace {
 
 struct Builder {
-    std::span<const CellBox> boxes;
+    std::span<const Box> boxes;
     std::vector<gpu::Node> nodes;
 
-    glm::ivec3 middle(uint32_t i) const { return boxes[i].lo + boxes[i].hi; } // times two
+    glm::vec3 middle(uint32_t i) const { return boxes[i].lo + boxes[i].hi; } // times two
 
     void add(std::span<uint32_t> members) {
         const std::size_t at = nodes.size();
-        glm::ivec3 lo = boxes[members[0]].lo, hi = boxes[members[0]].hi;
-        glm::ivec3 first = middle(members[0]), last = first;
+        glm::vec3 lo = boxes[members[0]].lo, hi = boxes[members[0]].hi;
+        glm::vec3 first = middle(members[0]), last = first;
         for (const uint32_t i : members) {
             lo = glm::min(lo, boxes[i].lo);
             hi = glm::max(hi, boxes[i].hi);
             first = glm::min(first, middle(i));
             last = glm::max(last, middle(i));
         }
-        nodes.push_back({.lo = glm::vec3(lo), .next = 0, .hi = glm::vec3(hi), .instance = members.size() == 1 ? members[0] : gpu::kNone});
+        nodes.push_back({.lo = lo, .next = 0, .hi = hi, .instance = members.size() == 1 ? members[0] : gpu::kNone});
         if (members.size() > 1) { // in the middle of the longest side
-            const glm::ivec3 spread = last - first;
+            const glm::vec3 spread = last - first;
             const int axis = spread.x >= spread.y ? (spread.x >= spread.z ? 0 : 2) : (spread.y >= spread.z ? 1 : 2);
             const std::size_t half = members.size() / 2;
             std::nth_element(members.begin(), members.begin() + std::ptrdiff_t(half), members.end(), [&](uint32_t a, uint32_t b) {
-                const int ma = middle(a)[axis], mb = middle(b)[axis];
+                const float ma = middle(a)[axis], mb = middle(b)[axis];
                 return ma != mb ? ma < mb : a < b; // the same tree for the same instances
             });
             add(members.first(half));
@@ -40,7 +40,7 @@ struct Builder {
 
 } // namespace
 
-std::vector<gpu::Node> buildTree(std::span<const CellBox> boxes) {
+std::vector<gpu::Node> buildTree(std::span<const Box> boxes) {
     if (boxes.empty()) return {};
     std::vector<uint32_t> members(boxes.size());
     std::iota(members.begin(), members.end(), 0u);

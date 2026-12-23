@@ -1,0 +1,57 @@
+{
+  "version": 4,
+  "name": "Group",
+  "savedAsBlueprint": false,
+  "components": {},
+  "children": [
+    {
+      "id": "5a3b1e00-0000-4000-8000-000000000018",
+      "components": {
+        "Name": {
+          "value": "Box"
+        },
+        "Transform": {
+          "position": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "GroupRef": {
+          "definition": "5a3b1e00-0000-4000-8000-00000000000a"
+        }
+      }
+    },
+    {
+      "id": "5a3b1e00-0000-4000-8000-000000000019",
+      "components": {
+        "Name": {
+          "value": "Hidden"
+        },
+        "Transform": {
+          "position": [
+            0.0,
+            20.0,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "Disabled": {},
+        "GroupRef": {
+          "definition": "5a3b1e00-0000-4000-8000-00000000000b"
+        }
+      }
+    }
+  ]
+}

@@ -27,9 +27,9 @@ Ray cameraRay(ivec2 pixel, ivec2 size) {
 void reportPick(bool found, Hit hit) {
     PickResult result = PickResult(ivec3(0), 0u, 0u, 0u);
     if (found) {
-        const vec3 axes = abs(hit.normal);
+        const vec3 axes = abs(hit.localNormal);
         const uint axis = axes.x > 0.5 ? 0u : axes.y > 0.5 ? 1u : 2u;
-        const uint up = hit.normal[axis] > 0.0 ? 1u : 0u;
+        const uint up = hit.localNormal[axis] > 0.0 ? 1u : 0u;
         result = PickResult(hit.cell, 2u * axis + up, hit.instance, 1u);
     }
     picks[frame.pickSlot] = result;

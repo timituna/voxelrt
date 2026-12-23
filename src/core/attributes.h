@@ -13,6 +13,7 @@ struct Angle {       // stored in radians, shown in degrees
     float min, max;
 };
 struct AssetRef {};  // Uuid of a group definition
+struct ObjectRef {}; // Uuid of an object of the scene, or null
 struct Choices {     // an enum whose values are the indices of these names
     std::span<const char* const> names;
 };

@@ -26,6 +26,7 @@ struct WorldState {
         bool missing, saved;
         std::vector<std::byte> voxels; // encoded
         std::vector<std::pair<Uuid, std::vector<AnyComponent>>> children;
+        std::vector<AnyComponent> components;
         bool operator==(const Definition&) const = default;
     };
     using Material = std::tuple<std::string, MaterialNumber, MaterialAsset>;
@@ -34,16 +35,18 @@ struct WorldState {
     std::vector<std::byte> looseVoxels;
     std::map<Uuid, Definition> definitions;
     std::map<Uuid, Material> materials;
+    std::map<Uuid, std::string> scripts;
     float voxelSize = 0.0f;
     bool operator==(const WorldState&) const = default;
 };
 
 inline void checkDerived(const VoxelVolume& volume) { // it must be what the cells say, whatever happened before
-    VoxelVolume copy = volume;
-    rebuildDerived(copy);
+    ChunkMap chunks;
+    for (const auto& [coord, chunk] : volume.chunks) chunks[coord] = *chunk;
+    const VoxelVolume copy = makeVolume(std::move(chunks));
     CHECK(copy.usage == volume.usage && copy.chunks.size() == volume.chunks.size()); // and no empty chunks are kept
-    for (const auto& [coord, chunk] : volume.chunks) {
-        const Chunk& fresh = copy.chunks.at(coord);
+    for (const auto& [coord, shared] : volume.chunks) {
+        const Chunk &chunk = *shared, &fresh = *copy.chunks.at(coord);
         CHECK(chunk.occupancy == fresh.occupancy && chunk.filled == fresh.filled && chunk.lo == fresh.lo && chunk.hi == fresh.hi);
         CHECK(chunk.cells.empty() == fresh.cells.empty()); // chunks of a single material are stored as one number
     }
@@ -54,7 +57,7 @@ inline WorldState capture(const World& world) {
     std::size_t mixed = 0;
     const auto voxels = [&](const VoxelVolume& volume) {
         checkDerived(volume);
-        for (const auto& [coord, chunk] : volume.chunks) mixed += chunk.cells.empty() ? 0 : 1;
+        for (const auto& [coord, chunk] : volume.chunks) mixed += chunk->cells.empty() ? 0 : 1;
         return *encodeVolume(volume);
     };
     for (const EntityRecord& record : recordsOf(world, {})) state.entities.emplace_back(record.id, record.components);
@@ -62,13 +65,14 @@ inline WorldState capture(const World& world) {
     state.looseVoxels = voxels(world.looseVoxels());
     world.assets().groups.forEach([&](AssetHandle<GroupDefinition>, const AssetInfo& info, const GroupDefinition& group) {
         WorldState::Definition& d = state.definitions[info.id];
-        d = {info.name, info.missing, group.savedAsBlueprint, voxels(group.voxels), {}};
+        d = {info.name, info.missing, group.savedAsBlueprint, voxels(group.voxels), {}, group.components};
         for (const EntityRecord& child : group.children) d.children.emplace_back(child.id, child.components);
     });
     world.assets().materials.forEach([&](AssetHandle<MaterialAsset>, const AssetInfo& info, const MaterialAsset& material) {
         state.materials[info.id] = {info.name, info.number, material};
         CHECK(world.materialId(info.number) == info.id && world.material(info.number) == &material);
     });
+    world.assets().scripts.forEach([&](AssetHandle<ScriptFile>, const AssetInfo& info, const ScriptFile&) { state.scripts[info.id] = info.name; });
     state.voxelSize = world.voxelSize();
     CHECK(world.mixedChunks() == mixed);
     return state;
@@ -127,7 +131,8 @@ public:
         const Uuid definition = anyDefinition(), material = anyMaterial();
         const Uuid owner = rng_() % 2 ? definition : Uuid{};
         const Uuid entity = anyEntity(owner);
-        switch (rng_() % 20) {
+        const Uuid script = anyScript();
+        switch (rng_() % 26) {
         case 0: return CreateEntity{generateUuid(), {Name{"new"}, Transform{}}, owner, uint32_t(coord(5))};
         case 1:
         case 2: return CreateEntity{generateUuid(), {Name{"new group"}, at({coord(99), coord(9), 0}), GroupRef{definition}}, rng_() % 3 ? Uuid{} : anyDefinition()};
@@ -147,6 +152,12 @@ public:
         case 16: return SetMaterial{material, {.albedo = {float(coord(100)) / 100.0f, 0, 1}}};
         case 17: return RenameAsset{rng_() % 2 ? definition : material, "renamed " + std::to_string(coord(99))};
         case 18: return SetComponent{entity, Disabled{}, owner};
+        case 19: return SetComponent{definition, SpotLight{.intensity = float(coord(9))}, definition};
+        case 20: return SetComponent{definition, Scripts{{{script, {{"speed", double(coord(9))}}}}}, definition};
+        case 21: return RemoveComponent{definition, rng_() % kComponentTypeCount, definition};
+        case 22: return SetComponent{entity, Scripts{{{script, {}}}}, owner};
+        case 23: return CreateScript{generateUuid(), "script " + std::to_string(coord(99)) + ".lua"};
+        case 24: return DestroyScript{script};
         default: return SetVoxelSize{0.01f * float(1 + coord(99))};
         }
     }
@@ -169,6 +180,11 @@ private:
     Uuid anyDefinition() {
         std::vector<Uuid> ids;
         world_.assets().groups.forEach([&](auto, const AssetInfo& info, const GroupDefinition&) { ids.push_back(info.id); });
+        return choose(ids);
+    }
+    Uuid anyScript() {
+        std::vector<Uuid> ids;
+        world_.assets().scripts.forEach([&](auto, const AssetInfo& info, const ScriptFile&) { ids.push_back(info.id); });
         return choose(ids);
     }
     Uuid anyMaterial() {

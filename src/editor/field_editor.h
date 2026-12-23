@@ -44,6 +44,7 @@ public:
     void operator()(const char* name, uint32_t& value);
     void operator()(const char* name, uint32_t& value, Range range);
     void operator()(const char* name, Uuid& value, AssetRef);
+    void operator()(const char*, std::vector<ScriptUse>&) {} // the inspector draws these, see script_editor.cpp
     template <class E> void operator()(const char* name, E& value, Choices choices) {
         int index = static_cast<int>(value);
         choice(name, index, choices);

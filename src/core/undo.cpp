@@ -15,8 +15,11 @@ namespace {
 
 std::size_t bytesOf(const std::vector<AnyComponent>& components) {
     std::size_t size = components.size() * sizeof(AnyComponent);
-    for (const AnyComponent& component : components)
+    for (const AnyComponent& component : components) {
         if (const Name* name = std::get_if<Name>(&component)) size += name->value.size();
+        if (const Scripts* scripts = std::get_if<Scripts>(&component))
+            for (const ScriptUse& use : scripts->list) size += sizeof(use) + use.properties.size() * sizeof(ScriptProperty);
+    }
     return size;
 }
 struct ExtraBytes { // beyond sizeof(Command)
@@ -30,7 +33,7 @@ struct ExtraBytes { // beyond sizeof(Command)
     std::size_t operator()(const CreateDefinition& c) const {
         std::size_t size = c.name.size() + (c.voxels ? c.voxels->size() : 0);
         for (const EntityRecord& child : c.children) size += sizeof(child) + bytesOf(child.components);
-        return size;
+        return size + bytesOf(c.components);
     }
     std::size_t operator()(const CreateMaterial& c) const { return c.name.size(); }
     std::size_t operator()(const RenameAsset& c) const { return c.name.size(); }

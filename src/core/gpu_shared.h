@@ -17,7 +17,6 @@
 VX_CONST uint kChunk          = 32u;   // edge of a chunk, in cells: what is stored, uploaded and skipped as one
 VX_CONST uint kBrick          = 8u;    // edge of a brick, in cells: what is skipped inside a chunk
 VX_CONST uint kRegion         = 8u;    // edge of a region, in chunks: what is skipped where nothing is
-VX_CONST uint kMaxPointLights = 4u;
 VX_CONST uint kMaxInstances   = 4096u; // visible groups
 VX_CONST uint kLocalSize      = 8u;
 VX_CONST uint kNone           = 0xFFFFFFFFu;
@@ -28,11 +27,16 @@ struct Material {                      // 32 B, the same fields as MaterialAsset
     float metallic;     float emission;
     float transmission; float tintDistance;
 };
-struct PointLight { vec3 position; float intensity; vec3 color; float range; };        // 32 B
+struct Light {                         // 52 B: a point light or a spotlight
+    vec3 position;      float range;
+    vec3 color;         float intensity;
+    vec3 direction;     float coneScale;        // the light in a direction at the angle a from this one is
+    float coneOffset;                           // clamp(cos(a) * coneScale + coneOffset, 0, 1)
+};
 
 struct Scene {                         // uniform buffer
     vec3 sunDirection; float sunIntensity;      // direction the light travels in (-Z of the entity)
-    vec3 sunColor;     uint  pointLightCount;
+    vec3 sunColor;     uint  lightCount;
     vec3 skyTop;       float ambient;
     vec3 skyBottom;    uint  maxSteps;
     uint nodeCount;    uint  maxTransparentSurfaces;
@@ -47,14 +51,17 @@ VX_CONST uint kUniform        = 0x80000000u;
 
 VX_CONST uint kDimmed         = 1u;    // outside of the group that is being edited
 VX_CONST uint kHighlighted    = 2u;    // selected
+VX_CONST uint kTurned         = 4u;    // not on the grid of the world: rays are turned into its own space
 
-// One visible volume: a group or the loose voxels. All cells lie on the grid of the world, so where two of them
-// share a face, rays reach both at exactly the same distance; the higher priority is seen then.
-struct VolumeInstance {                // 176 B
-    mat4  localFromWorld; mat4 worldFromLocal;  // so far only translations by whole cells
+// One visible volume: a group or the loose voxels. The cells of those that are not turned lie on the grid of the
+// world, so where two of them share a face, rays reach both at exactly the same distance; the higher priority is
+// seen then.
+struct VolumeInstance {                // 192 B
+    mat4  localFromWorld; mat4 worldFromLocal;
     ivec3 regionMin;      uint directory;       // where it begins; it covers regionDims regions from this one on
     uvec3 regionDims;     uint priority;
-    uint  flags;          uint _r0; uint _r1; uint _r2;
+    ivec3 boxLo;          uint flags;           // all of its voxels are in [boxLo, boxHi), in its own cells
+    ivec3 boxHi;          uint _r0;
 };
 
 // The instances' boxes as a tree in depth-first order. `next` is the node after everything below this one.
@@ -78,9 +85,9 @@ struct Frame {                         // push constants, 96 B
 };
 
 #ifdef __cplusplus
-  static_assert(sizeof(Material) == 32 && sizeof(PointLight) == 32);
+  static_assert(sizeof(Material) == 32 && sizeof(Light) == 52);
   static_assert(sizeof(Scene) == 80);
-  static_assert(sizeof(VolumeInstance) == 176 && sizeof(Node) == 32 && sizeof(PickResult) == 24);
+  static_assert(sizeof(VolumeInstance) == 192 && sizeof(Node) == 32 && sizeof(PickResult) == 24);
   static_assert(sizeof(Frame) == 96);
   static_assert(kChunk == 32 && kBrick == 8 && kRegion == 8); // the shader shifts by their logarithms
   }  // namespace vx::gpu

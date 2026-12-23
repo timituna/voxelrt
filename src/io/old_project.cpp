@@ -87,7 +87,7 @@ private:
                 models_[*id] = {name, model ? encodeVolume(model->volume) : nullptr, mixed};
             } else if (model) {
                 EditVolume fill;
-                for (const auto& [coord, chunk] : model->volume.chunks) fill.chunks.push_back({coord, encodeChunk(chunk)});
+                for (const auto& [coord, chunk] : model->volume.chunks) fill.chunks.push_back({coord, encodeChunk(*chunk)});
                 apply(fill);
             }
         }
@@ -104,7 +104,7 @@ private:
             else unknown = true;
         }
         if (unknown) warn(std::format("\"{}\" uses unknown materials; they are shown as Default.", name));
-        renumber(model.volume, numbers);
+        model.volume = renumbered(model.volume, numbers);
     }
 
     void readScene(const Json& project) {

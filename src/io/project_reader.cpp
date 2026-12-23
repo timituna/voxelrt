@@ -33,6 +33,14 @@ int versionOf(const Json& root) {
     return root["version"].get<int>();
 }
 
+std::string pathIn(const Json& object, const char* name) {
+    const auto value = object.is_object() ? object.find(name) : object.end();
+    if (value == object.end() || !value->is_string()) return {};
+    const std::string text = value->get<std::string>();
+    const std::filesystem::path path(text);
+    const std::string first = path.begin() == path.end() ? "" : path.lexically_normal().begin()->string();
+    return path.is_absolute() || first == ".." || first == "." ? std::string{} : text;
+}
 const Json* arrayIn(const Json& object, const char* name) {
     const auto it = object.is_object() ? object.find(name) : object.end();
     return it != object.end() && it->is_array() ? &*it : nullptr;
@@ -116,10 +124,9 @@ void ProjectReader::readMaterials(bool numbered) {
 fs::path ProjectReader::scenePath(const Json& project) {
     const Json* scenes = arrayIn(project, "scenes");
     if (!scenes || scenes->empty() || !scenes->front().is_string()) throwDamaged(folder_ / kProjectFileName);
-    const fs::path relative = scenes->front().get<std::string>();
-    if (relative.is_absolute() || relative.lexically_normal().string().starts_with(".."))
-        throw std::runtime_error("the project names a scene file outside its folder");
-    return relative;
+    const std::string path = pathIn({{"path", scenes->front()}}, "path");
+    if (path.empty()) throw std::runtime_error("the project names a scene file outside its folder");
+    return path;
 }
 
 void ProjectReader::createEntity(Uuid owner, Uuid id, const std::vector<AnyComponent>& components) {

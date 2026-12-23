@@ -21,6 +21,7 @@ struct RenderSettings {
     bool reflections = false;
     uint32_t maxSteps = 512; // DDA step limit per ray
     uint32_t maxTransparentSurfaces = 8; // per ray; the next one is drawn as opaque
+    uint32_t maxLights = 8;  // point lights and spotlights; important ones first, then those near the camera
     bool operator==(const RenderSettings&) const = default;
 };
 struct DisplaySettings {
@@ -38,6 +39,7 @@ template <class V> void visit(RenderSettings& s, V& v) {
     v("reflections", s.reflections);
     v("maxSteps", s.maxSteps, Range{16.0f, 4096.0f});
     v("maxTransparentSurfaces", s.maxTransparentSurfaces, Range{1.0f, 32.0f});
+    v("maxLights", s.maxLights, Range{1.0f, 64.0f});
 }
 template <class V> void visit(DisplaySettings& s, V& v) {
     v("vsync", s.vsync);

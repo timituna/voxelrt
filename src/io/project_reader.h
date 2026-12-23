@@ -26,6 +26,7 @@ int versionOf(const Json& root);
 const Json* arrayIn(const Json& object, const char* name); // nullptr: there is none
 std::optional<Uuid> idIn(const Json& object);
 std::string nameIn(const Json& object, const char* fallback);
+std::string pathIn(const Json& object, const char* name); // relative and inside of the folder it is for; empty: there is none
 [[noreturn]] void throwDamaged(const std::filesystem::path& file);
 
 class ProjectReader {

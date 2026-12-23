@@ -5,7 +5,6 @@
 #include "core/uuid.h"
 #include "core/voxel_volume.h"
 
-#include <array>
 #include <cstdint>
 #include <vector>
 
@@ -25,10 +24,16 @@ struct VolumeView { // voxels that at least one instance shows
     std::vector<ChunkCoord> dirtyChunks; // taken from the volume: now the renderer's responsibility
 };
 
+struct Box {
+    glm::vec3 lo{0.0f}, hi{0.0f};
+    bool operator==(const Box&) const = default;
+};
+
 struct InstanceView { // one visible group, the loose voxels, or the selected ones
     Uuid entity;          // null: the selected ones
     uint32_t volume = 0;  // index into SceneView::volumes; linked copies share one
-    glm::ivec3 origin{0}; // the cell of the world where its cell (0, 0, 0) is
+    glm::mat4 worldFromLocal{1.0f}; // moves and turns, nothing else
+    bool isOnGrid = true; // it is not turned, and stands on whole voxels
     uint32_t priority = 0; // the highest is seen where several have a voxel in the same cell
     uint32_t flags = 0;    // gpu::kDimmed, gpu::kHighlighted
 };
@@ -44,12 +49,13 @@ struct SceneView {
     bool hasCamera = false; // false: `camera` is a default and the UI should say so
     CameraView camera;
     gpu::Scene scene{};
-    std::array<gpu::PointLight, gpu::kMaxPointLights> pointLights{};
+    std::vector<gpu::Light> lights; // the most important ones first; the settings say how many are used
     std::vector<VolumeView> volumes;
     std::vector<InstanceView> instances;  // at most gpu::kMaxInstances
     uint32_t instancesLeftOut = 0;        // beyond that limit
     std::vector<gpu::Material> materials; // by number; [0] is unused
     uint64_t materialsRevision = 0;       // changes with them
+    bool spreadUploads = false;           // many changed chunks may arrive over several frames (design v3 5.3)
 };
 
 } // namespace vx::render

@@ -24,22 +24,24 @@ float attenuation(float distance, float range) {
     return window * window / (1.0 + 25.0 * x * x);
 }
 
-vec3 sunAndPointLights(Hit hit, Surface surface, vec3 v) {
+vec3 sunAndLights(Hit hit, Surface surface, vec3 v) {
     vec3 radiance = vec3(0.0);
     const vec3 towardsSun = -scene.sunDirection;
     if (scene.sunIntensity > 0.0 && dot(hit.normal, towardsSun) > 0.0) {
         const vec3 light = lightThrough(hit, towardsSun, kFar);
         if (light != vec3(0.0)) radiance += light * evaluateBrdf(surface, hit.normal, v, towardsSun) * scene.sunColor * scene.sunIntensity;
     }
-    for (uint i = 0u; i < scene.pointLightCount; ++i) {
-        const vec3 offset = pointLights[i].position - hit.rayOrigin;
+    for (uint i = 0u; i < scene.lightCount; ++i) {
+        const vec3 offset = lights[i].position - hit.rayOrigin;
         const float distance = length(offset);
         const vec3 l = offset / max(distance, 1e-6);
-        if (distance >= pointLights[i].range || dot(hit.normal, l) <= 0.0) continue;
+        if (distance >= lights[i].range || dot(hit.normal, l) <= 0.0) continue;
+        const float cone = clamp(dot(-l, lights[i].direction) * lights[i].coneScale + lights[i].coneOffset, 0.0, 1.0);
+        if (cone == 0.0) continue; // beside the beam of a spotlight
         const vec3 light = lightThrough(hit, l, distance);
         if (light == vec3(0.0)) continue;
-        radiance += light * evaluateBrdf(surface, hit.normal, v, l) * pointLights[i].color *
-                    (pointLights[i].intensity * attenuation(distance, pointLights[i].range));
+        radiance += light * evaluateBrdf(surface, hit.normal, v, l) * lights[i].color *
+                    (lights[i].intensity * attenuation(distance, lights[i].range) * cone * cone);
     }
     return radiance;
 }
@@ -53,7 +55,7 @@ float ambientOcclusion(Hit hit, inout uint rng) {
 }
 
 vec3 directLighting(Hit hit, Surface surface, vec3 v, inout uint rng) {
-    vec3 radiance = sunAndPointLights(hit, surface, v);
+    vec3 radiance = sunAndLights(hit, surface, v);
 
     const float open = ambientOcclusion(hit, rng);
     vec3 ambient = surface.diffuse * skyGradient(hit.normal);
@@ -76,7 +78,7 @@ vec3 reflection(Hit hit, Surface surface, vec3 v, inout uint rng) {
     Hit other;
     if (!traceScene(Ray(hit.rayOrigin, dir), frame.maxDistance, hit.medium, other)) return weight * skyGradient(dir);
     const Surface otherSurface = surfaceOf(materialOf(other));
-    return weight * (emission(other) + sunAndPointLights(other, otherSurface, -dir) +
+    return weight * (emission(other) + sunAndLights(other, otherSurface, -dir) +
                      otherSurface.diffuse * skyGradient(other.normal) * scene.ambient);
 }
 

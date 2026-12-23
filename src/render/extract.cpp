@@ -5,9 +5,13 @@
 #include "core/world.h"
 
 #include <algorithm>
+#include <cmath>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
+
+#include <glm/gtc/matrix_transform.hpp>
 
 namespace vx::render {
 namespace {
@@ -45,27 +49,34 @@ void extractEnvironment(const World& world, gpu::Scene& scene) {
     }
 }
 
-// The kMaxPointLights lights nearest to the camera (design 6.5).
-void extractPointLights(const entt::registry& registry, SceneView& view) {
+// Point lights and spotlights: the important ones first, then the ones nearest to the camera (design v3 5.2).
+void extractLights(const entt::registry& registry, SceneView& view) {
     struct Candidate {
+        bool important;
         float distance;
         Uuid id; // breaks ties, so that the choice does not depend on storage order
-        gpu::PointLight light;
+        std::size_t kind;
+        gpu::Light light;
     };
     std::vector<Candidate> candidates;
-    for (const auto [entity, id, light, transform] :
-         registry.view<const PersistentId, const PointLight, const WorldTransform>(entt::exclude<Hidden>).each()) {
-        if (light.intensity <= 0.0f || light.range <= 0.0f) continue;
-        const glm::vec3 position(transform.worldFromLocal[3]);
-        candidates.push_back({glm::distance(position, view.camera.position), id.value,
-                              {.position = position, .intensity = light.intensity, .color = light.color, .range = light.range}});
+    const auto add = [&](Uuid id, const auto& light, const WorldTransform& pose, std::size_t kind, float coneScale, float coneOffset) {
+        if (light.intensity <= 0.0f || light.range <= 0.0f) return;
+        const glm::vec3 position(pose.worldFromLocal[3]);
+        candidates.push_back({light.important, glm::distance(position, view.camera.position), id, kind,
+                              {.position = position, .range = light.range, .color = light.color, .intensity = light.intensity,
+                               .direction = -glm::normalize(glm::vec3(pose.worldFromLocal[2])), .coneScale = coneScale, .coneOffset = coneOffset}});
+    };
+    for (const auto [entity, id, light, pose] : registry.view<const PersistentId, const PointLight, const WorldTransform>(entt::exclude<Hidden>).each())
+        add(id.value, light, pose, 0, 0.0f, 1.0f);
+    for (const auto [entity, id, light, pose] : registry.view<const PersistentId, const SpotLight, const WorldTransform>(entt::exclude<Hidden>).each()) {
+        const float outer = std::cos(light.outerAngle), inner = std::max(std::cos(std::min(light.innerAngle, light.outerAngle)), outer + 1e-4f);
+        const float scale = 1.0f / (inner - outer);
+        add(id.value, light, pose, 1, scale, -outer * scale);
     }
     std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
-        return std::pair(a.distance, a.id) < std::pair(b.distance, b.id);
+        return std::tuple(!a.important, a.distance, a.id, a.kind) < std::tuple(!b.important, b.distance, b.id, b.kind);
     });
-    const std::size_t count = std::min<std::size_t>(candidates.size(), gpu::kMaxPointLights);
-    for (std::size_t i = 0; i < count; ++i) view.pointLights[i] = candidates[i].light;
-    view.scene.pointLightCount = static_cast<uint32_t>(count);
+    for (const Candidate& candidate : candidates) view.lights.push_back(candidate.light);
 }
 
 void extractMaterials(const World& world, SceneView& view) {
@@ -89,8 +100,9 @@ void extractVolumes(World& world, const ViewOptions& options, SceneView& view) {
         };
         std::vector<Candidate> candidates;
         for (std::size_t i = 0; i < placed.size(); ++i) {
-            const CellBox box = solidBounds(*placed[i].volume)->movedBy(placed[i].origin);
-            candidates.push_back({glm::distance(glm::clamp(view.camera.position, glm::vec3(box.lo), glm::vec3(box.hi)), view.camera.position), i});
+            const CellBox box = *solidBounds(*placed[i].volume);
+            const glm::vec3 camera(glm::inverse(placed[i].worldFromLocal) * glm::vec4(view.camera.position, 1.0f)); // as the group sees it
+            candidates.push_back({glm::distance(glm::clamp(camera, glm::vec3(box.lo), glm::vec3(box.hi)), camera), i});
         }
         std::nth_element(candidates.begin(), candidates.begin() + std::ptrdiff_t(room), candidates.end());
         std::vector<bool> isLeftOut(placed.size());
@@ -107,10 +119,11 @@ void extractVolumes(World& world, const ViewOptions& options, SceneView& view) {
         const auto [entry, isNew] = indices.try_emplace(v.owner, static_cast<uint32_t>(view.volumes.size()));
         if (isNew) view.volumes.push_back({v.volume, world.takeDirtyChunks(v.owner)});
         const bool isDimmed = open != entt::null && !isInside(world, world.find(v.entity), open);
-        view.instances.push_back({v.entity, entry->second, v.origin, v.priority, isDimmed ? gpu::kDimmed : 0u});
+        view.instances.push_back({v.entity, entry->second, v.worldFromLocal, v.isOnGrid, v.priority, isDimmed ? gpu::kDimmed : 0u});
     }
     if (options.selection && !options.selection->chunks.empty()) {
-        view.instances.push_back({{}, static_cast<uint32_t>(view.volumes.size()), options.selectionOrigin, ~0u, gpu::kHighlighted});
+        view.instances.push_back({{}, static_cast<uint32_t>(view.volumes.size()), glm::translate(glm::mat4(1.0f), glm::vec3(options.selectionOrigin)), true, ~0u,
+                                  gpu::kHighlighted});
         view.volumes.push_back({options.selection, std::exchange(options.selection->dirtyChunks, {})});
     }
 }
@@ -121,7 +134,7 @@ SceneView extract(World& world, const ViewOptions& options) {
     SceneView view;
     extractCamera(world.registry(), view);
     extractEnvironment(world, view.scene);
-    extractPointLights(world.registry(), view);
+    extractLights(world.registry(), view);
     extractMaterials(world, view);
     extractVolumes(world, options, view);
     return view;

@@ -15,8 +15,10 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace vx::render {
@@ -37,8 +39,8 @@ struct Pick { // the answer, for the frame in which the question was asked
     PickRequest request;
     bool hit = false;       // false: only the sky
     Uuid entity;            // the group or the loose voxels; null: the selected voxels
-    glm::ivec3 cell{0};     // of the world
-    glm::ivec3 normal{0};   // of the face that was hit
+    glm::ivec3 cell{0};     // of the world; of the group itself if that is turned
+    glm::ivec3 normal{0};   // of the face that was hit, likewise
 };
 
 class Renderer {
@@ -54,7 +56,8 @@ public:
     void apply(const RenderSettings& settings);
 
     // Call once per frame, before record(): brings the GPU's copy of the scene up to date. Small changes are
-    // uploaded by record(). Large ones, such as a whole project, are uploaded here, waiting for the GPU.
+    // uploaded by record(). Large ones, such as a whole project, are uploaded here, waiting for the GPU, unless
+    // SceneView::spreadUploads says that they may take several frames.
     void prepare(const SceneView& view);
 
     // Call when the slot's fence has signalled and before record(): the answer to the question that was
@@ -74,6 +77,7 @@ public:
     uint32_t samples() const { return sampleCount_; } // accumulated since the last reset
     const std::string& problem() const { return problem_; } // non-empty: why some voxels are not shown
     VkDeviceSize voxelMemory() const { return cells_.size() + bricks_.size(); }
+    uint64_t chunksUploaded() const { return chunksUploaded_; } // since the start
     uint32_t maxChunks() const; // how many can be stored, not counting those of a single material
 
     // Development builds: swaps in the pipeline when the .spv changed on disk. Returns true if it did.
@@ -93,8 +97,17 @@ private:
         const void* source;
         const Chunk* chunk = nullptr; // instead of `source`: its cells, in the order of the shader
     };
+    struct Slot { // of the pool. Volumes that share a chunk share its slot
+        uint32_t index = 0, users = 0;
+        std::shared_ptr<const Chunk> chunk; // keeps the pointer unique for as long as it is a key
+    };
+    struct Entry {
+        uint32_t code = 0;            // as in the chunk table, see gpu_shared.h
+        const Chunk* chunk = nullptr; // if it has a slot
+    };
     struct GpuVolume { // what is known about the GPU copy of one volume
-        std::map<ChunkCoord, uint32_t> entries; // as in the chunk table, see gpu_shared.h
+        std::map<ChunkCoord, Entry> entries;
+        std::vector<ChunkCoord> waiting; // changed, but there was no time to upload them yet; sorted
         uint64_t revision = 0, materialsRevision = 0;
         CellBox box;              // of everything solid
         bool transparent = false; // some of its voxels are
@@ -116,7 +129,7 @@ private:
     void waitBeforeChange(); // before a buffer that the GPU may still use is replaced
     template <class T> bool update(Mirror<T>& mirror, std::vector<T> now); // true if something changed
     void makeRoom(uint32_t chunks); // in the pool, as far as possible
-    void release(uint32_t entry); // of a chunk table
+    void release(const Entry& entry);
     bool updateChunks(const SceneView& view); // true if the chunk tables have to change
     void updateTables(const SceneView& view, bool chunksChanged);
     void updateInstances(const SceneView& view, gpu::Scene& scene);
@@ -144,11 +157,13 @@ private:
     gpu::Buffer cells_, bricks_;
     uint32_t poolSize_ = 0, poolUsed_ = 0; // chunks; those from poolUsed_ on were never needed
     std::vector<uint32_t> poolFree_;       // below poolUsed_
+    std::unordered_map<const Chunk*, Slot> slots_; // what is in the pool
     uint32_t chunksLeftOut_ = 0;           // for lack of memory
+    uint64_t chunksUploaded_ = 0;
     std::map<uint64_t, GpuVolume> volumes_; // by VoxelVolume::identity; exactly those that are visible
 
     Mirror<gpu::Scene> scene_;
-    Mirror<gpu::PointLight> lights_;
+    Mirror<gpu::Light> lights_;
     Mirror<gpu::VolumeInstance> instances_;
     Mirror<uint32_t> tables_;
     Mirror<gpu::Material> materials_;
@@ -159,7 +174,7 @@ private:
     bool buffersReplaced_ = false; // since the descriptor set was written
     std::array<std::optional<PendingPick>, gpu::kFramesInFlight> picks_;
     std::vector<Uuid> drawnEntities_; // by instance index
-    std::vector<CellBox> boxes_;      // likewise: what the tree was made from
+    std::vector<Box> boxes_;          // likewise: what the tree was made from
     bool hasTransparency_ = false;    // some visible voxel is transparent
     std::string problem_;
     CameraView lastCamera_;

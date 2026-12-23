@@ -37,6 +37,21 @@ template <class V> void visit(PointLight& c, V& v) {
     v("color", c.color, Color{});
     v("intensity", c.intensity, Range{0.0f, 100.0f});
     v("range", c.range, Range{0.0f, 1000.0f});
+    v("important", c.important);
+}
+template <class V> void visit(SpotLight& c, V& v) {
+    v("color", c.color, Color{});
+    v("intensity", c.intensity, Range{0.0f, 1000.0f});
+    v("range", c.range, Range{0.0f, 10000.0f});
+    v("innerAngle", c.innerAngle, Angle{0.0f, 1.5533f});
+    v("outerAngle", c.outerAngle, Angle{0.0f, 1.5533f});
+    v("important", c.important);
+}
+template <class V> void visit(Scripts& c, V& v) {
+    v("list", c.list);
+}
+template <class V> void visit(Collision& c, V& v) {
+    v("solid", c.solid);
 }
 template <class V> void visit(Environment& c, V& v) {
     v("skyTop", c.skyTop, Color{});
@@ -65,6 +80,9 @@ template <> constexpr std::string_view componentName<ActiveCamera>() { return "A
 template <> constexpr std::string_view componentName<SunLight>() { return "SunLight"; }
 template <> constexpr std::string_view componentName<PointLight>() { return "PointLight"; }
 template <> constexpr std::string_view componentName<Environment>() { return "Environment"; }
+template <> constexpr std::string_view componentName<SpotLight>() { return "SpotLight"; }
+template <> constexpr std::string_view componentName<Scripts>() { return "Scripts"; }
+template <> constexpr std::string_view componentName<Collision>() { return "Collision"; }
 
 // Name of the component type with the given AnyComponent index.
 constexpr std::string_view componentName(std::size_t typeIndex) {

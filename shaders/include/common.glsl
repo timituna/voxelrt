@@ -9,7 +9,7 @@ layout(set = 0, binding = 1, rgba32f) uniform image2D accumImage;
 layout(set = 0, binding = 2, scalar) readonly buffer CellBlock { uint chunkCells[]; };    // brick by brick, 2 cells per word
 layout(set = 0, binding = 3, scalar) readonly buffer BrickBlock { uvec2 chunkBricks[]; }; // Chunk::occupancy
 layout(set = 0, binding = 4, scalar) uniform SceneBlock { Scene scene; };
-layout(set = 0, binding = 5, scalar) readonly buffer PointLightBlock { PointLight pointLights[kMaxPointLights]; };
+layout(set = 0, binding = 5, scalar) readonly buffer LightBlock { Light lights[]; };
 layout(set = 0, binding = 6, scalar) readonly buffer InstanceBlock { VolumeInstance instances[]; };
 layout(set = 0, binding = 7, scalar) readonly buffer MaterialBlock { Material materials[]; };   // by number
 layout(set = 0, binding = 8, scalar) writeonly buffer PickBlock { PickResult picks[2]; };   // one per frame in flight
@@ -39,10 +39,11 @@ struct Hit {
     float t;          // distance along the ray, in voxels
     vec3 position;    // world
     vec3 normal;      // world, unit
+    vec3 localNormal; // the same as the volume sees it: one of the six directions of its cells
     vec3 rayOrigin;   // position pushed off the surface: start secondary rays here
     uint instance;    // index into instances[]
     uint material;    // its number
-    ivec3 cell;       // of the world
+    ivec3 cell;       // of the world; of the volume itself if that is turned
     uint medium;      // what is in front of the surface
 };
 

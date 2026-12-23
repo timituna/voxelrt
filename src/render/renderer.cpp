@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstring>
 #include <format>
+#include <iterator>
 #include <utility>
 
 #include <glm/gtc/matrix_transform.hpp>
@@ -22,6 +23,7 @@ constexpr VkDeviceSize kBrickBytes = sizeof(Chunk::occupancy);
 
 constexpr VkDeviceSize kUploadPerFrame = 8ull << 20; // more than this is uploaded at once, waiting for the GPU
 constexpr VkDeviceSize kUploadBatch = 32ull << 20;
+constexpr std::size_t kChunksPerFrame = 88; // with SceneView::spreadUploads: 5.5 MiB. The rest is for everything else
 
 constexpr gpu::Access kComputeRead{VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
@@ -51,7 +53,7 @@ constexpr VkDescriptorType kBindings[]{
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, // 2 cells of all chunks
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, // 3 bricks of all chunks
     VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, // 4 scene
-    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, // 5 point lights
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, // 5 lights
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, // 6 instances
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, // 7 materials
     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, // 8 pick results
@@ -85,7 +87,7 @@ Renderer::Renderer(gpu::Context& context, const RendererDesc& desc)
         update(m, std::vector<T>(count));
     };
     mirror(scene_, "scene", 1, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
-    mirror(lights_, "point lights", gpu::kMaxPointLights);
+    mirror(lights_, "lights", 8);
     mirror(materials_, "materials", 256);
     mirror(instances_, "instances", 64);
     mirror(nodes_, "tree", 128);
@@ -276,17 +278,84 @@ void Renderer::makeRoom(uint32_t chunks) {
     }
 }
 
-void Renderer::release(uint32_t entry) {
-    if (entry != 0 && (entry & gpu::kUniform) == 0) poolFree_.push_back(entry - 1);
+void Renderer::release(const Entry& entry) {
+    if (!entry.chunk) return;
+    const auto slot = slots_.find(entry.chunk);
+    if (--slot->second.users > 0) return;
+    poolFree_.push_back(slot->second.index);
+    slots_.erase(slot);
 }
 
 bool Renderer::updateChunks(const SceneView& view) {
     bool changed = false;
     const std::size_t freeBefore = poolFree_.size();
+    struct Wanted {
+        GpuVolume* volume;
+        ChunkCoord coord;
+        std::shared_ptr<const Chunk> chunk;
+    };
+    std::vector<Wanted> added; // chunks that need a slot of their own
+    std::size_t room = view.spreadUploads ? kChunksPerFrame : ~std::size_t(0);
+    const auto write = [&](uint32_t slot, const Chunk& chunk) {
+        ++chunksUploaded_;
+        writes_.push_back({&cells_, slot * kChunkBytes, kChunkBytes, nullptr, &chunk});
+        writes_.push_back({&bricks_, slot * kBrickBytes, kBrickBytes, &chunk.occupancy});
+    };
+    const auto show = [&](GpuVolume& known, ChunkCoord coord, const std::shared_ptr<const Chunk>& chunk) {
+        const auto stored = known.entries.find(coord);
+        const Entry before = stored == known.entries.end() ? Entry{} : stored->second;
+        Entry now;
+        if (chunk && !chunk->cells.empty()) {
+            if (before.chunk == chunk.get()) return;
+            if (const auto shared = slots_.find(chunk.get()); shared != slots_.end()) {
+                ++shared->second.users;
+                now = {shared->second.index + 1, chunk.get()};
+            } else if (room == 0) {
+                known.waiting.push_back(coord); // what was there before stays for a moment
+                return;
+            } else {
+                --room;
+                const auto old = before.chunk ? slots_.find(before.chunk) : slots_.end();
+                if (old == slots_.end() || old->second.users > 1) {
+                    added.push_back({&known, coord, chunk});
+                    return;
+                }
+                const Slot slot{old->second.index, 1, chunk}; // nobody else needs the old contents
+                slots_.erase(old);
+                slots_.emplace(chunk.get(), slot);
+                write(slot.index, *chunk);
+                stored->second.chunk = chunk.get();
+                return;
+            }
+        } else if (chunk) {
+            now.code = gpu::kUniform | chunk->uniform;
+        }
+        if (now.code == before.code) return;
+        release(before);
+        changed = true;
+        if (now.code == 0) known.entries.erase(stored);
+        else known.entries[coord] = now;
+    };
+
     for (auto& [id, known] : volumes_) known.isPresent = false;
-    for (const VolumeView& v : view.volumes)
-        if (const auto known = volumes_.find(v.volume->identity); known != volumes_.end()) known->second.isPresent = true;
-    for (auto it = volumes_.begin(); it != volumes_.end();) {
+    for (const VolumeView& v : view.volumes) {
+        const auto [entry, isNew] = volumes_.try_emplace(v.volume->identity);
+        GpuVolume& known = entry->second;
+        known.isPresent = true;
+        if (isNew) {
+            changed = true;
+            for (const auto& [coord, chunk] : v.volume->chunks) show(known, coord, chunk);
+            continue;
+        }
+        std::vector<ChunkCoord> coords;
+        std::set_union(known.waiting.begin(), known.waiting.end(), v.dirtyChunks.begin(), v.dirtyChunks.end(), std::back_inserter(coords));
+        known.waiting.clear();
+        for (const ChunkCoord coord : coords) {
+            const auto now = v.volume->chunks.find(coord);
+            show(known, coord, now == v.volume->chunks.end() ? nullptr : now->second);
+        }
+    }
+    for (auto it = volumes_.begin(); it != volumes_.end();) { // after the new ones, which may share their chunks
         if (it->second.isPresent) {
             ++it;
             continue;
@@ -295,46 +364,9 @@ bool Renderer::updateChunks(const SceneView& view) {
         it = volumes_.erase(it);
         changed = true;
     }
-
-    struct Wanted {
-        GpuVolume* volume;
-        ChunkCoord coord;
-        const Chunk* chunk;
-    };
-    std::vector<Wanted> added; // chunks that need a slot of their own
-    const auto write = [&](uint32_t slot, const Chunk& chunk) {
-        writes_.push_back({&cells_, slot * kChunkBytes, kChunkBytes, nullptr, &chunk});
-        writes_.push_back({&bricks_, slot * kBrickBytes, kBrickBytes, &chunk.occupancy});
-    };
-    const auto show = [&](GpuVolume& known, ChunkCoord coord, const Chunk* chunk) {
-        const auto stored = known.entries.find(coord);
-        const uint32_t before = stored == known.entries.end() ? 0 : stored->second;
-        if (chunk && !chunk->cells.empty()) {
-            if (before != 0 && (before & gpu::kUniform) == 0) write(before - 1, *chunk);
-            else added.push_back({&known, coord, chunk});
-            return;
-        }
-        const uint32_t now = chunk ? gpu::kUniform | chunk->uniform : 0u;
-        if (now == before) return;
-        release(before);
-        changed = true;
-        if (now == 0) known.entries.erase(stored);
-        else known.entries[coord] = now;
-    };
-    for (const VolumeView& v : view.volumes) {
-        const auto [entry, isNew] = volumes_.try_emplace(v.volume->identity);
-        if (isNew) {
-            changed = true;
-            for (const auto& [coord, chunk] : v.volume->chunks) show(entry->second, coord, &chunk);
-            continue;
-        }
-        for (const ChunkCoord coord : v.dirtyChunks) {
-            const auto now = v.volume->chunks.find(coord);
-            show(entry->second, coord, now == v.volume->chunks.end() ? nullptr : &now->second);
-        }
-    }
     if (chunksLeftOut_ > 0 && poolFree_.size() > freeBefore) { // perhaps everything fits now: start again
         volumes_.clear();
+        slots_.clear();
         poolFree_.clear();
         poolUsed_ = chunksLeftOut_ = 0;
         writes_.clear();
@@ -343,22 +375,30 @@ bool Renderer::updateChunks(const SceneView& view) {
     }
     if (added.empty()) return changed;
 
-    const std::size_t used = poolUsed_ - poolFree_.size();
-    makeRoom(static_cast<uint32_t>(used + added.size()));
-    for (const Wanted& wanted : added) {
-        uint32_t slot = 0;
-        if (!poolFree_.empty()) {
-            slot = poolFree_.back();
-            poolFree_.pop_back();
-        } else if (poolUsed_ < poolSize_) {
-            slot = poolUsed_++;
-        } else {
-            ++chunksLeftOut_;
-            wanted.volume->entries.erase(wanted.coord);
-            continue;
+    makeRoom(static_cast<uint32_t>(slots_.size() + added.size()));
+    for (Wanted& wanted : added) {
+        const Chunk& chunk = *wanted.chunk;
+        Entry& entry = wanted.volume->entries[wanted.coord];
+        release(entry);
+        entry = {};
+        auto shared = slots_.find(&chunk); // two of the new volumes may have it
+        if (shared == slots_.end()) {
+            uint32_t index = 0;
+            if (!poolFree_.empty()) {
+                index = poolFree_.back();
+                poolFree_.pop_back();
+            } else if (poolUsed_ < poolSize_) {
+                index = poolUsed_++;
+            } else {
+                ++chunksLeftOut_;
+                wanted.volume->entries.erase(wanted.coord);
+                continue;
+            }
+            shared = slots_.emplace(&chunk, Slot{index, 0, std::move(wanted.chunk)}).first;
+            write(index, chunk);
         }
-        wanted.volume->entries[wanted.coord] = slot + 1;
-        write(slot, *wanted.chunk);
+        ++shared->second.users;
+        entry = {shared->second.index + 1, &chunk};
     }
     return true;
 }
@@ -401,7 +441,7 @@ void Renderer::updateTables(const SceneView& view, bool chunksChanged) {
                 tables[place] = static_cast<uint32_t>(tables.size());
                 tables.resize(tables.size() + kPage);
             }
-            tables[tables[place] + at.x + gpu::kRegion * (at.y + gpu::kRegion * at.z)] = entry;
+            tables[tables[place] + at.x + gpu::kRegion * (at.y + gpu::kRegion * at.z)] = entry.code;
         }
         if (tables.size() > most) {
             log::warn("some voxels are not shown: there are too many for the graphics card");
@@ -412,27 +452,50 @@ void Renderer::updateTables(const SceneView& view, bool chunksChanged) {
     update(tables_, std::move(tables));
 }
 
+namespace {
+// Around a box that may be turned.
+Box enclosing(const CellBox& box, const glm::mat4& worldFromLocal) {
+    Box all{glm::vec3(1e30f), glm::vec3(-1e30f)};
+    for (int corner = 0; corner < 8; ++corner) {
+        const glm::vec3 local(corner & 1 ? box.hi.x : box.lo.x, corner & 2 ? box.hi.y : box.lo.y, corner & 4 ? box.hi.z : box.lo.z);
+        const glm::vec3 p(worldFromLocal * glm::vec4(local, 1.0f));
+        all = {glm::min(all.lo, p), glm::max(all.hi, p)};
+    }
+    constexpr float kRounding = 1e-2f;
+    return {all.lo - kRounding, all.hi + kRounding};
+}
+} // namespace
+
 void Renderer::updateInstances(const SceneView& view, gpu::Scene& scene) {
     std::vector<gpu::VolumeInstance> instances;
-    std::vector<CellBox> boxes;
+    std::vector<Box> boxes;
     drawnEntities_.clear();
     hasTransparency_ = false;
     for (const InstanceView& instance : view.instances) {
         const GpuVolume& volume = volumes_.at(view.volumes[instance.volume].volume->identity);
         if (volume.regions.x == 0) continue;
+        // Chunks may be left out for lack of memory: stay inside the directory.
+        constexpr int kCells = int(gpu::kRegion * gpu::kChunk);
+        const CellBox known{volume.regionLo * kCells, (volume.regionLo + glm::ivec3(volume.regions)) * kCells};
+        const CellBox box{glm::max(volume.box.lo, known.lo), glm::min(volume.box.hi, known.hi)};
+        if (box.isEmpty()) continue;
         gpu::VolumeInstance out{};
-        out.localFromWorld = glm::translate(glm::mat4(1.0f), -glm::vec3(instance.origin));
-        out.worldFromLocal = glm::translate(glm::mat4(1.0f), glm::vec3(instance.origin));
+        out.worldFromLocal = instance.worldFromLocal;
+        out.localFromWorld = glm::inverse(instance.worldFromLocal);
         out.regionMin = volume.regionLo;
         out.directory = volume.directory;
         out.regionDims = volume.regions;
         out.priority = instance.priority;
-        out.flags = instance.flags;
+        out.flags = instance.flags | (instance.isOnGrid ? 0u : gpu::kTurned);
+        out.boxLo = box.lo;
+        out.boxHi = box.hi;
         instances.push_back(out);
-        // Chunks may be left out for lack of memory: stay inside the directory.
-        constexpr int kCells = int(gpu::kRegion * gpu::kChunk);
-        const CellBox known{volume.regionLo * kCells, (volume.regionLo + glm::ivec3(volume.regions)) * kCells};
-        boxes.push_back(CellBox{glm::max(volume.box.lo, known.lo), glm::min(volume.box.hi, known.hi)}.movedBy(instance.origin));
+        if (instance.isOnGrid) {
+            const glm::vec3 origin(instance.worldFromLocal[3]);
+            boxes.push_back({glm::vec3(box.lo) + origin, glm::vec3(box.hi) + origin});
+        } else {
+            boxes.push_back(enclosing(box, instance.worldFromLocal));
+        }
         drawnEntities_.push_back(instance.entity);
         hasTransparency_ |= volume.transparent;
     }
@@ -452,8 +515,9 @@ void Renderer::prepare(const SceneView& view) {
     scene.maxSteps = settings_.maxSteps;
     scene.maxTransparentSurfaces = settings_.maxTransparentSurfaces;
     updateInstances(view, scene);
+    scene.lightCount = static_cast<uint32_t>(std::min<std::size_t>(view.lights.size(), settings_.maxLights)); // the first ones matter most
+    update(lights_, view.lights);
     update(scene_, {scene});
-    update(lights_, {view.pointLights.begin(), view.pointLights.end()});
     update(materials_, view.materials);
     problem_ = chunksLeftOut_ == 0 ? std::string() : std::format("The memory of the GPU is full: {} of {} chunks of voxels are not shown.",
                                                                  chunksLeftOut_, chunksLeftOut_ + poolUsed_);

@@ -525,6 +525,14 @@ void buildSampleProject(World& world, int version) { // what it is in memory, wh
                            {{id(24), {Name{"Box"}, Transform{}, GroupRef{id(10)}}},
                             {id(25), {Name{"Hidden"}, at({0, 20, 0}), Disabled{}, GroupRef{id(11)}}}}});
     if (version >= 3) apply(CreateDefinition{id(12), "Blueprint", encodeVolume(solidBox({3, 2, 1}, 4)), {}, true});
+    if (version >= 4) {
+        apply(CreateScript{id(30), "lamp.lua"});
+        apply(CreateScript{id(31), "doors/door \u00e4.lua"});
+        const std::vector<ScriptProperty> values{{"speed", 30.5}, {"open", true}, {"label", std::string("5a3b1e00-0000-4000-8000-00000000000a")}, {"at", glm::vec2(1, -2)}, {"axis", glm::vec3(0, 1, 0)}, {"other", id(26)}};
+        apply(SetComponent{id(10), Scripts{{{id(30), values}, {id(31), {}}}}, id(10)});
+        apply(SetComponent{id(10), SpotLight{.color = {1.0f, 0.9f, 0.8f}, .intensity = 40.0f, .range = 900.0f, .important = true}, id(10)});
+        apply(SetComponent{id(12), Collision{false}, id(12)});
+    }
     // The order in old projects: by a number, and then by id.
     apply(CreateEntity{id(20), {Name{"Settings"}, Environment{{0.2f, 0.4f, 0.8f}, {0.7f, 0.8f, 0.8f}, 0.7f}}});
     apply(CreateEntity{id(21), {Name{"Camera"}, Transform{{0, 40, 60}, {0.9659258f, -0.2588190f, 0, 0}}, Camera{0.9f, 500.0f}, ActiveCamera{}}});

@@ -3,6 +3,7 @@
 // in reflect.h + an entry in AnyComponent.
 #pragma once
 
+#include "core/script_value.h"
 #include "core/uuid.h"
 
 #include <cstddef>
@@ -40,7 +41,7 @@ struct TreeNode { // derived: where it is in SceneTree::nodes
 // ---- spatial ------------------------------------------------------------------------------------
 struct Transform { // relative to the group it is in; positions are in voxels (design v2 4.4)
     glm::vec3 position{0.0f};
-    glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f}; // groups ignore it, and stand on whole voxels
+    glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f}; // groups ignore it, and stand on whole voxels, except during play
     bool operator==(const Transform&) const = default;
 };
 struct WorldTransform { // derived in phase 6; never saved, never undone
@@ -73,6 +74,7 @@ struct PointLight {
     glm::vec3 color{1.0f};
     float intensity = 1.0f;
     float range = 10.0f;
+    bool important = false; // drawn before all others when there are more lights than the settings allow
     bool operator==(const PointLight&) const = default;
 };
 struct Environment { // at most one entity ("Scene settings"), enforced by World::apply
@@ -81,8 +83,27 @@ struct Environment { // at most one entity ("Scene settings"), enforced by World
     bool operator==(const Environment&) const = default;
 };
 
+struct SpotLight { // shines along -Z of its WorldTransform
+    glm::vec3 color{1.0f};
+    float intensity = 1.0f;
+    float range = 50.0f;
+    float innerAngle = 0.349066f; // 20 degrees from the axis: up to here the light is even ...
+    float outerAngle = 0.523599f; // ... and from 30 degrees on there is none
+    bool important = false;
+    bool operator==(const SpotLight&) const = default;
+};
+struct Scripts { // run while the scene is played (design v3 4.2), in this order
+    std::vector<ScriptUse> list;
+    bool operator==(const Scripts&) const = default;
+};
+struct Collision { // of a group, for characters. Without it, a group is solid
+    bool solid = true;
+    bool operator==(const Collision&) const = default;
+};
+
 // The component types that are saved, undoable and shown in the inspector.
-using AnyComponent = std::variant<Name, Transform, Disabled, GroupRef, Camera, ActiveCamera, SunLight, PointLight, Environment>;
+using AnyComponent = std::variant<Name, Transform, Disabled, GroupRef, Camera, ActiveCamera, SunLight, PointLight, Environment,
+                                  SpotLight, Scripts, Collision>;
 
 inline constexpr std::size_t kComponentTypeCount = std::variant_size_v<AnyComponent>;
 
@@ -101,5 +122,20 @@ template <class F> constexpr void forEachComponentType(F&& f) {
         (f(std::type_identity<std::variant_alternative_t<I, AnyComponent>>{}), ...);
     }(std::make_index_sequence<kComponentTypeCount>{});
 }
+
+// What a group is belongs to its contents, so linked copies and blueprints have it, too: a script on one of them runs
+// on all (design v3 4.2). Only where the group stands, its name and whether it is shown are its own. The lights and
+// cameras of older versions stay with the copy they were added to.
+template <class T> constexpr bool kBelongsToContents = componentIndex<T>() >= componentIndex<SpotLight>();
+constexpr bool belongsToContents(std::size_t type) {
+    bool result = false;
+    forEachComponentType([&]<class T>(std::type_identity<T>) { result |= componentIndex<T>() == type && kBelongsToContents<T>; });
+    return result;
+}
+
+struct ContentsOf { // derived: the group has the components of this definition
+    Uuid definition;
+    uint64_t structure = 0; // of the definition when they were brought up to date
+};
 
 } // namespace vx

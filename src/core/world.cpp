@@ -4,6 +4,8 @@
 #include "core/voxel_ops.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cassert>
 #include <bitset>
 #include <cmath>
 #include <format>
@@ -20,6 +22,13 @@ ApplyResult done(Command inverse) {
     return {.ok = true, .error = {}, .inverse = std::move(inverse)};
 }
 
+uint64_t newIdentity() { // for all Worlds: the renderer tells volumes apart by it
+    static std::atomic<uint64_t> last{0};
+    return ++last;
+}
+
+constexpr const char* kInContents = "it belongs to the contents of the group, which all of its copies share";
+
 // Checks every field against the attribute given in its visit() entry.
 struct FieldValidator {
     std::string error;
@@ -31,6 +40,17 @@ struct FieldValidator {
     void operator()(const char*, uint32_t) {}
     void operator()(const char*, bool) {}
     void operator()(const char*, Uuid, AssetRef) {}
+    void operator()(const char* field, const std::vector<ScriptUse>& list) {
+        const auto isFinite = [](const PropertyValue& value) {
+            if (const double* number = std::get_if<double>(&value)) return std::isfinite(*number);
+            if (const glm::vec2* v = std::get_if<glm::vec2>(&value)) return std::isfinite(v->x) && std::isfinite(v->y);
+            if (const glm::vec3* v = std::get_if<glm::vec3>(&value)) return std::isfinite(v->x) && std::isfinite(v->y) && std::isfinite(v->z);
+            return true;
+        };
+        for (const ScriptUse& use : list)
+            for (const ScriptProperty& property : use.properties)
+                if (property.name.empty() || !isFinite(property.value)) reject(field, "has an impossible property");
+    }
     void operator()(const char* field, const glm::vec3& v) {
         if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z)) reject(field, "is not finite");
     }
@@ -64,6 +84,10 @@ template <class T> Entity holderOf(const entt::registry& registry) {
     return view.begin() == view.end() ? Entity{entt::null} : *view.begin();
 }
 
+void sortComponents(std::vector<AnyComponent>& components) {
+    std::sort(components.begin(), components.end(), [](const AnyComponent& a, const AnyComponent& b) { return a.index() < b.index(); });
+}
+
 void replaceIn(std::vector<AnyComponent>& components, const AnyComponent& value) { // keeps them in AnyComponent order
     const auto at = std::lower_bound(components.begin(), components.end(), value.index(),
                                      [](const AnyComponent& c, std::size_t type) { return c.index() < type; });
@@ -84,7 +108,8 @@ World::World() : materialIds_(2), numbersUsed_(2, true) {
     // What every World contains.
     assets_.materials.create({}, {.id = kDefaultMaterial, .name = "Default", .number = kDefaultNumber});
     materialIds_[kDefaultNumber] = kDefaultMaterial;
-    loose_.identity = loose_.revision = ++revision_;
+    loose_.identity = newIdentity();
+    loose_.revision = ++revision_;
     materialsRevision_ = structure_ = ++revision_;
     const Entity loose = registry_.create();
     registry_.emplace<PersistentId>(loose, kLooseVoxels);
@@ -127,6 +152,14 @@ GroupDefinition* World::editableGroup(Uuid id) {
     return info && !info->missing ? assets_.groups.get(handle) : nullptr;
 }
 
+std::vector<AnyComponent>* World::componentsIn(Uuid owner, Uuid id) {
+    GroupDefinition* group = editableGroup(owner);
+    if (!group) return nullptr;
+    if (id == owner) return &group->components;
+    const auto record = findById(group->children, id);
+    return record == group->children.end() ? nullptr : &record->components;
+}
+
 VoxelVolume* World::editableVolume(Uuid owner) {
     if (owner.isNull()) return &loose_;
     GroupDefinition* group = editableGroup(owner);
@@ -146,6 +179,10 @@ std::string World::check(Uuid owner, Uuid id, const AnyComponent& component) con
     if (!fields.error.empty()) return fields.error;
 
     if (id == kLooseVoxels && !std::holds_alternative<Disabled>(component)) return "the loose voxels can only be hidden";
+    if (!owner.isNull() && id == owner && !belongsToContents(component.index())) return "it belongs to each copy of a group, not to the contents";
+    if (const auto* scripts = std::get_if<Scripts>(&component))
+        for (const ScriptUse& use : scripts->list)
+            if (!assets_.scripts.find(use.script).isValid()) return "the script does not exist";
     if (const auto* ref = std::get_if<GroupRef>(&component)) {
         if (!assets_.groups.find(ref->definition).isValid()) return "the group definition does not exist";
         if (!owner.isNull() && containsDefinition(*this, ref->definition, owner)) return "a group cannot contain a copy of itself";
@@ -160,17 +197,27 @@ std::string World::check(Uuid owner, Uuid id, const AnyComponent& component) con
     return {};
 }
 
-std::string World::check(Uuid owner, const EntityRecord& entity) const {
-    if (entity.id.isNull()) return "the id is null";
+std::string World::checkAll(Uuid owner, Uuid id, const std::vector<AnyComponent>& components) const {
     std::bitset<kComponentTypeCount> seen;
-    for (const AnyComponent& component : entity.components) {
+    for (const AnyComponent& component : components) {
         const std::string_view name = componentName(component.index());
         if (seen.test(component.index())) return std::format("{} given twice", name);
         seen.set(component.index());
-        if (const std::string error = check(owner, entity.id, component); !error.empty()) return std::format("{}: {}", name, error);
+        if (const std::string error = check(owner, id, component); !error.empty()) return std::format("{}: {}", name, error);
+        if (belongsToContents(component.index()) && std::any_of(components.begin(), components.end(), [](const AnyComponent& c) { return std::holds_alternative<GroupRef>(c); }))
+            return std::format("{}: {}", name, kInContents);
     }
-    if (!seen.test(componentIndex<Name>())) return "a Name is required";
-    if (seen.test(componentIndex<ActiveCamera>()) && holderOf<ActiveCamera>(registry_) != entt::null) return "another entity is the active camera";
+    return {};
+}
+
+std::string World::check(Uuid owner, const EntityRecord& entity) const {
+    if (entity.id.isNull() || entity.id == owner) return "the id is not possible";
+    if (std::string error = checkAll(owner, entity.id, entity.components); !error.empty()) return error;
+    const auto has = [&]<class T>(std::type_identity<T>) {
+        return std::any_of(entity.components.begin(), entity.components.end(), [](const AnyComponent& c) { return std::holds_alternative<T>(c); });
+    };
+    if (!has(std::type_identity<Name>{})) return "a Name is required";
+    if (has(std::type_identity<ActiveCamera>{}) && holderOf<ActiveCamera>(registry_) != entt::null) return "another entity is the active camera";
     return {};
 }
 
@@ -183,7 +230,7 @@ ApplyResult World::applyOne(const CreateEntity& c) {
     if (const std::string error = check(c.owner, record); !error.empty()) return fail("CreateEntity: " + error);
 
     if (group) {
-        std::sort(record.components.begin(), record.components.end(), [](const AnyComponent& a, const AnyComponent& b) { return a.index() < b.index(); });
+        sortComponents(record.components);
         const std::size_t index = std::min<std::size_t>(c.index, group->children.size());
         group->children.insert(group->children.begin() + std::ptrdiff_t(index), std::move(record));
         changed(*group);
@@ -245,20 +292,28 @@ ApplyResult World::applyOne(const MoveEntity& c) {
 ApplyResult World::applyOne(const SetComponent& c) {
     const auto refuse = [&](std::string_view error) { return fail(std::format("SetComponent: {}: {}", componentName(c.value.index()), error)); };
     if (!c.owner.isNull()) {
-        GroupDefinition* group = editableGroup(c.owner);
-        const auto record = group ? findById(group->children, c.id) : std::vector<EntityRecord>::iterator{};
-        if (!group || record == group->children.end()) return refuse("the entity does not exist");
-        if (const std::string error = check(c.owner, c.id, c.value); !error.empty()) return refuse(error);
+        std::vector<AnyComponent>* components = componentsIn(c.owner, c.id);
+        if (!components) return refuse("the entity does not exist");
+        std::vector<AnyComponent> next = *components;
+        replaceIn(next, c.value);
+        if (const std::string error = checkAll(c.owner, c.id, next); !error.empty()) return refuse(error);
         Command inverse = RemoveComponent{c.id, c.value.index(), c.owner};
-        for (const AnyComponent& old : record->components)
+        for (const AnyComponent& old : *components)
             if (old.index() == c.value.index()) inverse = SetComponent{c.id, old, c.owner};
-        replaceIn(record->components, c.value);
-        changed(*group);
+        *components = std::move(next);
+        changed(*editableGroup(c.owner));
         return done(std::move(inverse));
     }
     const Entity entity = findInScene(c.id);
     if (entity == entt::null) return refuse("the entity does not exist");
     if (const std::string error = check({}, c.id, c.value); !error.empty()) return refuse(error);
+    if (!isPlayCopy_) {
+        const bool isGroup = registry_.all_of<GroupRef>(entity);
+        if (isGroup && belongsToContents(c.value.index())) return refuse(kInContents);
+        if (!isGroup && std::holds_alternative<GroupRef>(c.value))
+            for (std::size_t type = 0; type < kComponentTypeCount; ++type)
+                if (belongsToContents(type) && hasComponent(registry_, entity, type)) return refuse("this entry cannot become a group");
+    }
 
     // Exactly one active camera: setting the tag moves it, and moving it back is the inverse.
     if (std::holds_alternative<ActiveCamera>(c.value)) {
@@ -280,20 +335,20 @@ ApplyResult World::applyOne(const RemoveComponent& c) {
     if (c.type >= kComponentTypeCount) return fail("RemoveComponent: unknown component type");
     if (c.type == componentIndex<Name>()) return fail("RemoveComponent: every entity has a Name");
     if (!c.owner.isNull()) {
-        GroupDefinition* group = editableGroup(c.owner);
-        const auto record = group ? findById(group->children, c.id) : std::vector<EntityRecord>::iterator{};
-        if (!group || record == group->children.end()) return fail("RemoveComponent: the entity does not exist");
-        const auto old = std::find_if(record->components.begin(), record->components.end(), [&](const AnyComponent& a) { return a.index() == c.type; });
-        if (old == record->components.end()) return fail(std::format("RemoveComponent: the entity has no {}", componentName(c.type)));
+        std::vector<AnyComponent>* components = componentsIn(c.owner, c.id);
+        if (!components) return fail("RemoveComponent: the entity does not exist");
+        const auto old = std::find_if(components->begin(), components->end(), [&](const AnyComponent& a) { return a.index() == c.type; });
+        if (old == components->end()) return fail(std::format("RemoveComponent: the entity has no {}", componentName(c.type)));
         SetComponent inverse{c.id, std::move(*old), c.owner};
-        record->components.erase(old);
-        changed(*group);
+        components->erase(old);
+        changed(*editableGroup(c.owner));
         return done(std::move(inverse));
     }
     const Entity entity = findInScene(c.id);
     if (entity == entt::null) return fail("RemoveComponent: the entity does not exist");
     std::optional<AnyComponent> previous = getComponent(registry_, entity, c.type);
     if (!previous) return fail(std::format("RemoveComponent: the entity has no {}", componentName(c.type)));
+    if (belongsToContents(c.type) && registry_.all_of<ContentsOf>(entity)) return fail(std::format("RemoveComponent: {}", kInContents));
 
     std::visit([&]<class T>(const T&) { registry_.remove<T>(entity); }, *previous);
     if (std::holds_alternative<GroupRef>(*previous)) structure_ = ++revision_;
@@ -332,10 +387,10 @@ ApplyResult World::applyOne(const EditVolume& c) {
     for (std::size_t i = 0; i < decoded.size(); ++i) {
         const ChunkCoord coord = c.chunks[i].coord;
         const auto old = volume->chunks.find(coord);
-        inverse.chunks.push_back({coord, old == volume->chunks.end() ? nullptr : encodeChunk(old->second)});
-        if (old != volume->chunks.end() && !old->second.cells.empty()) --mixedChunks_;
+        inverse.chunks.push_back({coord, old == volume->chunks.end() ? nullptr : encodeChunk(*old->second)});
+        if (old != volume->chunks.end() && !old->second->cells.empty()) --mixedChunks_;
         if (!decoded[i].cells.empty()) ++mixedChunks_;
-        setChunk(*volume, coord, std::move(decoded[i]));
+        vx::setChunk(*volume, coord, std::move(decoded[i]));
     }
     volume->revision = ++revision_;
     return done(std::move(inverse));
@@ -366,10 +421,14 @@ ApplyResult World::applyOne(const CreateDefinition& c) {
         if (const std::string error = check(c.id, child); !error.empty()) return fail("CreateDefinition: " + error);
         for (std::size_t other = 0; other < i; ++other)
             if (group.children[other].id == child.id) return fail("CreateDefinition: an entity is given twice");
-        std::sort(child.components.begin(), child.components.end(), [](const AnyComponent& a, const AnyComponent& b) { return a.index() < b.index(); });
+        sortComponents(child.components);
     }
+    if (const std::string error = checkAll(c.id, c.id, c.components); !error.empty()) return fail("CreateDefinition: " + error);
+    group.components = c.components;
+    sortComponents(group.components);
     group.savedAsBlueprint = c.savedAsBlueprint;
-    group.voxels.identity = group.voxels.revision = ++revision_;
+    group.voxels.identity = newIdentity();
+    group.voxels.revision = ++revision_;
     mixedChunks_ += countMixed(group.voxels);
     changed(group);
     assets_.groups.create(std::move(group), {.id = c.id, .name = c.name, .missing = !c.voxels});
@@ -388,7 +447,8 @@ ApplyResult World::applyOne(const DestroyDefinition& c) {
     });
     if (isUsed) return fail("DestroyDefinition: groups still use it");
     GroupDefinition& group = *assets_.groups.get(handle);
-    CreateDefinition inverse{c.id, info->name, info->missing ? nullptr : encodeVolume(group.voxels), std::move(group.children), group.savedAsBlueprint};
+    CreateDefinition inverse{c.id, info->name, info->missing ? nullptr : encodeVolume(group.voxels), std::move(group.children), group.savedAsBlueprint,
+                             std::move(group.components)};
     mixedChunks_ -= countMixed(group.voxels);
     assets_.groups.destroy(handle);
     structure_ = ++revision_;
@@ -469,6 +529,7 @@ ApplyResult World::applyOne(const SetMaterial& c) {
 ApplyResult World::applyOne(const RenameAsset& c) {
     AssetInfo* info = assets_.groups.info(assets_.groups.find(c.id));
     if (!info) info = assets_.materials.info(assets_.materials.find(c.id));
+    if (!info) info = assets_.scripts.info(assets_.scripts.find(c.id));
     if (!info) return fail("RenameAsset: the asset does not exist");
     if (c.name.empty()) return fail("RenameAsset: a name is required");
     return done(RenameAsset{c.id, std::exchange(info->name, c.name)});
@@ -479,11 +540,121 @@ ApplyResult World::applyOne(const SetVoxelSize& c) {
     return done(SetVoxelSize{std::exchange(voxelSize_, c.metres)});
 }
 
+ApplyResult World::applyOne(const CreateScript& c) {
+    if (c.id.isNull() || c.path.empty()) return fail("CreateScript: an id and a path are required");
+    if (assets_.scripts.find(c.id).isValid()) return fail("CreateScript: the id is already in use");
+    assets_.scripts.create({}, {.id = c.id, .name = c.path});
+    return done(DestroyScript{c.id});
+}
+
+ApplyResult World::applyOne(const DestroyScript& c) {
+    const AssetInfo* info = assets_.scripts.info(c.id);
+    if (!info) return fail("DestroyScript: the script does not exist");
+    if (isScriptUsed(*this, c.id)) return fail("DestroyScript: objects still have it");
+    CreateScript inverse{c.id, info->name};
+    assets_.scripts.destroy(assets_.scripts.find(c.id));
+    return done(std::move(inverse));
+}
+
+// ---- play mode ----------------------------------------------------------------------------------
+
+std::unique_ptr<World> World::playCopy() const {
+    assert(tree_.structure == structure_ && "call updateDerived() first");
+    auto copy = std::make_unique<World>();
+    copy->isPlayCopy_ = true;
+    copy->voxelSize_ = voxelSize_;
+    copy->revision_ = revision_; // numbers from here on are new to everyone who saw the original
+    const auto share = [&](const VoxelVolume& volume) {
+        VoxelVolume shared = volume;
+        shared.dirtyChunks.clear();
+        shared.identity = newIdentity();
+        return shared;
+    };
+    copy->loose_ = share(loose_);
+    copy->mixedChunks_ = mixedChunks_;
+
+    copy->assets_.materials.destroy(copy->assets_.materials.find(kDefaultMaterial));
+    assets_.materials.forEach([&](AssetHandle<MaterialAsset>, const AssetInfo& info, const MaterialAsset& m) { copy->assets_.materials.create(m, info); });
+    copy->materialIds_ = materialIds_;
+    copy->numbersUsed_ = numbersUsed_;
+    assets_.scripts.forEach([&](AssetHandle<ScriptFile>, const AssetInfo& info, const ScriptFile& s) { copy->assets_.scripts.create(s, info); });
+    assets_.groups.forEach([&](AssetHandle<GroupDefinition>, const AssetInfo& info, const GroupDefinition& group) {
+        copy->assets_.groups.create({share(group.voxels), group.children, group.components, group.savedAsBlueprint, group.structure}, info);
+    });
+
+    const auto takeOver = [&](Entity from, Entity to) {
+        forEachComponentType([&]<class T>(std::type_identity<T>) {
+            if (!registry_.all_of<T>(from)) return;
+            if constexpr (std::is_empty_v<T>) copy->registry_.emplace_or_replace<T>(to);
+            else copy->registry_.emplace_or_replace<T>(to, registry_.get<T>(from));
+        });
+        if (Transform* pose = copy->registry_.try_get<Transform>(to); pose && registry_.all_of<GroupRef>(from))
+            *pose = {glm::round(pose->position), {1.0f, 0.0f, 0.0f, 0.0f}}; // what the editor shows
+    };
+    takeOver(find(kLooseVoxels), copy->find(kLooseVoxels));
+    copy->tree_ = tree_;
+    for (std::size_t i = 0; i < tree_.nodes.size(); ++i) {
+        const Entity from = tree_.nodes[i].entity, to = copy->registry_.create();
+        copy->registry_.emplace<PersistentId>(to, idOf(registry_, from));
+        takeOver(from, to);
+        copy->registry_.emplace<TreeNode>(to, uint32_t(i));
+        copy->tree_.nodes[i].entity = to;
+    }
+    copy->order_ = order_;
+    copy->materialsRevision_ = copy->structure_ = copy->tree_.structure = ++copy->revision_;
+    return copy;
+}
+
+Uuid World::ownDefinition(Entity entity) {
+    GroupRef& ref = registry_.get<GroupRef>(entity);
+    if (ownDefinitions_.contains(ref.definition)) return ref.definition;
+    const AssetHandle<GroupDefinition> handle = assets_.groups.find(ref.definition);
+    const GroupDefinition* shared = assets_.groups.get(handle);
+    if (!shared || assets_.groups.info(handle)->missing) return {};
+    GroupDefinition own = *shared;
+    own.voxels.identity = newIdentity();
+    own.voxels.dirtyChunks.clear();
+    const Uuid id = combine(idOf(registry_, entity), ref.definition);
+    mixedChunks_ += countMixed(own.voxels);
+    assets_.groups.create(std::move(own), {.id = id, .name = assets_.groups.info(handle)->name});
+    ownDefinitions_.insert(id);
+    ref.definition = id;
+    return id;
+}
+
+void World::setChunk(Uuid owner, ChunkCoord coord, Chunk chunk) {
+    VoxelVolume& volume = *editableVolume(owner);
+    if (const Chunk* old = chunkAt(volume, coord); old && !old->cells.empty()) --mixedChunks_;
+    if (!chunk.cells.empty()) ++mixedChunks_;
+    vx::setChunk(volume, coord, std::move(chunk));
+    volume.revision = ++revision_;
+}
+
 // ---- read helpers -------------------------------------------------------------------------------
 
 EntityKey keyOf(const entt::registry& registry, Entity entity) {
     if (const Derived* derived = registry.try_get<Derived>(entity)) return {derived->definition, derived->record};
     return {{}, idOf(registry, entity)};
+}
+
+EntityKey keyOf(const World& world, Entity entity, std::size_t componentType) {
+    const GroupRef* ref = world.registry().try_get<GroupRef>(entity);
+    if (ref && !world.isPlayCopy() && belongsToContents(componentType)) return {ref->definition, ref->definition};
+    return keyOf(world.registry(), entity);
+}
+
+bool isScriptUsed(const World& world, Uuid script) {
+    const auto isIn = [&](const Scripts* scripts) {
+        return scripts && std::any_of(scripts->list.begin(), scripts->list.end(), [&](const ScriptUse& use) { return use.script == script; });
+    };
+    for (const auto [entity, scripts] : world.registry().view<const Scripts>().each())
+        if (isIn(&scripts)) return true;
+    bool isUsed = false;
+    world.assets().groups.forEach([&](AssetHandle<GroupDefinition>, const AssetInfo&, const GroupDefinition& group) {
+        for (const EntityRecord& child : group.children) isUsed |= isIn(componentOf<Scripts>(child));
+        isUsed |= isIn(componentOf<Scripts>(group.components));
+    });
+    return isUsed;
 }
 
 std::vector<EntityRecord> recordsOf(const World& world, Uuid owner) {
@@ -611,7 +782,9 @@ AnyComponent defaultComponent(std::size_t type) {
 
 std::vector<AnyComponent> snapshot(const entt::registry& registry, Entity entity) {
     std::vector<AnyComponent> components;
+    const bool isGroup = registry.all_of<ContentsOf>(entity);
     for (std::size_t type = 0; type < kComponentTypeCount; ++type) {
+        if (isGroup && belongsToContents(type)) continue;
         if (auto component = getComponent(registry, entity, type)) components.push_back(std::move(*component));
     }
     return components;

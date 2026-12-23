@@ -6,8 +6,8 @@
 struct GridHit {
     float t;
     uint material;
-    ivec3 cell;    // of the world
-    vec3 normal;   // axis-aligned
+    ivec3 cell;    // of the world; of the volume itself if that is turned
+    vec3 normal;   // one of the six directions of the volume's cells
 };
 
 // Where a ray that starts inside a transparent material leaves it (design v2 7.1).
@@ -50,11 +50,22 @@ vec3 minAxis(vec3 v) {
 // in [0, tMax] or maxSteps runs out. Distances are always computed from the ray origin and the cells of the
 // world, never summed up: there is no drift, and faces in the same place have exactly the same distance in
 // every volume.
+// Rays are turned into the space of a volume that is not on the grid; distances stay the same.
 // `leave` is set if the ray starts in this volume, inside the medium; otherwise leave.t is 0.
 bool traceVolume(Node node, GridRay ray, float tMax, uint medium, out GridHit hit, out Leave leave) {
     leave = Leave(0.0, vec3(0.0));
-    const vec3 lo = (node.lo - ray.origin) * ray.inv;
-    const vec3 hi = (node.hi - ray.origin) * ray.inv;
+    const bool isTurned = (instances[node.instance].flags & kTurned) != 0u;
+    ivec3 boxLo = ivec3(node.lo), boxHi = ivec3(node.hi);
+    ivec3 origin = ivec3(instances[node.instance].worldFromLocal[3].xyz);
+    if (isTurned) {
+        const mat4 m = instances[node.instance].localFromWorld;
+        ray = gridRay(Ray((m * vec4(ray.origin, 1.0)).xyz, mat3(m) * ray.dir));
+        boxLo = instances[node.instance].boxLo;
+        boxHi = instances[node.instance].boxHi;
+        origin = ivec3(0);
+    }
+    const vec3 lo = (vec3(boxLo) - ray.origin) * ray.inv;
+    const vec3 hi = (vec3(boxHi) - ray.origin) * ray.inv;
     const vec3 near = min(lo, hi);
     const vec3 far = max(lo, hi);
     const float tBox = max(near.x, max(near.y, near.z));
@@ -62,8 +73,6 @@ bool traceVolume(Node node, GridRay ray, float tMax, uint medium, out GridHit hi
     float t = max(tBox, 0.0);
     if (t >= tExit || t > tMax) return false;
 
-    const ivec3 boxLo = ivec3(node.lo), boxHi = ivec3(node.hi);
-    const ivec3 origin = ivec3(instances[node.instance].worldFromLocal[3].xyz);
     const ivec3 regionMin = instances[node.instance].regionMin;
     const uvec3 regionDims = instances[node.instance].regionDims;
     const uint directory = instances[node.instance].directory;
@@ -143,6 +152,12 @@ bool traceVolume(Node node, GridRay ray, float tMax, uint medium, out GridHit hi
     return false;
 }
 
+// A direction of the volume, as the world sees it.
+vec3 inWorld(uint instance, vec3 direction) {
+    if ((instances[instance].flags & kTurned) == 0u) return direction;
+    return normalize(mat3(instances[instance].worldFromLocal) * direction);
+}
+
 // Is there anything in this part of the tree, nearer than tMax?
 bool reaches(Node node, GridRay ray, float tMax) {
     const vec3 a = (node.lo - ray.origin) * ray.inv;
@@ -177,7 +192,7 @@ bool traceScene(Ray ray, float tMax, uint medium, out Hit hit, out Leave leave) 
         GridHit candidate;
         Leave end;
         const bool isHit = traceVolume(node, r, hit.t, medium, candidate, end);
-        if (TRANSPARENCY && end.t > leave.t) leave = end;
+        if (TRANSPARENCY && end.t > leave.t) leave = Leave(end.t, inWorld(node.instance, end.normal));
         if (!isHit) continue;
         const uint candidatePriority = instances[node.instance].priority;
         if (candidate.t == hit.t && hit.instance != kNone && candidatePriority < priority) continue;
@@ -186,10 +201,11 @@ bool traceScene(Ray ray, float tMax, uint medium, out Hit hit, out Leave leave) 
         hit.instance = node.instance;
         hit.material = candidate.material;
         hit.cell = candidate.cell;
-        hit.normal = candidate.normal;
+        hit.localNormal = candidate.normal;
     }
     if (hit.instance == kNone) return false;
 
+    hit.normal = inWorld(hit.instance, hit.localNormal);
     hit.position = ray.origin + hit.t * ray.dir;
     hit.rayOrigin = hit.position + hit.normal * surfaceBias(hit.position, ray.origin);
     return true;

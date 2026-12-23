@@ -187,7 +187,8 @@ struct Copier {
         if (isMissing(world, definition)) return definition;
         if (const auto known = copies.find(definition); known != copies.end()) return known->second;
         const GroupDefinition& original = *world.assets().groups.get(definition);
-        CreateDefinition created{generateUuid(), world.assets().groups.info(definition)->name, encodeVolume(original.voxels), original.children};
+        CreateDefinition created{generateUuid(), world.assets().groups.info(definition)->name, encodeVolume(original.voxels), original.children, false,
+                                 original.components};
         for (EntityRecord& child : created.children) // the inner ones have to exist first
             for (AnyComponent& component : child.components)
                 if (GroupRef* ref = std::get_if<GroupRef>(&component)) ref->definition = copy(ref->definition);
@@ -220,7 +221,8 @@ template <class Names> std::string unusedName(const Names& taken, const std::str
 EditVolume replaceMaterial(const VoxelVolume& volume, Uuid owner, MaterialNumber from, MaterialNumber to) {
     EditVolume edit{owner, {}};
     if (!volume.usage.contains(from)) return edit;
-    for (const auto& [coord, chunk] : volume.chunks) {
+    for (const auto& [coord, shared] : volume.chunks) {
+        const Chunk& chunk = *shared;
         Chunk changed = chunk;
         if (chunk.cells.empty()) {
             if (chunk.uniform != from) continue;
@@ -379,21 +381,20 @@ EditVolume setCells(const World& world, Uuid owner, const CellSet& cells, Materi
 
 VoxelVolume copyOf(const VoxelVolume& volume, const CellSet& cells, glm::ivec3 offset) {
     if (offset == glm::ivec3(0)) { // chunk by chunk: a selection can be as large as a landscape
-        VoxelVolume copy;
+        ChunkMap copy;
         for (const auto& [coord, bits] : cells.chunks()) {
-            const auto source = volume.chunks.find(coord);
-            if (source == volume.chunks.end()) continue;
-            Chunk chunk = source->second;
+            const Chunk* source = chunkAt(volume, coord);
+            if (!source) continue;
+            Chunk chunk = *source;
             MaterialNumber* row = nullptr;
             for (std::size_t i = 0; i < bits.size(); ++i) {
                 if (bits[i] == ~0u) continue;
                 if (!row) row = writableCells(chunk);
                 for (uint32_t left = ~bits[i]; left != 0; left &= left - 1) row[i * gpu::kChunk + uint32_t(std::countr_zero(left))] = kAir;
             }
-            copy.chunks.emplace(coord, std::move(chunk));
+            copy.emplace_hint(copy.end(), coord, std::move(chunk));
         }
-        rebuildDerived(copy);
-        return copy;
+        return makeVolume(std::move(copy));
     }
     std::vector<VoxelRun> runs = runsIn(volume, cells);
     for (VoxelRun& run : runs) run = runAt(run.cell() + offset, run.material, run.length);

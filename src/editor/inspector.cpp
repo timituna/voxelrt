@@ -27,7 +27,8 @@ void drawNotes(const PanelContext& c, Entity entity, std::size_t type) {
         if (sun != entity && sun != entt::null && !registry.any_of<Disabled, Hidden>(entity))
             warningText(std::format("Not used: a scene has one sun, and \"{}\" comes first. Hide that one to see this.", nameOf(registry, sun)).c_str());
     }
-    const bool needsPose = type == componentIndex<Camera>() || type == componentIndex<SunLight>() || type == componentIndex<PointLight>();
+    const bool needsPose = type == componentIndex<Camera>() || type == componentIndex<SunLight>() || type == componentIndex<PointLight>() ||
+                           type == componentIndex<SpotLight>();
     if (needsPose && !registry.all_of<Transform>(entity)) warningText("Has no effect without a Transform.");
 }
 
@@ -89,8 +90,9 @@ void sunDirection(const PanelContext& c, Entity entity, Uuid id, Transform& tran
     fields.changed = true;
 }
 
-void drawComponent(const PanelContext& c, Entity entity, Uuid id, const EntityKey& key, std::size_t type) {
+void drawComponent(const PanelContext& c, Entity entity, Uuid id, std::size_t type) {
     const entt::registry& registry = c.world.registry();
+    const EntityKey key = keyOf(c.world, entity, type);
     std::optional<AnyComponent> component = getComponent(registry, entity, type);
     if (!component) return;
     const GroupRef* group = std::get_if<GroupRef>(&*component);
@@ -123,11 +125,12 @@ void drawComponent(const PanelContext& c, Entity entity, Uuid id, const EntityKe
     ImGui::PopID();
 }
 
-void drawAddComponentMenu(const PanelContext& c, Entity entity, const EntityKey& key) {
+void drawAddComponentMenu(const PanelContext& c, Entity entity) {
     if (ImGui::Button("Add component", ImVec2(-FLT_MIN, 0.0f))) ImGui::OpenPopup("add component");
     if (!ImGui::BeginPopup("add component")) return;
     for (std::size_t type = 0; type < kComponentTypeCount; ++type) {
         if (hasComponent(c.world.registry(), entity, type) || type == componentIndex<GroupRef>()) continue; // groups are made of a selection
+        const EntityKey key = keyOf(c.world, entity, type);
         const bool onlyInScene = type == componentIndex<ActiveCamera>() || type == componentIndex<Environment>();
         if (onlyInScene && !key.owner.isNull()) continue;
         const std::string name = displayName(componentName(type));
@@ -141,8 +144,8 @@ void drawEntity(const PanelContext& c, Uuid id) {
     if (entity == entt::null) return;
     const EntityKey key = keyOf(c.world.registry(), entity);
     ImGui::PushID(static_cast<int>(entt::to_integral(entity)));
-    for (std::size_t type = 0; type < kComponentTypeCount; ++type) drawComponent(c, entity, id, key, type);
-    drawAddComponentMenu(c, entity, key);
+    for (std::size_t type = 0; type < kComponentTypeCount; ++type) drawComponent(c, entity, id, type);
+    drawAddComponentMenu(c, entity);
     ImGui::TextDisabled("%s", toString(key.id).c_str());
     ImGui::PopID();
 }

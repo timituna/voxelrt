@@ -43,6 +43,6 @@ uint32_t volumeFormatOf(std::span<const std::byte> bytes); // 0 = not such a fil
 std::optional<OldModel> decodeOldModel(std::span<const std::byte> bytes, std::string& error, std::size_t mostMixed = kMostMixedChunks);
 
 // The number in each cell becomes numbers[number]; the array covers all that are in use.
-void renumber(VoxelVolume& volume, std::span<const MaterialNumber> numbers);
+VoxelVolume renumbered(const VoxelVolume& volume, std::span<const MaterialNumber> numbers);
 
 } // namespace vx

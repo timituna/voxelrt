@@ -30,8 +30,13 @@ std::string groupFile(Uuid id, const char* extension) {
 Json projectJson(const World& world, const std::string& name, const std::vector<Uuid>& definitions) {
     Json groups = Json::array();
     for (const Uuid id : definitions) groups.push_back({{"id", toString(id)}, {"name", world.assets().groups.info(id)->name}});
+    std::vector<std::pair<std::string, Uuid>> scripts;
+    world.assets().scripts.forEach([&](AssetHandle<ScriptFile>, const AssetInfo& info, const ScriptFile&) { scripts.emplace_back(info.name, info.id); });
+    std::sort(scripts.begin(), scripts.end());
+    Json scriptList = Json::array();
+    for (const auto& [path, id] : scripts) scriptList.push_back({{"id", toString(id)}, {"path", path}});
     return {{"version", kProjectFormatVersion}, {"name", name}, {"voxelSize", world.voxelSize()},
-            {"groups", groups}, {"scenes", Json::array({kSceneFile})}};
+            {"groups", groups}, {"scripts", scriptList}, {"scenes", Json::array({kSceneFile})}};
 }
 
 Json materialsJson(const World& world) {
@@ -46,11 +51,14 @@ Json materialsJson(const World& world) {
     return {{"version", kProjectFormatVersion}, {"materials", materials}};
 }
 
-Json entityJson(const EntityRecord& record) {
+Json componentsJson(const std::vector<AnyComponent>& list) {
     Json components = Json::object();
-    for (const AnyComponent& component : record.components)
+    for (const AnyComponent& component : list)
         std::visit([&](const auto& value) { components[std::string(componentName(component.index()))] = writeFields(value); }, component);
-    return {{"id", toString(record.id)}, {"components", std::move(components)}};
+    return components;
+}
+Json entityJson(const EntityRecord& record) {
+    return {{"id", toString(record.id)}, {"components", componentsJson(record.components)}};
 }
 
 Json sceneJson(const World& world) {
@@ -66,7 +74,7 @@ Json groupJson(const World& world, Uuid id) {
     Json children = Json::array();
     for (const EntityRecord& record : group.children) children.push_back(entityJson(record));
     return {{"version", kProjectFormatVersion}, {"name", world.assets().groups.info(id)->name},
-            {"savedAsBlueprint", group.savedAsBlueprint}, {"children", std::move(children)}};
+            {"savedAsBlueprint", group.savedAsBlueprint}, {"components", componentsJson(group.components)}, {"children", std::move(children)}};
 }
 
 // ---- reading ------------------------------------------------------------------------------------
@@ -78,6 +86,7 @@ public:
     void run(const Json& project) {
         readSettings(project);
         readMaterials(true);
+        readScripts(project);
 
         const Json* groups = arrayIn(project, "groups");
         if (!groups) throwDamaged(folder_ / kProjectFileName);
@@ -101,6 +110,26 @@ public:
     }
 
 private:
+    void readScripts(const Json& project) {
+        const Json* scripts = arrayIn(project, "scripts"); // there are none in version 3
+        if (!scripts) return;
+        for (const Json& entry : *scripts) {
+            const std::optional<Uuid> id = idIn(entry);
+            const std::string path = pathIn(entry, "path");
+            if (!id || path.empty() || !apply(CreateScript{*id, path})) warn("A damaged entry in the list of scripts was skipped.");
+        }
+    }
+    // The list of scripts was damaged. An object keeps its script; the user can say which file it is.
+    void addUnknownScripts(const std::vector<AnyComponent>& components) {
+        const Scripts* scripts = componentOf<Scripts>(components);
+        if (!scripts) return;
+        for (const ScriptUse& use : scripts->list) {
+            if (world_.assets().scripts.find(use.script).isValid()) continue;
+            apply(CreateScript{use.script, std::format("unknown {}.lua", toString(use.script).substr(0, 8))});
+            warn(std::format("It is not known which file the script {} of \"{}\" is.", toString(use.script), nameOf(components)));
+        }
+    }
+
     // The damage may have hidden some groups from us.
     void readUnlistedGroups() {
         std::error_code error;
@@ -159,6 +188,13 @@ private:
         const auto saved = root.find("savedAsBlueprint");
         CreateDefinition definition{id, name, nullptr, {}, saved != root.end() && saved->is_boolean() && saved->get<bool>()};
 
+        if (const auto own = root.find("components"); own != root.end() && own->is_object()) {
+            definition.components = readComponents(*own, [](const std::string&, const Json&) { return false; });
+            definition.components.erase(definition.components.begin()); // a Name, which entities always have
+            addUnknownScripts(definition.components);
+        }
+        const std::vector<AnyComponent> components = std::exchange(definition.components, {}); // one by one, so that a bad one costs only itself
+
         const fs::path voxels = folder_ / groupFile(id, ".vxm");
         std::string error;
         bool isChanged = false;
@@ -169,15 +205,19 @@ private:
         std::vector<std::pair<Uuid, std::vector<AnyComponent>>> entities = readEntities(*children);
         open_.erase(id);
         if (!definition.voxels) { // nothing about it can be changed, so the children have to be there from the start
-            for (auto& [child, components] : entities) definition.children.push_back({child, std::move(components)});
+            for (auto& [child, parts] : entities) definition.children.push_back({child, std::move(parts)});
+            definition.components = components;
             if (!apply(definition, &error)) {
                 definition.children.clear();
+                definition.components.clear();
                 apply(definition);
             }
             return;
         }
         apply(definition);
-        for (const auto& [child, components] : entities) createEntity(id, child, components);
+        for (const AnyComponent& component : components)
+            if (!apply(SetComponent{id, component, id}, &error)) warn(std::format("\"{}\": {}.", name, error));
+        for (const auto& [child, parts] : entities) createEntity(id, child, parts);
         if (!isChanged) out_.saved.states[groupFile(id, ".vxm")] = world_.volume(id)->revision;
     }
 
@@ -191,6 +231,7 @@ private:
                 continue;
             }
             std::vector<AnyComponent> values = readComponents(*components, [](const std::string&, const Json&) { return false; });
+            addUnknownScripts(values);
             bool isPossible = true;
             for (const AnyComponent& value : values) {
                 const GroupRef* ref = std::get_if<GroupRef>(&value);
@@ -227,7 +268,7 @@ private:
             isChanged |= !isKnown;
         }
         if (isChanged) {
-            renumber(*volume, numbers);
+            volume = renumbered(*volume, numbers);
             warn(std::format("\"{}\" uses unknown materials; they are shown as Default.", name));
         }
         return volume;
@@ -245,7 +286,7 @@ private:
             return;
         }
         EditVolume fill;
-        for (const auto& [coord, chunk] : volume->chunks) fill.chunks.push_back({coord, encodeChunk(chunk)});
+        for (const auto& [coord, chunk] : volume->chunks) fill.chunks.push_back({coord, encodeChunk(*chunk)});
         volume.reset(); // there is not always room for all of it twice
         apply(fill);
         if (!isChanged) out_.saved.states[kLooseFile] = world_.looseVoxels().revision;
@@ -371,7 +412,7 @@ LoadedProject loadProject(const fs::path& folder) {
     project.world = std::make_unique<World>();
     const Json root = readJson(folder / kProjectFileName);
     project.format = versionOf(root);
-    if (project.format < kProjectFormatVersion) readOldProject(folder, root, project);
+    if (project.format < 3) readOldProject(folder, root, project);
     else Loader(folder, project).run(root);
     updateDerived(*project.world);
     return project;

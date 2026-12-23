@@ -13,6 +13,8 @@ const std::map<std::string, std::string, std::less<>> kHelp{
     {"maxSteps", "How many cells a ray may visit before it gives up. Lower is faster, but distant voxels disappear."},
     {"maxTransparentSurfaces", "How many transparent surfaces a ray passes through. Behind that, glass is drawn as opaque. "
                                "Only matters in scenes with transparent materials."},
+    {"maxLights", "How many point lights and spotlights are drawn: first those that are marked as important, then the ones "
+                  "nearest to the camera. Each one costs a shadow ray per pixel."},
     {"vsync", "Wait for the display before showing a new frame. Off: lower latency, more power."},
 };
 
