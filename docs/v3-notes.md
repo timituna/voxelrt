@@ -1,7 +1,8 @@
 # Notes on play mode, scripts, textures, water and particles
 
 How [design v3](design-v3.md) is built: where the program differs from it, what was chosen where it leaves room, and what
-was checked. The decisions are in the records [0038 to 0045](adr/README.md). It is version 0.5.0.
+was checked. The decisions are in the records [0038 to 0045](adr/README.md). It is version 0.5.0; what
+[0.5.1](#corrections-in-051) corrects is at the end.
 
 ## Differences from the design
 
@@ -94,3 +95,28 @@ up the stairs, around the balcony, up with the lift, and digging. Afterwards the
 - Water fills everything hollow below its level, such as a boat (§8.5). Groups that are made or moved during play have no
   shore, so waves make no spray at them (§8.4).
 - A ray of a script takes longer with more groups in the scene: about 0.1 ms with 1000, and 0.9 ms with 8000.
+- Voxels are stored in chunks of 32³. One that is all one material takes no memory, and any other one takes 64 KiB, however
+  little is in it. So a floor of 2048 × 2048 × 1 voxels needs 256 MiB, and one that is 32 thick, with its upper side at a
+  multiple of 32, nothing at all.
+- A ray visits at most *Max steps* cells or empty blocks (512). Flat ground is no problem any more, but over rough ground
+  that reaches very far, a flat ray can still run out of them and see the sky.
+
+## Corrections in 0.5.1
+
+These problems were found in 0.4.1 and were still there in 0.5.0:
+
+| Problem | Now | Test |
+|---|---|---|
+| Duplicating or ungrouping several things ended the program | What an action makes is selected as soon as it exists | `editor.actions_on_several_things_at_once` |
+| Saving made it permanent when a material was missing in `materials.json` | The voxels keep the number of the material | `project.a_material_that_disappears_can_come_back` |
+| Saving deleted a blueprint that `project.vxproj` no longer listed | It is found, with a warning | `project.a_group_that_is_not_listed_is_found` |
+| Loose voxels that were too many only together with the groups were overwritten | Their file is kept with `.damaged` | `project.too_many_voxels_together` |
+| `Shift`+click did nothing in the Scene panel | It selects several, and `Ctrl` or `Alt` removes from the selection | `editor.the_scene_panel_selects_several` |
+| Selecting many groups made the editor slow: 253 ms per frame with 1000 | It asks once for all of them: 1.3 ms | `editor.linked_and_independent_copies` |
+| Solid voxels were seen inside of glass in the same place, until they were ungrouped | Only the glass is seen, as in the rule for overlapping groups | `render.of_all_voxels_in_a_cell_one_is_seen_also_through_glass`, `render.grouping_glass_does_not_change_the_image` |
+| A strip of sky below walls far away, seen from close above flat ground | Rays cross the empty part of a brick at once | `render.a_wall_far_away_over_flat_ground` |
+| Thousands of groups in each other ended the program while loading | At most 256 levels, the rest is left out with a warning | `project.groups_that_are_very_deep_in_each_other` |
+| Ungrouping a group far outside of the world moved its voxels into it | It is refused, with the reason | `editor.groups_outside_of_the_world` |
+
+Two more were found on the way. The images of a missing material were deleted, too. And very rarely, a ray passed exactly
+between two voxels that touch at an edge: `render.how_voxels_are_divided_does_not_change_the_image`.

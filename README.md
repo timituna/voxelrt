@@ -463,8 +463,10 @@ them with a number; choose one with `--device 1` or `--device nvidia`.
 dialog; in a minimal one, install `zenity`.
 
 **A project opens with a list of problems.** Files were missing or damaged. The rest of the project is there. Groups
-that lost their place because of the damage are in the **Blueprints** panel. Saving keeps the damaged files and deletes
-no group. Restore the files from a backup and open the project again.
+that lost their place because of the damage are in the **Blueprints** panel, and voxels whose material is missing have
+one called *Missing material* with a number. Restore the files from a backup and open the project again. If you save
+before that, nothing is lost: no group is deleted, and a damaged file that has to be replaced is kept with `.damaged`
+added to its name.
 
 **The picture is slow with glass, water or reflections.** They cost extra rays. In the **Settings** panel, choose
 720p, turn reflections off, or lower *Samples per pixel*, *Max transparent surfaces* or *Max lights*.

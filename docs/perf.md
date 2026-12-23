@@ -55,6 +55,23 @@ that the GPU needs. Many groups, all with the same script and one character amon
 | 2026-12-23 | the same | `glass` | 720p | 694, 742 and 744 ms | 657, 706 and 730 ms |
 | 2026-12-23 | the same | `test` | 720p | 260, 265 and 270 ms | 276, 277 and 281 ms |
 
+**Version 0.5.1** crosses the empty part of a brick at once ([ADR-0036](adr/0036-chunk-pool.md)). Both versions in turns,
+three times each, 5 samples each time. Not measured on the RTX 4080 yet:
+
+| Date | Device | Scene | Resolution | 0.5.0, trace median | 0.5.1, trace median |
+|---|---|---|---|---|---|
+| 2026-12-23 | lavapipe on 4 cores | `test` | 720p | 166, 166 and 168 ms | 166, 167 and 169 ms |
+| 2026-12-23 | the same | `models` | 720p | 211, 214 and 215 ms | 190, 191 and 195 ms |
+| 2026-12-23 | the same | `village` | 720p | 709, 721 and 728 ms | 685, 699 and 701 ms |
+| 2026-12-23 | the same | `glass` | 720p | 507, 520 and 531 ms | 479, 482 and 485 ms |
+
+The time that the editor needs for one frame while many groups are selected that are not linked:
+
+| Selected groups | 0.5.0 | 0.5.1 |
+|---|---|---|
+| 500 | 49 ms | 0.6 ms |
+| 1000 | 253 ms | 1.3 ms |
+
 ## Version 0.4: the village
 
 The target of [design v2.5](design-v2.5.md) 7.4 is a `trace` median of at most **33.3 ms** at 1080p on the RTX 4080

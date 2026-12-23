@@ -26,5 +26,6 @@ One page per decision that changes or adds to the design. 0001 to 0024 are liste
 | [0043](0043-images.md) | Images positioned by voxel coordinates, with six references per material |
 | [0044](0044-voxel-collision.md) | Own voxel collision for characters, no physics library |
 | [0045](0045-platforms.md) | Characters are positioned relative to the platform they stand on |
+| [0046](0046-saving-after-damage.md) | Saving goes by what was loaded, and never loses what could not be read |
 
 Design v3 lists its records as 0037 to 0044. Number 0037 was taken already, so they are 0038 to 0045 here.
