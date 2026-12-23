@@ -37,6 +37,25 @@ Both versions, run in turns on the same machine, 4 samples each time:
 | 2026-12-23 | the same | `glass` | 1080p | 1205 and 1257 ms | 1158 and 1454 ms |
 | 2026-12-23 | the same | `village` | 1080p | does not exist | 2016 and 2036 ms |
 
+Version 0.4.1 finds chunks through a table with two levels ([ADR-0036](adr/0036-chunk-pool.md)). The additional lookup
+costs about 2 % on the CPU renderer. It has not been measured on the RTX 4080. Both versions in turns, three times each,
+5 samples each time:
+
+| Date | Device | Scene | Resolution | 0.4.0, trace median | 0.4.1, trace median |
+|---|---|---|---|---|---|
+| 2026-12-23 | lavapipe on 4 cores | `default`, 512 voxels wide | 1080p | 1068, 1132 and 1242 ms | 1114, 1121 and 1476 ms |
+| 2026-12-23 | the same | `models` | 1080p | 653, 654 and 655 ms | 668, 668 and 673 ms |
+| 2026-12-23 | the same | `village` | 1080p | 2005, 2014 and 2036 ms | 2048, 2068 and 2265 ms |
+
+In return, edits do not depend on the distance between voxels any more. The time to prepare the GPU's data after an edit
+that starts a new chunk, average of 40 edits and the worst one:
+
+| Loose voxels | 0.4.0 | 0.4.1 |
+|---|---|---|
+| Close together | 0.01 ms, 0.06 ms | 0.01 ms, 0.10 ms |
+| Also two in opposite corners of the world | 5.60 ms, 9.45 ms | 0.03 ms, 0.07 ms |
+| Ground over the whole world, 65,536 chunks | 4.89 ms, 5.87 ms | 5.40 ms, 6.88 ms |
+
 **The editor** itself needs little time on the CPU. Measured without rendering in the village, on one core of the same
 machine:
 
