@@ -5,15 +5,19 @@ GPU timestamps, release build, default camera of a built-in scene.
 ## Version 0.4: the village
 
 The target of [design v2.5](design-v2.5.md) 7.4 is a `trace` median of at most **33.3 ms** at 1080p on the RTX 4080
-laptop, with 500 copies of 20 groups on 1024 × 1024 voxels of terrain. The built-in scene `village` is just that.
-**It has not been measured yet.** This does it:
+laptop, with 500 copies of 20 groups on 1024 × 1024 voxels of terrain. The built-in scene `village` is just that. The
+target is met with much to spare:
+
+| Date | Device | Scene | Resolution | trace, median | trace, worst | upload, worst |
+|---|---|---|---|---|---|---|
+| 2026-12-23 | RTX 4080 Laptop, Fedora 45 | `village`, 200 samples | 1080p | **3.75 ms** | 6.25 ms | 0.01 ms |
 
 ```bash
 ./build/release/bin/voxel-app --headless village.png --scene village --size 1080p --samples 200
 ```
 
-These two show whether two bytes per voxel and a buffer instead of images ([ADR-0036](adr/0036-chunk-pool.md)) cost
-anything there. The first one took 3.3 to 3.5 ms in version 0.1 (below):
+Not measured on that GPU yet: these two show whether two bytes per voxel and a buffer instead of images
+([ADR-0036](adr/0036-chunk-pool.md)) cost anything there. The first one took 3.3 to 3.5 ms in version 0.1 (below):
 
 ```bash
 ./build/release/bin/voxel-app --headless perf.png --size 1080p --samples 200
