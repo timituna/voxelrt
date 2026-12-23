@@ -1,6 +1,7 @@
 # vx_core: plain C++ plus glm and EnTT, nothing else (design 3.3, 4.2).
 add_library(vx_core STATIC
     cell_set.cpp
+    input.cpp
     log.cpp
     raycast.cpp
     systems.cpp

@@ -124,12 +124,15 @@ void extractVolumes(World& world, const ViewOptions& options, SceneView& view) {
 
     const Entity open = options.openGroup.isNull() ? Entity{entt::null} : world.find(options.openGroup);
     view.scene.dimSky = open != entt::null ? 1u : 0u;
+    const bool hides = !world.registry().view<const NotForCamera>().empty();
+    view.scene.hides = hides ? 1u : 0u;
     std::unordered_map<Uuid, uint32_t> indices; // of the volumes, by owner
     for (const PlacedVolume& v : placed) {
         const auto [entry, isNew] = indices.try_emplace(v.owner, static_cast<uint32_t>(view.volumes.size()));
         if (isNew) view.volumes.push_back({v.volume, world.takeDirtyChunks(v.owner)});
         const bool isDimmed = open != entt::null && !isInside(world, world.find(v.entity), open);
-        view.instances.push_back({v.entity, entry->second, v.worldFromLocal, v.isOnGrid, v.priority, isDimmed ? gpu::kDimmed : 0u, v.imageOffset});
+        const bool isUnseen = hides && world.registry().all_of<NotForCamera>(world.find(v.entity));
+        view.instances.push_back({v.entity, entry->second, v.worldFromLocal, v.isOnGrid, v.priority, (isDimmed ? gpu::kDimmed : 0u) | (isUnseen ? gpu::kNotForCamera : 0u), v.imageOffset});
     }
     if (options.selection && !options.selection->chunks.empty()) {
         const auto level = std::find_if(placed.begin(), placed.end(), [&](const PlacedVolume& v) { return v.entity == options.openGroup; });

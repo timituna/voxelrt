@@ -6,6 +6,7 @@
 #include "editor/widgets.h"
 
 #include <any>
+#include <functional>
 #include <map>
 #include <string>
 #include <string_view>
@@ -42,6 +43,7 @@ public:
     std::string choicePreview;    // non-empty: shown instead of the current choice
     bool choicePicked = false;    // a drop-down entry was clicked, even the current one
     HeldValue* held = nullptr;    // during play
+    std::function<bool(const char* name, Uuid& value)> object; // draws the choice of an object
 
     void operator()(const char* name, bool& value);
     void operator()(const char* name, std::string& value);
@@ -53,6 +55,7 @@ public:
     void operator()(const char* name, uint32_t& value);
     void operator()(const char* name, uint32_t& value, Range range);
     void operator()(const char* name, Uuid& value, AssetRef);
+    void operator()(const char* name, Uuid& value, ObjectRef);
     void operator()(const char*, Uuid&, ImageRef) {} // the materials panel draws these
     void operator()(const char* name, uint32_t& value, OneOf choices);
     void operator()(const char*, std::vector<ScriptUse>&) {} // the inspector draws these, see script_editor.cpp

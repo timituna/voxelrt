@@ -75,6 +75,9 @@ void ProjectReader::readSettings(const Json& project) {
     const auto size = project.find("voxelSize");
     if (size == project.end() || !size->is_number() || !apply(SetVoxelSize{size->get<float>()}))
         warn(std::format("The voxel size is damaged; using {} m.", world_.voxelSize()));
+    const auto gravity = project.find("gravity"); // new in version 4
+    if (gravity != project.end() && (!gravity->is_number() || !apply(SetGravity{gravity->get<float>()})))
+        warn(std::format("The gravity is damaged; using {} metres per second squared.", world_.gravity()));
 }
 
 void ProjectReader::readMaterials(bool numbered) {

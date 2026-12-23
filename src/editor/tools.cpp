@@ -147,6 +147,22 @@ public:
         }
         if (tools_.click) c_.out.pick = tools_.click->question;
     }
+    // The box of a selected character: what bumps into things (design v3 7.2).
+    void drawCharacterBoxes(ImDrawList& list) const {
+        const entt::registry& registry = c_.world.registry();
+        for (const Uuid id : c_.state.selection.entities) {
+            const Entity entity = c_.world.find(id);
+            const Character* const character = entity == entt::null ? nullptr : registry.try_get<Character>(entity);
+            const GroupRef* const group = character ? registry.try_get<GroupRef>(entity) : nullptr;
+            const VoxelVolume* const own = group ? c_.world.volume(group->definition) : nullptr;
+            const std::optional<CellBox> bounds = own ? solidBounds(*own) : std::nullopt;
+            if (!bounds) continue;
+            const glm::vec3 middle = glm::vec3(bounds->lo + bounds->hi) * 0.5f; // as vx_play puts it
+            const glm::vec3 foot(registry.get<WorldTransform>(entity).worldFromLocal * glm::vec4(middle.x, float(bounds->lo.y), middle.z, 1.0f));
+            const float half = character->width * 0.5f;
+            image_.box(list, foot - glm::vec3(half, 0.0f, half), foot + glm::vec3(half, character->height, half), IM_COL32(110, 230, 140, 230), 1.5f, glm::mat4(1.0f));
+        }
+    }
     // Where a selected spotlight shines, which nothing else shows.
     void drawCones(ImDrawList& list) const {
         const entt::registry& registry = c_.world.registry();
@@ -172,6 +188,7 @@ public:
         if (c_.frame.play == PlayState::Paused) forEachIcon([&](Uuid id, ImVec2 at) { drawIcon(list, at, c_.world.find(id), c_.state.selection.contains(id)); });
         if (c_.state.selection.entities.empty()) return;
         drawCones(list);
+        drawCharacterBoxes(list);
         const Entity selected = c_.world.find(c_.state.selection.entities[0]);
         const TreeNode* node = registry.try_get<TreeNode>(selected);
         if (!node) return;
@@ -487,6 +504,7 @@ public:
         forEachIcon([&](Uuid id, ImVec2 at) { drawIcon(list, at, c_.world.find(id), c_.state.selection.contains(id)); });
         drawWorldBoundary(list);
         drawCones(list);
+        drawCharacterBoxes(list);
 
         if (!level_.group.isNull())
             if (const auto box = boundsOf(c_.world, level_.group)) image_.box(list, box->lo, box->hi, IM_COL32(110, 190, 255, 170), 1.5f);

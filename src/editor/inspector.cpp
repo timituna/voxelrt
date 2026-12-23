@@ -30,7 +30,11 @@ void drawNotes(const PanelContext& c, Entity entity, std::size_t type) {
     const bool needsPose = type == componentIndex<Camera>() || type == componentIndex<SunLight>() || type == componentIndex<PointLight>() ||
                            type == componentIndex<SpotLight>();
     if (needsPose && !registry.all_of<Transform>(entity)) warningText("Has no effect without a Transform.");
+    if (type == componentIndex<Character>()) ImGui::TextDisabled("The box in the image is what bumps into things.\nA script makes it walk.");
+    if (const FollowCamera* follow = registry.try_get<FollowCamera>(entity); follow && type == componentIndex<FollowCamera>() && follow->target.isNull())
+        warningText("Without a target the camera stays where it is.");
 }
+
 
 // What a group contains is changed in the image, not here.
 void groupContents(const PanelContext& c, Uuid id, const GroupRef& ref) {
@@ -107,6 +111,7 @@ void drawComponent(const PanelContext& c, Entity entity, Uuid id, std::size_t ty
     if (open) {
         FieldEditor visitor(id, c.state.euler);
         if (c.isPlaying()) visitor.held = &c.state.held;
+        visitor.object = [&](const char* name, Uuid& value) { return drawObjectChoice(c, entity, name, value); };
         Transform* transform = std::get_if<Transform>(&*component);
         if (transform && registry.all_of<SunLight>(entity)) sunDirection(c, entity, id, *transform, visitor);
         else if (transform && registry.all_of<GroupRef>(entity) && !c.isPlaying()) groupPosition(c, entity, id, *transform, visitor);
@@ -137,7 +142,7 @@ void drawAddComponentMenu(const PanelContext& c, Entity entity) {
         if (hasComponent(c.world.registry(), entity, type) || type == componentIndex<GroupRef>()) continue; // groups are made of a selection
         const EntityKey key = keyOf(c.world, entity, type);
         const bool onlyInScene = type == componentIndex<ActiveCamera>() || type == componentIndex<Environment>();
-        if ((onlyInScene && !key.owner.isNull()) || (isOnlyForGroups(type) && !c.world.registry().all_of<GroupRef>(entity))) continue;
+        if ((onlyInScene && !key.owner.isNull()) || !isUseful(type, c.world.registry().all_of<GroupRef>(entity), c.world.registry().all_of<Camera>(entity))) continue;
         const std::string name = displayName(componentName(type));
         if (type == componentIndex<Scripts>()) {
             if (ImGui::BeginMenu("Script")) {
@@ -146,7 +151,7 @@ void drawAddComponentMenu(const PanelContext& c, Entity entity) {
             }
             continue;
         }
-        if (ImGui::MenuItem(name.c_str())) c.act("Add " + lowerFirst(name), {SetComponent{key.id, defaultComponent(type), key.owner}});
+        if (ImGui::MenuItem(name.c_str())) c.act("Add " + lowerFirst(name), {SetComponent{key.id, firstValue(c.world, entity, type), key.owner}});
     }
     ImGui::EndPopup();
 }

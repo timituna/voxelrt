@@ -10,6 +10,12 @@
   "components": {
     "Collision": {
       "solid": false
+    },
+    "Character": {
+      "width": 3.0,
+      "height": 7.0,
+      "jumpHeight": 5.5,
+      "stepHeight": 1.0
     }
   },
   "children": []

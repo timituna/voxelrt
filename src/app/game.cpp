@@ -20,11 +20,14 @@ Game::Game(const World& edited, Desc desc)
     host_.graphics() = desc.graphics;
 }
 
-void Game::advance(float seconds) {
+void Game::advance(float seconds, const InputState& input) {
     seconds = std::clamp(seconds, 0.0f, kLongestFrame);
     const std::optional<FreeCamera> kept = free_;
     dropFreeCamera(); // for the scripts, the camera is where the game has put it
+    play_.setInput(input, seconds);
     host_.step(seconds);
+    simulation_.advance(play_);
+    host_.report(simulation_.takeTouches());
     play_.updateDerived();
     if (kept) {
         moveFreeCamera(kept->free);

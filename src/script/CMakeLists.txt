@@ -2,6 +2,7 @@
 add_library(vx_script STATIC
     api.cpp
     api_objects.cpp
+    api_play.cpp
     api_scene.cpp
     fields.cpp
     host.cpp

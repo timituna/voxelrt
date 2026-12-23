@@ -15,6 +15,7 @@
 #include "temp_dir.h"
 
 #include <imgui.h>
+#include <imgui_internal.h>
 
 #include <algorithm>
 #include <array>
@@ -112,7 +113,9 @@ public:
         info.project = {.name = "Test", .path = "/test", .unsaved = history.hasUnsavedChanges(), .undo = {}, .redo = {}};
         if (history.canUndo()) info.project.undo = history.undoName();
         if (history.canRedo()) info.project.redo = history.redoName();
+        info.input = &input;
         output = editor.draw(world, info);
+        input.nextFrame();
     }
     void afterFrame() override {
         if (output.importImage) imageChoice = output.importImage;
@@ -140,6 +143,7 @@ public:
     editor::Editor editor;
     editor::Output output; // of the last frame
     std::optional<editor::ImageChoice> imageChoice; // the last one
+    InputState input;
 };
 
 } // namespace
@@ -234,6 +238,76 @@ VX_TEST("editor.materials_get_images") {
     CHECK(value() == MaterialAsset{} && s.world.assets().images.count() == 0);
 }
 
+// Likewise, of the Input panel.
+VX_TEST("editor.keys_can_be_changed") {
+    EditorSession s;
+    const auto action = [&](std::size_t i) { return s.world.input().at(i); };
+    ImGui::SetWindowFocus(editor::kInputWindow);
+    s.frames(3);
+    ImGuiWindow* const window = ImGui::FindWindowByName(editor::kInputWindow);
+    CHECK(window && !window->Hidden);
+    const float left = window->Pos.x;
+    // Where the widgets are is found by trying: a click on a key opens the dialog.
+    const auto waits = [&] { return ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId); };
+    std::vector<ImVec2> keys; // of the first column
+    for (float y = window->Pos.y + 60.0f; keys.size() < 4 && y < window->Pos.y + 420.0f; y += 8.0f) {
+        s.click({left + 37.0f, y});
+        if (!waits()) continue;
+        keys.push_back({left + 37.0f, y});
+        s.press(ImGuiKey_Escape);
+        CHECK(!waits());
+        y += 16.0f;
+    }
+    CHECK_MSG(keys.size() == 4 && s.world.input() == defaultInput(), "{} keys", keys.size()); // move, jump, run and use; look has none
+    s.click(keys[0]);
+    s.frames(2);
+    s.input.press(Key::Up);
+    s.frames(3);
+    CHECK(!waits() && action(0).keys == (std::vector{Key::Up, Key::A, Key::S, Key::D}));
+    s.click(keys[1]);
+    s.frames(2);
+    s.input.press(Key::MouseRight);
+    s.frames(3);
+    CHECK(action(2).keys == std::vector{Key::MouseRight} && s.history.undoName() == "Change keys");
+    s.click(keys[1], ImGuiMouseButton_Right); // away with it
+    CHECK(action(2).keys.empty());
+    s.click(keys[0], ImGuiMouseButton_Right);
+    CHECK(action(0).keys == (std::vector{Key::None, Key::A, Key::S, Key::D}));
+
+    // Another name; one that exists already is refused.
+    const ImVec2 name(left + 37.0f, keys[3].y - 23.0f);
+    s.click(name);
+    s.press(ImGuiKey_A, {ImGuiMod_Ctrl});
+    s.type("jump");
+    s.press(ImGuiKey_Enter);
+    CHECK(action(4).name == "use" && s.editor.state().notice.text.find("already") != std::string::npos);
+    s.click(name);
+    s.press(ImGuiKey_A, {ImGuiMod_Ctrl});
+    s.type("open");
+    s.press(ImGuiKey_Enter);
+    CHECK_MSG(action(4).name == "open" && s.history.undoName() == "Rename action", "{}", action(4).name);
+
+    while (s.history.canUndo()) s.history.undo(s.world);
+    CHECK(s.world.input() == defaultInput());
+}
+
+VX_TEST("editor.new_components_begin_with_what_the_scene_says") {
+    World world;
+    const Uuid body = addGroup(world, addDefinition(world, solidBox({7, 19, 5}), "body"), {40, 0, 0});
+    const Uuid camera = addEntity(world, "camera", {Transform{}, Camera{}, ActiveCamera{}});
+    updateDerived(world);
+    const auto first = [&](Uuid entity, std::size_t type) { return editor::firstValue(world, world.find(entity), type); };
+    const Character character = std::get<Character>(first(body, componentIndex<Character>()));
+    CHECK(character.width == 7.0f && character.height == 19.0f);
+    CHECK(std::get<FollowCamera>(first(camera, componentIndex<FollowCamera>())).target.isNull());
+    const Uuid definition = world.registry().get<GroupRef>(world.find(body)).definition;
+    mustApply(world, SetComponent{definition, character, definition});
+    updateDerived(world);
+    const FollowCamera follow = std::get<FollowCamera>(first(camera, componentIndex<FollowCamera>()));
+    CHECK(follow.target == body && follow.height == 17.0f);
+    CHECK(first(body, componentIndex<PointLight>()) == defaultComponent(componentIndex<PointLight>()));
+}
+
 // ---- play ----------------------------------------------------------------------------------------------
 
 namespace {
@@ -261,6 +335,8 @@ public:
         info.project = {.name = "Test", .path = "/test", .unsaved = history.hasUnsavedChanges(), .undo = {}, .redo = {}};
         if (history.canUndo()) info.project.undo = history.undoName();
         info.play = state;
+        info.gameHasInput = gameHasInput;
+        if (output.pick) info.pick = editor::PickAnswer{.id = output.pick->id, .pixel = output.pick->pixel}; // there is nothing anywhere
         info.scripts = &scripts;
         if (game) {
             info.console = &game->console();
@@ -272,6 +348,7 @@ public:
     void afterFrame() override {
         for (const Edit& edit : output.edits) CHECK((game ? game->change(edit) : history.perform(world, edit)) == "");
         if (output.cameraMove) state == PlayState::Paused ? game->moveFreeCamera(*output.cameraMove) : game->moveCamera(*output.cameraMove);
+        gameHasInput |= output.giveInputToGame;
         bool steps = false;
         for (const editor::Request request : output.requests) {
             if (request == editor::Request::Undo) history.undo(world);
@@ -302,6 +379,7 @@ public:
     editor::Output output;
     std::unique_ptr<app::Game> game;
     PlayState state = PlayState::Edit;
+    bool gameHasInput = false;
     ScriptFiles scripts;
     Uuid crate, other;
 };
@@ -378,6 +456,23 @@ VX_TEST("editor.play_changes_a_copy_and_stop_brings_everything_back") {
     CHECK(session.editor.state().tools.active == editor::Tool::Select);
     session.press(ImGuiKey_Z, {ImGuiMod_Ctrl}); // and undo works again
     CHECK(session.world.registry().get<Transform>(session.world.find(session.crate)).position == glm::vec3(10, 0, 0));
+}
+
+// Design v3 7.1: a click on the running game gives it the keyboard and the mouse; while it is paused, a click selects.
+VX_TEST("editor.a_click_on_the_running_game_gives_it_the_input") {
+    PlaySession session;
+    const ImVec2 middle{kDisplay.x * 0.5f, kDisplay.y * 0.45f};
+    session.press(ImGuiKey_F5);
+    session.press(ImGuiKey_F6);
+    session.click(middle);
+    CHECK_MSG(!session.gameHasInput && session.state == PlayState::Paused, "{} {}", session.gameHasInput, int(session.state));
+    session.press(ImGuiKey_F6);
+    session.click(middle);
+    CHECK(session.gameHasInput && !session.output.pick);
+    const glm::mat4 before = session.game->play().pose(session.game->play().findByName("camera"));
+    ImGui::GetIO().AddKeyEvent(ImGuiKey_W, true); // even if the GUI knew about it, nobody flies around
+    session.frames(10);
+    CHECK(session.game->play().pose(session.game->play().findByName("camera")) == before);
 }
 
 VX_TEST("editor.voxels_that_float_are_put_down_before_play") {

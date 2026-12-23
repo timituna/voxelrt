@@ -1,4 +1,5 @@
 // What scripts can do with the scene as a whole, and the small helpers (design v3 4.4).
+#include "play/solids.h"
 #include "script/host.h"
 
 #include <cmath>
@@ -39,6 +40,17 @@ void addSceneApi(std::vector<ApiEntry>& entries) {
                  constexpr std::size_t kMost = SceneTree::kMaxNodes / 2;
                  if (c.play.objectCount() >= kMost) throw ScriptError(std::format("scene.create: there are already {} objects", kMost));
                  return c.play.idOf(c.play.create(blueprint, {vec3At(a, 1), fromEulerDegrees({0.0f, float(std::remainder(numberOr(a, 2, 0.0), 360.0)), 0.0f})}));
+             });
+    function("scene", "raycast", {{"from", ApiType::Vec3, "in the world"}, {"direction", ApiType::Vec3, "of any length"}, {"distance", ApiType::Number, "how far it goes, in voxels; 1000 if it is left out", true},
+                                  {"without", ApiType::Object, "a group that it passes through, usually the one that looks", true}},
+             ApiType::Record, "The first voxel in a direction, or nothing. The table has: object, the group or the entry of the loose voxels; cell, in the voxels of that group; distance; and normal, the "
+                              "direction in which the side looks that was hit.", [](ApiContext& c, Arguments a) -> ScriptValue {
+                 const glm::vec3 direction = vec3At(a, 1);
+                 if (glm::length(direction) < 1e-6f) throw ScriptError("scene.raycast: the direction must not be zero");
+                 const Ray ray{vec3At(a, 0), glm::normalize(direction)};
+                 const std::optional<play::RayHit> hit = play::castRay(c.play, ray, float(std::clamp(numberOr(a, 2, 1000.0), 0.0, 1e6)), isGiven(a, 3) ? objectAt(c, a, 3) : Entity{entt::null});
+                 if (!hit) return {};
+                 return ScriptRecord{{"object", "cell", "distance", "normal"}, {c.play.idOf(hit->entity), glm::vec3(hit->cell), hit->distance, hit->normal}};
              });
     value("scene", "time", ApiType::Number, "Seconds since play started, without pauses.", [](ApiContext& c, Arguments) -> ScriptValue { return c.host.time(); });
 

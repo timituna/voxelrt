@@ -32,6 +32,7 @@ std::span<const ApiArea> apiAreas() {
     static constexpr ApiArea kAreas[] = {
         {"object", "What every object of the scene has. A script reaches the object it is on through self.object."},
         {"scene", "The scene as a whole."},
+        {"input", "What the user does. The Input panel says which keys belong to which action; the keyboard and the mouse belong to the game after a click on the image."},
         {"camera", "The camera through which the scene is seen."},
         {"timer", "Calls on_timer of this script after some time."},
         {"random", "Random numbers."},
@@ -46,6 +47,7 @@ const std::vector<ApiEntry>& api() {
         std::vector<ApiEntry> entries;
         addObjectApi(entries);
         addSceneApi(entries);
+        addPlayApi(entries);
         return entries;
     }();
     return kEntries;

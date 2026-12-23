@@ -2,6 +2,7 @@
 // touches files or the GPU: it returns requests, and vx_app carries them out (design v2 9).
 #pragma once
 
+#include "core/input.h"
 #include "core/play_info.h"
 #include "core/settings.h"
 #include "core/undo.h"
@@ -61,6 +62,8 @@ struct FrameInfo {
 
     PlayState play = PlayState::Edit;      // unless Edit, the World is the running copy of the scene (design v3 3)
     double playTime = 0.0;                 // seconds
+    bool gameHasInput = false;             // the keyboard and the mouse belong to the game at the moment
+    const InputState* input = nullptr;     // what the user does with them, whoever they belong to
     const std::deque<ConsoleLine>* console = nullptr; // of this or the last time
     uint64_t consoleLines = 0;             // so many were written
     const ScriptFiles* scripts = nullptr;  // in the project's folder
@@ -94,6 +97,7 @@ struct Output {
     bool resolutionPicked = false;               // drop customSize
     std::optional<PickQuestion> pick;
     std::optional<Transform> cameraMove;         // during play, by flying around
+    bool giveInputToGame = false;                // the user has clicked on the running game
     std::optional<std::string> createScript;     // a new file below scripts/
     std::optional<std::string> openScript;       // in the user's own editor
 };

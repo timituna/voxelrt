@@ -188,6 +188,34 @@ VX_TEST("render.spotlights") { // design v3 5.2
 }
 
 // Design v3 12.2: --headless --play. The last image shows where the scripts have brought everything, and it is the same each time.
+// Through the eyes of a character: its own body is not in the way, but its shadow is there (design v3 7.3).
+VX_TEST("render.what_the_camera_is_inside_of_only_casts_a_shadow") {
+    withGpu([](gpu::Context& context) {
+        Stage stage;
+        VoxelVolume floor;
+        fillBox(floor, {-40, -14, -40}, {40, -12, 40}, stage.materials[2]);
+        setVoxels(stage.world, {}, allRuns(floor));
+        addEntity(stage.world, "Sun", {pose({}, -50.0f, {1, 0.5f, 0}), SunLight{{1, 1, 1}, 2.0f}});
+        const Uuid box = stage.place(stage.box({12, 12, 12}, stage.materials[0]), {-6, -6, 10});
+        updateDerived(stage.world);
+        const std::unique_ptr<World> play = stage.world.playCopy();
+        Session session(context, kSmall);
+        const std::vector<uint8_t> all = session.image(*play, 4);
+        play->registryForSystems().emplace<NotForCamera>(play->find(box));
+        const std::vector<uint8_t> unseen = session.image(*play, 4);
+        mustApply(*play, SetComponent{box, Disabled{}});
+        const std::vector<uint8_t> gone = session.image(*play, 4);
+        const auto at = [&](const std::vector<uint8_t>& image, uint32_t x, uint32_t y) { return int(image[(std::size_t(y) * kSmall.width + x) * 4 + 1]); };
+        std::size_t shadow = 0, body = 0;
+        for (uint32_t y = 0; y < kSmall.height; ++y)
+            for (uint32_t x = 0; x < kSmall.width; ++x) {
+                shadow += at(unseen, x, y) < at(gone, x, y) - 40; // the floor is darker there
+                body += std::abs(at(unseen, x, y) - at(all, x, y)) > 25;
+            }
+        CHECK_MSG(shadow > 30 && body > 100, "{} pixels in the shadow, {} of the body", shadow, body);
+    });
+}
+
 VX_TEST("render.a_played_scene_is_the_same_every_time") {
     withGpu([](gpu::Context& context) {
         World world;

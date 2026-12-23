@@ -78,11 +78,9 @@ ScriptProgram* ScriptHost::programOf(Uuid script) {
 
 PropertyValue ScriptHost::resolved(Entity entity, const PropertyValue& value) const {
     const Uuid* id = std::get_if<Uuid>(&value);
-    if (!id || id->isNull()) return value;
-    // Something in the same group, in the group around that, and so on. So each linked copy finds its own.
-    for (Entity group = entity; group != entt::null; group = play_.parentOf(group))
-        if (const Uuid inside = combine(play_.idOf(group), *id); play_.find(inside) != entt::null) return inside;
-    return play_.find(*id) == entt::null ? Uuid{} : *id;
+    if (!id) return value;
+    const Entity found = play_.findFrom(entity, *id);
+    return found == entt::null ? Uuid{} : play_.idOf(found);
 }
 
 std::vector<ScriptProperty> ScriptHost::valuesFor(Entity entity, const ScriptUse& use, const std::vector<PropertyInfo>& known) const {
@@ -215,6 +213,14 @@ void ScriptHost::stop() {
 
 void ScriptHost::post(play::ObjectId object, Event event, std::vector<ScriptValue> arguments) {
     if (byObject_.contains(object)) waiting_.push_back({object, event, std::move(arguments)});
+}
+
+void ScriptHost::report(const std::vector<play::Touch>& touches) {
+    for (const play::Touch& touch : touches) {
+        const play::ObjectId character = play_.idOf(touch.character), other = play_.idOf(touch.other);
+        post(other, Event::Touch, {character});
+        post(character, Event::Touch, {other});
+    }
 }
 
 // ---- the inspector during play ---------------------------------------------------------------------------

@@ -38,6 +38,7 @@ struct ExtraBytes { // beyond sizeof(Command)
     std::size_t operator()(const CreateMaterial& c) const { return c.name.size(); }
     std::size_t operator()(const CreateImage& c) const { return c.name.size() + (c.image.file ? c.image.file->size() : 0); }
     std::size_t operator()(const RenameAsset& c) const { return c.name.size(); }
+    std::size_t operator()(const SetInputMap& c) const { return c.value.size() * (sizeof(InputAction) + kMaxKeys); }
     std::size_t operator()(const auto&) const { return 0; }
 };
 std::size_t bytesOf(const Command& command) {
@@ -56,6 +57,8 @@ std::optional<ValueKey> valueKey(const Command& command) {
     if (const auto* c = std::get_if<SetMaterial>(&command)) return ValueKey{1, {}, c->id, 0};
     if (const auto* c = std::get_if<RenameAsset>(&command)) return ValueKey{2, {}, c->id, 0};
     if (std::holds_alternative<SetVoxelSize>(command)) return ValueKey{3, {}, {}, 0};
+    if (std::holds_alternative<SetGravity>(command)) return ValueKey{5, {}, {}, 0};
+    if (std::holds_alternative<SetInputMap>(command)) return ValueKey{6, {}, {}, 0};
     if (const auto* c = std::get_if<EditVolume>(&command)) return ValueKey{4, {}, c->volume, 0};
     return std::nullopt;
 }

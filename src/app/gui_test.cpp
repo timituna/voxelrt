@@ -120,6 +120,7 @@ bool GuiTest::step(const Actions& a) {
         },
         [&] {
             expect(a.game != nullptr, "play starts");
+            window_.giveInputToGame(true);
             expect(renderer_.chunksUploaded() == uploads_, "play shares the voxels with the edited scene");
             for (const auto [entity, ref] : a.game->world().registry().view<const GroupRef>().each())
                 a.game->play().setLocalPose(entity, {{20, 5, 0}, glm::angleAxis(0.5f, glm::vec3(0, 1, 0))});
@@ -127,10 +128,12 @@ bool GuiTest::step(const Actions& a) {
         },
         [&] {
             expect(renderer_.samples() == 1 || a.game->time() > 0.0, "time goes on");
+            expect(window_.gameHasInput(), "the game gets the keyboard and the mouse");
             expect(a.game->world().material(kDefaultNumber)->albedo == glm::vec3(1, 0, 0), "materials can be changed while the game runs");
             a.play(false);
         },
         [&] {
+            expect(!window_.gameHasInput(), "stop gives them back");
             expect(!a.game && world_.material(kDefaultNumber)->albedo != glm::vec3(1, 0, 0) && !session_.hasUnsavedChanges(), "stop brings the scene back");
             expect(renderer_.problem().empty() && renderer_.chunksUploaded() == uploads_, "nothing has to be uploaded for that");
         },

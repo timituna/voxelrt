@@ -100,10 +100,24 @@ struct Collision { // of a group, for characters. Without it, a group is solid
     bool solid = true;
     bool operator==(const Collision&) const = default;
 };
+struct Character { // of a group: scripts make it walk and jump, and it bumps into things (design v3 7.2). In voxels
+    float width = 6.0f, height = 18.0f; // of the upright box that it takes up, whatever its voxels look like
+    float jumpHeight = 12.0f;
+    float stepHeight = 1.0f; // it walks up steps that are not higher
+    bool operator==(const Character&) const = default;
+};
+struct FollowCamera { // of a camera: during play it stays with an object, and the action "look" turns it (design v3 7.3)
+    Uuid target;
+    float distance = 40.0f; // in voxels. 0: through its eyes
+    float height = 16.0f;   // of the point that it looks at, above the feet of the target
+    float turnSpeed = 1.570796f;                          // per second at a normal movement of the mouse
+    float lowestAngle = -1.396263f, highestAngle = 1.396263f; // of the view: 80 degrees down and up
+    bool operator==(const FollowCamera&) const = default;
+};
 
 // The component types that are saved, undoable and shown in the inspector.
 using AnyComponent = std::variant<Name, Transform, Disabled, GroupRef, Camera, ActiveCamera, SunLight, PointLight, Environment,
-                                  SpotLight, Scripts, Collision>;
+                                  SpotLight, Scripts, Collision, Character, FollowCamera>;
 
 inline constexpr std::size_t kComponentTypeCount = std::variant_size_v<AnyComponent>;
 
@@ -134,7 +148,13 @@ constexpr bool belongsToContents(std::size_t type) {
 }
 
 // Without voxels these mean nothing.
-constexpr bool isOnlyForGroups(std::size_t type) { return type == componentIndex<Collision>(); }
+constexpr bool isOnlyForGroups(std::size_t type) { return type == componentIndex<Collision>() || type == componentIndex<Character>(); }
+// Whether it makes sense to give this component to something that has, or does not have, the others.
+constexpr bool isUseful(std::size_t type, bool isGroup, bool isCamera) {
+    return (isGroup || !isOnlyForGroups(type)) && (isCamera || type != componentIndex<FollowCamera>());
+}
+
+struct NotForCamera {}; // a tag of a play copy: rays from the camera pass through it, but it casts a shadow
 
 struct ContentsOf { // derived: the group has the components of this definition
     Uuid definition;

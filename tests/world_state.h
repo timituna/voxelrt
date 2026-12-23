@@ -52,7 +52,8 @@ struct WorldState {
     std::map<Uuid, Material> materials;
     std::map<Uuid, std::string> scripts;
     std::map<Uuid, std::pair<std::string, std::vector<std::byte>>> images; // name and file
-    float voxelSize = 0.0f;
+    float voxelSize = 0.0f, gravity = 0.0f;
+    InputMap input;
     bool operator==(const WorldState&) const = default;
 };
 
@@ -108,6 +109,8 @@ inline WorldState capture(const World& world) {
         CHECK(info.missing == !image.file);
     });
     state.voxelSize = world.voxelSize();
+    state.gravity = world.gravity();
+    state.input = world.input();
     CHECK(world.mixedChunks() == mixed);
     return state;
 }
@@ -184,7 +187,7 @@ public:
         const Uuid owner = rng_() % 2 ? definition : Uuid{};
         const Uuid entity = anyEntity(owner);
         const Uuid script = anyScript();
-        switch (rng_() % 29) {
+        switch (rng_() % 32) {
         case 0: return CreateEntity{generateUuid(), {Name{"new"}, Transform{}}, owner, uint32_t(coord(5))};
         case 1:
         case 2: return CreateEntity{generateUuid(), {Name{"new group"}, at({coord(99), coord(9), 0}), GroupRef{definition}}, rng_() % 3 ? Uuid{} : anyDefinition()};
@@ -217,6 +220,9 @@ public:
             textured.images[rng_() % kSides] = anyImage();
             return SetMaterial{material, textured};
         }
+        case 28: return SetGravity{float(coord(1100))};
+        case 29: return SetInputMap{{{"use", ActionType::Button, {Key(coord(100))}}, {"turn", ActionType(coord(2)), {}, coord(2) == 0}}};
+        case 30: return SetComponent{definition, Character{.width = float(coord(300))}, definition};
         default: return SetVoxelSize{0.01f * float(1 + coord(99))};
         }
     }

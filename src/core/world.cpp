@@ -41,6 +41,7 @@ struct FieldValidator {
     void operator()(const char*, bool) {}
     void operator()(const char*, Uuid, AssetRef) {}
     void operator()(const char*, Uuid, ImageRef) {}
+    void operator()(const char*, Uuid, ObjectRef) {} // the object may come and go
     template <class E> void operator()(const char* field, const E& value, Choices choices) {
         if (std::size_t(value) >= choices.names.size()) reject(field, "is not one of the choices");
     }
@@ -570,6 +571,16 @@ ApplyResult World::applyOne(const SetVoxelSize& c) {
     return done(SetVoxelSize{std::exchange(voxelSize_, c.metres)});
 }
 
+ApplyResult World::applyOne(const SetGravity& c) {
+    if (!(c.value >= 0.0f && c.value <= 1000.0f)) return fail("SetGravity: must be between 0 and 1000");
+    return done(SetGravity{std::exchange(gravity_, c.value)});
+}
+
+ApplyResult World::applyOne(const SetInputMap& c) {
+    if (const std::string error = checkInput(c.value); !error.empty()) return fail(std::format("SetInputMap: {}", error));
+    return done(SetInputMap{std::exchange(input_, c.value)});
+}
+
 ApplyResult World::applyOne(const CreateScript& c) {
     if (c.id.isNull() || c.path.empty()) return fail("CreateScript: an id and a path are required");
     if (assets_.scripts.find(c.id).isValid()) return fail("CreateScript: the id is already in use");
@@ -593,6 +604,8 @@ std::unique_ptr<World> World::playCopy() const {
     auto copy = std::make_unique<World>();
     copy->isPlayCopy_ = true;
     copy->voxelSize_ = voxelSize_;
+    copy->gravity_ = gravity_;
+    copy->input_ = input_;
     copy->revision_ = revision_; // numbers from here on are new to everyone who saw the original
     const auto share = [&](const VoxelVolume& volume) {
         VoxelVolume shared = volume;

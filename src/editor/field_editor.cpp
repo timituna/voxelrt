@@ -148,6 +148,10 @@ void FieldEditor::number(const char* name, double& value, std::optional<double> 
     end(edited, value);
 }
 
+void FieldEditor::operator()(const char* name, Uuid& value, ObjectRef) {
+    if (object) changed |= object(name, value);
+}
+
 void FieldEditor::operator()(const char*, Uuid&, AssetRef) {} // what a group contains is drawn, not chosen: see the inspector
 
 void FieldEditor::choice(const char* name, int& index, Choices choices) {

@@ -44,7 +44,8 @@ struct Scene {                         // uniform buffer
     vec3 skyTop;       float ambient;
     vec3 skyBottom;    uint  maxSteps;
     uint nodeCount;    uint  maxTransparentSurfaces;
-    uint dimSky;       uint  _r0;      // while a group is open, everything outside of it is dimmed
+    uint dimSky;       uint  hides;    // while a group is open, everything outside of it is dimmed. hides: something
+                                       // has kNotForCamera
 };
 
 // Where a volume's chunks are (design v2.5 7.1). Its directory has an entry for every region of kRegion^3 chunks in its
@@ -56,6 +57,7 @@ VX_CONST uint kUniform        = 0x80000000u;
 VX_CONST uint kDimmed         = 1u;    // outside of the group that is being edited
 VX_CONST uint kHighlighted    = 2u;    // selected
 VX_CONST uint kTurned         = 4u;    // not on the grid of the world: rays are turned into its own space
+VX_CONST uint kNotForCamera   = 8u;    // the camera is inside of it: seen in reflections and by lights only
 
 // One visible volume: a group or the loose voxels. The cells of those that are not turned lie on the grid of the
 // world, so where two of them share a face, rays reach both at exactly the same distance; the higher priority is

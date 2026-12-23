@@ -116,6 +116,10 @@ std::vector<Blueprint> blueprints(const World& world); // by name
 Plan placeBlueprint(const World& world, const Level& level, Uuid definition, glm::ivec3 position); // in the world
 Plan deleteBlueprint(const World& world, Uuid definition, bool deleteCopies); // or make them independent
 
+// ---- components ---------------------------------------------------------------------------------------
+// What a new one begins with. Often that can be seen from the scene: a character is as large as its group.
+AnyComponent firstValue(const World& world, Entity entity, std::size_t type);
+
 // ---- the sun ------------------------------------------------------------------------------------------
 // It has a direction and no position. Where it stands in the sky, in degrees: `direction` clockwise from -z
 // as seen from above, `height` above the horizon.

@@ -2,6 +2,7 @@
 // simulation change it directly; Stop throws it away.
 #pragma once
 
+#include "core/input.h"
 #include "core/systems.h"
 #include "core/world.h"
 
@@ -29,6 +30,14 @@ public:
     Entity parentOf(Entity entity) const; // the group it is in; entt::null at the top level
     std::vector<Entity> childrenOf(Entity entity) const; // entt::null: the top level. In the order of the Scene panel
     Entity findByName(std::string_view name, Entity inside = entt::null) const; // the first one, at any depth
+    bool isIn(Entity entity, Entity group) const; // at any depth, or the group itself
+    // What an id means that was stored with `from` in the editor: something in the same group, in the group around that,
+    // and so on. So in linked copies, each one finds its own.
+    Entity findFrom(Entity from, Uuid stored) const;
+    // f(entity, pose) for everything that is not hidden, also what is in groups. In the order of the Scene panel.
+    template <class F> void forEachShown(F&& f) const {
+        for (const Uuid id : world_->sceneEntities()) show(find(id), glm::mat4(1.0f), f);
+    }
 
     // ---- where things are ------------------------------------------------------------------------
     // As of now: also right after something was moved. Objects without a Transform have no pose.
@@ -53,12 +62,24 @@ public:
     // Phase 6: World::tree(), and the WorldTransform of everything.
     void updateDerived();
 
+    // ---- phase 1 of this frame --------------------------------------------------------------------------
+    void setInput(const InputState& state, float seconds) { input_ = state, seconds_ = seconds; }
+    const InputState& input() const { return input_; }
+    float seconds() const { return seconds_; } // that the frame lasts
+
 private:
     struct Links { // a component of every object
         Entity parent{entt::null};
         std::vector<Entity> children;
     };
     struct Removed {}; // a tag: until removeNow()
+    template <class F> void show(Entity entity, const glm::mat4& around, F&& f) const {
+        if (registry().all_of<Disabled>(entity)) return;
+        const Transform* const local = registry().try_get<Transform>(entity);
+        const glm::mat4 pose = local ? around * toMatrix(*local) : around;
+        f(entity, pose);
+        for (const Entity child : registry().get<Links>(entity).children) show(child, pose, f);
+    }
     Entity copyRecord(Uuid id, const std::vector<AnyComponent>& components, Entity parent);
     void fill(Entity group);
 
@@ -66,6 +87,8 @@ private:
     std::vector<Entity> removed_;
     std::size_t count_ = 0;
     uint64_t created_ = 0;
+    InputState input_;
+    float seconds_ = 0.0f;
     bool treeChanged_ = false;
 };
 

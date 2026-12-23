@@ -237,6 +237,7 @@ private:
         lastConsole_ = game_->console();
         lastLines_ = game_->linesWritten();
         game_.reset();
+        gate_ = {};
         playState_ = PlayState::Edit;
         lastPick_.reset();
 #if VX_HAS_EDITOR
@@ -248,7 +249,8 @@ private:
         const auto now = std::chrono::steady_clock::now();
         const float seconds = isScripted() ? Game::kStep : std::chrono::duration<float>(now - lastFrame_).count();
         lastFrame_ = now;
-        if (playState_ == PlayState::Playing) game_->advance(seconds);
+        const InputState input = gate_.pass(window_.input(), window_.gameHasInput() && playState_ == PlayState::Playing);
+        if (playState_ == PlayState::Playing) game_->advance(seconds, input);
         else if (std::exchange(stepsOnce_, false)) game_->advance(Game::kStep);
         else game_->play().updateDerived(); // what the user changes is seen at once
     }
@@ -432,6 +434,7 @@ private:
         }
 
         // ---- 4. scripts, 5. simulation, 6. derived ------------------------------------------------
+        if (playState_ != PlayState::Playing) window_.giveInputToGame(false);
         if (game_) advanceGame();
         else if (session_) updateDerived(session_->world());
 
@@ -499,6 +502,8 @@ private:
         if (history.canRedo()) info.project.redo = history.redoName();
         info.play = playState_;
         info.playTime = game_ ? game_->time() : 0.0;
+        info.gameHasInput = window_.gameHasInput();
+        info.input = &window_.input();
         info.console = game_ ? &game_->console() : &lastConsole_;
         info.consoleLines = linesBefore_ + (game_ ? game_->linesWritten() : lastLines_);
         info.scripts = &library_->files();
@@ -536,6 +541,7 @@ private:
         if (ui.cameraMove && playState_ == PlayState::Paused) game_->moveFreeCamera(*ui.cameraMove);
         else if (ui.cameraMove && game_) game_->moveCamera(*ui.cameraMove);
         if (ui.resolutionPicked) settings_.dropCustomSize();
+        if (ui.giveInputToGame) window_.giveInputToGame(true);
         return ui;
     }
 
@@ -734,6 +740,7 @@ private:
     std::unique_ptr<Session> session_;
     std::unique_ptr<ScriptLibrary> library_; // like renderer_
     std::unique_ptr<Game> game_;             // exists unless playState_ is Edit
+    InputGate gate_; // between the user and the game
     PlayState playState_ = PlayState::Edit;
     bool stepsOnce_ = false;
     std::chrono::steady_clock::time_point lastFrame_{};

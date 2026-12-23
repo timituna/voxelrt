@@ -843,4 +843,29 @@ Plan makeMaterialUnique(const World& world, Uuid owner, MaterialNumber material,
     return plan;
 }
 
+AnyComponent firstValue(const World& world, Entity entity, std::size_t type) {
+    const entt::registry& registry = world.registry();
+    if (type == componentIndex<Character>()) {
+        Character character;
+        if (const std::optional<CellBox> box = boundsOf(world, idOf(registry, entity))) {
+            const glm::vec3 size(box->size());
+            character.width = std::clamp(std::max(size.x, size.z), 1.0f, 256.0f);
+            character.height = std::clamp(size.y, 1.0f, 256.0f);
+        }
+        return character;
+    }
+    if (type == componentIndex<FollowCamera>()) {
+        FollowCamera camera;
+        for (const SceneTree::Node& node : world.tree().nodes) {
+            const Character* const character = registry.try_get<Character>(node.entity);
+            if (!character || node.parent != SceneTree::kTopLevel) continue;
+            camera.target = idOf(registry, node.entity);
+            camera.height = std::round(character->height * 0.9f);
+            break;
+        }
+        return camera;
+    }
+    return defaultComponent(type);
+}
+
 } // namespace vx::editor

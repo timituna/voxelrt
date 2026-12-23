@@ -4,6 +4,7 @@
 
 #include "core/assets.h"
 #include "core/components.h"
+#include "core/input.h"
 #include "core/volume_draft.h"
 
 #include <cstddef>
@@ -111,10 +112,17 @@ struct RenameAsset { // a group definition, a material or a script, whose name i
 struct SetVoxelSize { // how large one voxel is; changes no other number (design v2 4.4)
     float metres;
 };
+struct SetGravity { // how fast things fall, in metres per second squared (design v3 7.2)
+    float value;
+};
+struct SetInputMap { // which keys do what during play (design v3 7.1)
+    InputMap value;
+};
 
 using Command = std::variant<CreateEntity, DestroyEntity, MoveEntity, SetComponent, RemoveComponent, EditVolume,
                              CreateDefinition, DestroyDefinition, SaveBlueprint, CreateMaterial, DestroyMaterial,
-                             SetMaterial, RenameAsset, SetVoxelSize, CreateScript, DestroyScript, CreateImage, DestroyImage>;
+                             SetMaterial, RenameAsset, SetVoxelSize, CreateScript, DestroyScript, CreateImage, DestroyImage,
+                             SetGravity, SetInputMap>;
 
 struct ApplyResult {
     bool ok = false;

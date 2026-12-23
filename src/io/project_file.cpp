@@ -52,8 +52,22 @@ Json projectJson(const World& world, const std::string& name, const std::vector<
     for (const auto& [path, id] : scripts) scriptList.push_back({{"id", toString(id)}, {"path", path}});
     Json images = Json::array();
     for (const Uuid id : imagesInUse(world)) images.push_back({{"id", toString(id)}, {"name", world.assets().images.info(id)->name}});
-    return {{"version", kProjectFormatVersion}, {"scriptApi", kScriptApiVersion}, {"name", name}, {"voxelSize", world.voxelSize()},
+    return {{"version", kProjectFormatVersion}, {"scriptApi", kScriptApiVersion}, {"name", name}, {"voxelSize", world.voxelSize()}, {"gravity", world.gravity()},
             {"groups", groups}, {"images", images}, {"scripts", scriptList}, {"scenes", Json::array({kSceneFile})}};
+}
+
+constexpr const char* kActionTypes[] = {"button", "directions"}; // as ActionType
+
+Json inputJson(const InputMap& map) {
+    Json actions = Json::array();
+    for (const InputAction& action : map) {
+        Json keys = Json::array();
+        for (const Key key : action.keys) keys.push_back(keyName(key));
+        Json entry{{"name", action.name}, {"type", kActionTypes[std::size_t(action.type)]}, {"keys", std::move(keys)}};
+        if (action.type == ActionType::TwoDirections) entry["mouse"] = action.usesMouse;
+        actions.push_back(std::move(entry));
+    }
+    return {{"version", kProjectFormatVersion}, {"actions", std::move(actions)}};
 }
 
 Json materialsJson(const World& world) {
@@ -106,6 +120,7 @@ public:
         readMaterials(true);
         removeUnusedImages();
         readScripts(project);
+        readInput();
 
         const Json* groups = arrayIn(project, "groups");
         if (!groups) throwDamaged(folder_ / kProjectFileName);
@@ -163,6 +178,36 @@ private:
             const std::string path = pathIn(entry, "path");
             if (!id || path.empty() || !apply(CreateScript{*id, path})) warn("A damaged entry in the list of scripts was skipped.");
         }
+    }
+    void readInput() {
+        std::error_code ignored;
+        if (!fs::exists(folder_ / kInputFile, ignored)) return; // the default actions, as in projects of version 3
+        InputMap map;
+        std::string error;
+        try {
+            const Json root = readJson(folder_ / kInputFile);
+            const Json* actions = arrayIn(root, "actions");
+            if (!actions) throwDamaged(folder_ / kInputFile);
+            for (const Json& entry : *actions) {
+                InputAction action{nameIn(entry, ""), {}, {}};
+                const auto type = entry.find("type"), mouse = entry.find("mouse");
+                if (type == entry.end() || (*type != kActionTypes[0] && *type != kActionTypes[1])) throw std::runtime_error("an action has no type");
+                action.type = *type == kActionTypes[0] ? ActionType::Button : ActionType::TwoDirections;
+                action.usesMouse = mouse != entry.end() && mouse->is_boolean() && mouse->get<bool>();
+                if (const Json* keys = arrayIn(entry, "keys"))
+                    for (const Json& key : *keys) {
+                        const std::optional<Key> known = key.is_string() ? keyNamed(key.get_ref<const std::string&>()) : std::nullopt;
+                        if (known) action.keys.push_back(*known);
+                        else if (action.type == ActionType::TwoDirections) action.keys.push_back(Key::None); // the others keep their places
+                        if (!known && key != "") warn(std::format("The action \"{}\" has a key that does not exist.", action.name));
+                    }
+                map.push_back(std::move(action));
+            }
+            if (apply(SetInputMap{std::move(map)}, &error)) return;
+        } catch (const std::exception& failure) {
+            error = failure.what();
+        }
+        warn(std::format("The keys for playing are damaged ({}); using the default ones.", error));
     }
     // The list of scripts was damaged. An object keeps its script; the user can say which file it is.
     void addUnknownScripts(const std::vector<AnyComponent>& components) {
@@ -429,6 +474,7 @@ void saveProject(const fs::path& folder, const World& world, const std::string& 
             if (const auto& bytes = world.assets().images.get(id)->file) // otherwise whatever is on disk stays there
                 write(imageFile(id, imageExtension(*bytes)), kNeverChanges, [&] { return std::span<const std::byte>(*bytes); });
         writeText(kMaterialsFile, materialsJson(world));
+        writeText(kInputFile, inputJson(world.input()));
         writeVolume(kLooseFile, world.looseVoxels());
         writeText(kSceneFile, sceneJson(world));
         written.push_back(kProjectFileName); // always written, and last: it makes the rest count

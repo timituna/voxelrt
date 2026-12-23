@@ -53,7 +53,15 @@
           "fovY": 0.8999999761581421,
           "maxDistance": 500.0
         },
-        "ActiveCamera": {}
+        "ActiveCamera": {},
+        "FollowCamera": {
+          "target": "5a3b1e00-0000-4000-8000-000000000017",
+          "distance": 25.0,
+          "height": 16.0,
+          "turnSpeed": 1.0,
+          "lowestAngle": -1.3962630033493042,
+          "highestAngle": 1.3962630033493042
+        }
       }
     },
     {

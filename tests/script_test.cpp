@@ -24,7 +24,9 @@ struct ApiTest {
     std::string_view text;  // the body of update(self, dt) in frame 1, of a script on the group "Lamp"
 };
 // The scene: "Tower", a group at (10, 0, 0), contains the group "Lamp" at (0, 20, 0) with this script and the entity
-// "Bulb" in the tower. There are two cameras, "Camera" at (0, 5, 30) and "Second", and the blueprint "Crate".
+// "Bulb" in the tower. There are two cameras, "Camera" at (0, 5, 30) and "Second", and the blueprint "Crate". At
+// (100, 0, 0) the character "Walker" stands on loose voxels. In the first frame the user has just pressed W, Space and
+// Shift and moved the mouse up and to the right; then Shift is released.
 constexpr ApiTest kApiTests[] = {
     {"object.name", R"(assert(self.object.name == "Lamp"))"},
     {"object.exists", R"(assert(self.object.exists and scene.find("Bulb").exists))"},
@@ -51,6 +53,25 @@ constexpr ApiTest kApiTests[] = {
     {"scene.create", R"(local crate = scene.create("Crate", vec3(5, 6, 7), 90); assert(crate.name == "Crate" and crate.position == vec3(5, 6, 7))
                         near(crate.rotation, vec3(0, 90, 0)); assert(crate ~= scene.create("Crate", vec3(5, 6, 7))); later(function() assert(crate.exists and #crate.children == 1) end))"},
     {"scene.time", R"(assert(scene.time > 0 and scene.time < 0.1))"},
+    {"scene.raycast", R"(local lamp = self.object
+                         local hit = scene.raycast(vec3(11, 60, 1), vec3(0, -2, 0)); assert(hit.object == lamp and hit.distance == 38 and hit.cell == vec3(1, 1, 1) and hit.normal == vec3(0, 1, 0))
+                         hit = scene.raycast(vec3(11, 60, 1), vec3(0, -1, 0), 100, lamp); assert(hit.object.name == "Tower" and hit.distance == 40)
+                         assert(scene.raycast(vec3(11, 60, 1), vec3(0, -1, 0), 30) == nil and scene.raycast(vec3(11, 60, 1), vec3(0, 1, 0)) == nil)
+                         hit = scene.raycast(vec3(110, 5, 0), vec3(0, -1, 0)); assert(hit.object.name == "Loose voxels" and hit.cell == vec3(110, -1, 0)))"},
+    {"input.axis2", R"(assert(input.axis2("move") == vec2(0, 1)); local look = input.axis2("look"); assert(look.x > 0 and look.y > 0 and look.x == look.y))"},
+    {"input.held", R"(assert(input.held("jump") and not input.held("use")); later(function() assert(input.held("jump") and not input.held("run")) end))"},
+    {"input.pressed", R"(assert(input.pressed("jump") and not input.pressed("use")); later(function() assert(not input.pressed("jump")) end))"},
+    {"input.released", R"(assert(not input.released("run")); later(function() assert(input.released("run") and not input.released("jump")) end))"},
+    {"character.walk", R"(local w = scene.find("Walker"); w.character:walk(vec3(6, 100, 0)); later(function()
+                             assert(w.position.x > 97.99 and w.character.on_ground); later(function() assert(w.position.x > 98.09) end) end))"},
+    {"character.jump", R"(local w = scene.find("Walker"); later(function() w.character:jump(); later(function() assert(not w.character.on_ground and w.character.velocity.y > 20) end) end))"},
+    {"character.push", R"(local w = scene.find("Walker"); w.character:push(vec3(0, 50, 0)); w.character:push(vec3(30, 0, 0)); later(function() near(w.character.velocity, vec3(30, 49.18, 0), 0.05) end))"},
+    {"character.face", R"(local w = scene.find("Walker"); w.character:face(vec3(0, 9, 0)); w.character:face(vec3(5, 3, 0)); later(function()
+                             near(w.forward, vec3(1, 0, 0)); w.character:face(vec3(0, 0, 1), 60); later(function() near(w.rotation, vec3(0, -91, 0), 0.01) end) end))"},
+    {"character.on_ground", R"(local w = scene.find("Walker"); assert(not w.character.on_ground); later(function() assert(w.character.on_ground) end))"},
+    {"character.standing_on", R"(local w = scene.find("Walker"); later(function() assert(w.character.on_ground and w.character.standing_on == nil); w.position = vec3(11, 22, 1)
+                                    later(function() assert(w.character.standing_on == self.object) end) end))"},
+    {"character.velocity", R"(local w = scene.find("Walker"); assert(w.character.velocity == vec3(0, 0, 0)); w.character:walk(vec3(0, 0, -7)); later(function() near(w.character.velocity, vec3(0, 0, -7), 0.01) end))"},
     {"camera.active", R"(assert(camera.active.name == "Camera"); camera.active = scene.find("Second"); assert(camera.active.name == "Second"))"},
     {"camera.direction", R"(near(camera.direction, vec3(0, 0, -1)); camera.active:turn(-90); near(camera.direction, vec3(1, 0, 0)))"},
     {"camera.ground_direction", R"(near(camera.ground_direction(vec2(1, 2)), vec3(1, 0, -2)); camera.active.rotation = vec3(-90, 90, 0); near(camera.ground_direction(vec2(0, 1)), vec3(-1, 0, 0))
@@ -63,13 +84,18 @@ constexpr ApiTest kApiTests[] = {
     {"console.warn", R"(console.warn("careful"))"},
 };
 constexpr const char* kAround = R"(
-function near(a, b) assert((a - b):length() < 0.001, tostring(a) .. " is not " .. tostring(b)) end
+function near(a, b, tolerance) assert((a - b):length() < (tolerance or 0.001), tostring(a) .. " is not " .. tostring(b)) end
 local waiting
 function later(f) waiting = f end
 function on_message(self, name, value) self.message, self.value = name, value end
 function on_timer(self, name) self.timer = name end
 function update(self, dt)
-    if waiting then waiting(); waiting = nil; print("done") end
+    if waiting then
+        local now = waiting
+        waiting = nil
+        now()
+        if not waiting then print("done") end
+    end
     if self.ran then return end
     self.ran = true
     BODY
@@ -85,6 +111,12 @@ void buildApiScene(PlayStage& stage) {
     mustApply(stage.world, CreateEntity{generateUuid(), {Name{"Tower"}, Transform{{10, 0, 0}, {1, 0, 0, 0}}, GroupRef{tower}}});
     addEntity(stage.world, "Camera", {Transform{{0, 5, 30}, {1, 0, 0, 0}}, Camera{}, ActiveCamera{}});
     addEntity(stage.world, "Second", {Transform{}, Camera{}});
+    const Uuid walker = addDefinition(stage.world, solidBox({4, 10, 4}), "Walker");
+    mustApply(stage.world, SetComponent{walker, Character{.width = 4.0f, .height = 10.0f}, walker});
+    addEntity(stage.world, "Walker", {Transform{{98, 0, -2}, {1, 0, 0, 0}}, GroupRef{walker}});
+    std::vector<VoxelRun> floor;
+    for (int z = -20; z < 20; ++z) floor.push_back(runAt({80, -1, z}, kDefaultNumber, 40));
+    setVoxels(stage.world, {}, floor);
     const Uuid crate = addDefinition(stage.world, solidBox({3, 3, 3}), "Crate");
     addEntity(stage.world, "Label", {Transform{}, PointLight{}}, crate);
     mustApply(stage.world, SaveBlueprint{crate, true});
@@ -109,7 +141,11 @@ VX_TEST("script.every_function_works") {
         const Uuid lamp = contentsOf(stage.world, "Lamp");
         mustApply(stage.world, SetComponent{lamp, Scripts{{{stage.addScript("test.lua", text), {}}}}, lamp});
         stage.start();
-        stage.step(3);
+        for (const Key key : {Key::W, Key::Space, Key::LeftShift}) stage.input.press(key);
+        stage.input.mouse = {5, -5};
+        stage.step();
+        stage.input.release(Key::LeftShift);
+        stage.step(4);
         for (const ConsoleLine& line : stage.host->console()) CHECK_MSG(line.kind != ConsoleLine::Kind::Error, "{}: line {}: {}", test.entry, line.line, line.text);
         CHECK_MSG(stage.printed().ends_with("done"), "{} did not finish", test.entry);
     }
@@ -207,6 +243,27 @@ VX_TEST("script.vectors") {
     stage.step();
     stage.checkNoErrors();
     CHECK_MSG(stage.printed() == "vec3(1, 2, 3)  vec2(0.5, -1)", "{}", stage.printed());
+}
+
+VX_TEST("script.input_and_characters_say_what_is_wrong") {
+    PlayStage stage;
+    stage.run("test", R"(
+        local function why(f, part)
+            local ok, message = pcall(f)
+            assert(not ok and message:find(part, 1, true), tostring(message))
+        end
+        function start(self)
+            why(function() input.pressed("fire") end, 'there is no action "fire". The Input panel has: move, look, jump, run, use')
+            why(function() input.pressed("move") end, 'Use input.axis2')
+            why(function() input.axis2("jump") end, 'is a button')
+            why(function() self.object.character:walk(vec3(1, 0, 0)) end, "nil value") -- it is none
+            why(function() scene.raycast(vec3(), vec3()) end, "must not be zero")
+            print("ok")
+        end)");
+    stage.start();
+    stage.step();
+    stage.checkNoErrors();
+    CHECK(stage.printed() == "ok");
 }
 
 // ---- when they run -----------------------------------------------------------------------------------------

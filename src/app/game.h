@@ -5,7 +5,9 @@
 #include "core/play_info.h"
 #include "core/settings.h"
 #include "core/undo.h"
+#include "core/input.h"
 #include "play/play_world.h"
+#include "play/simulation.h"
 #include "script/host.h"
 
 #include <cstdint>
@@ -28,8 +30,8 @@ public:
     static constexpr float kStep = 1.0f / 60.0f;     // of the simulation, and of one frame at a time
     static constexpr float kLongestFrame = 0.1f;     // after a slow one the game slows down instead of catching up
 
-    // Phases 4 to 6 of one frame.
-    void advance(float seconds);
+    // Phases 4 to 6 of one frame. `input` is what the user has done in it, if the game has the keyboard and the mouse.
+    void advance(float seconds, const InputState& input = {});
     void stop(); // the end: scripts may still say something
 
     World& world() { return play_.world(); }
@@ -62,6 +64,7 @@ private:
     std::map<std::string, std::string> scripts_;
     play::PlayWorld play_;
     script::ScriptHost host_;
+    play::Simulation simulation_;
     std::optional<FreeCamera> free_;
 };
 

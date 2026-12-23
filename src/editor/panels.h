@@ -19,6 +19,7 @@ namespace vx::editor {
 inline constexpr const char* kViewportWindow = "Viewport";
 inline constexpr const char* kSceneWindow = "Scene";
 inline constexpr const char* kInspectorWindow = "Inspector";
+inline constexpr const char* kInputWindow = "Input";
 inline constexpr const char* kVoxelWindow = "Voxels";
 inline constexpr const char* kMaterialsWindow = "Materials";
 inline constexpr const char* kBlueprintsWindow = "Blueprints";
@@ -136,6 +137,16 @@ struct NewScript { // the dialog that asks for its name
     bool open = false;
 };
 
+struct WantedKey { // the dialog that waits for a key
+    std::string action;
+    std::size_t place = 0; // among the keys of the action
+    bool open = false;
+};
+struct EditedText { // a name that is not finished yet
+    std::size_t index = ~std::size_t{0}; // of the entry it belongs to
+    std::string text;
+};
+
 struct Editor::State {
     Uuid openGroup;      // null: new voxels are loose. Otherwise they belong to this group
     Selection selection; // on the level of the open group
@@ -177,9 +188,12 @@ struct Editor::State {
     bool openDeleteBlueprint = false;
     AssetRename assetRename;
     NewScript newScript;
+    WantedKey wantedKey;
+    EditedText actionName; // in the Input panel
 
     // play (design v3 3)
     HeldValue held;
+    double inputSince = -1.0; // when the game got the keyboard and the mouse; negative: it does not have them
     uint64_t linesSeen = 0; // in the console
     bool scrollConsole = false;
 };
@@ -222,6 +236,8 @@ void drawBlueprintsPanel(const PanelContext& c);
 void drawStatsPanel(const PanelContext& c);
 void drawSettingsPanel(const PanelContext& c);
 void drawConsolePanel(const PanelContext& c);
+void drawInputPanel(const PanelContext& c);
+void drawKeyDialog(const PanelContext& c);
 
 // ---- play (play_controls.cpp, script_editor.cpp) ------------------------------------------------------
 void drawPlayControls(const PanelContext& c); // in the menu bar
@@ -231,6 +247,8 @@ void drawPlayFrame();                         // around the window that is being
 
 // The fields of a Scripts component. Returns true if something was changed.
 bool drawScripts(const PanelContext& c, Entity entity, Scripts& scripts);
+// A list of the objects that something of `entity` can mean. Returns true if another one was chosen.
+bool drawObjectChoice(const PanelContext& c, Entity entity, const char* name, Uuid& value);
 void drawScriptMenu(const PanelContext& c, Uuid entity); // the items: attach one of them, or a new one
 void drawNewScriptDialog(const PanelContext& c);
 

@@ -107,6 +107,10 @@ void projectSettingsDialog(const PanelContext& c) {
     ImGui::TextDisabled("How large one voxel is. The scene looks the same at any size: everything is stored in voxels, so "
                         "only the measurements in metres change. 32 voxels are %s wide.", metresText(32.0f * c.world.voxelSize()).c_str());
     ImGui::PopTextWrapPos();
+    rowLabel("Gravity");
+    float gravity = c.world.gravity();
+    if (ImGui::DragFloat("##gravity", &gravity, 0.05f, 0.0f, 1000.0f, "%.2f m/s²", ImGuiSliderFlags_AlwaysClamp)) c.change("Change gravity", {SetGravity{gravity}});
+    ImGui::SetItemTooltip("How fast characters fall during play: 9.81 on Earth, 1.62 on the Moon.\nThe voxel size says how many voxels that are.");
     ImGui::Spacing();
     if (ImGui::Button("Close") || escapePressed()) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
@@ -218,6 +222,7 @@ void drawDialogs(const PanelContext& c) {
     drawDeleteMaterialDialog(c);
     drawDeleteBlueprintDialog(c);
     drawNewScriptDialog(c);
+    drawKeyDialog(c);
 }
 
 } // namespace vx::editor

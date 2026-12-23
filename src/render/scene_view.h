@@ -37,7 +37,7 @@ struct InstanceView { // one visible group, the loose voxels, or the selected on
     glm::mat4 worldFromLocal{1.0f}; // moves and turns, nothing else
     bool isOnGrid = true; // it is not turned, and stands on whole voxels
     uint32_t priority = 0; // the highest is seen where several have a voxel in the same cell
-    uint32_t flags = 0;    // gpu::kDimmed, gpu::kHighlighted
+    uint32_t flags = 0;    // gpu::kDimmed, gpu::kHighlighted, gpu::kNotForCamera
     glm::ivec3 imageOffset{0}; // see gpu::VolumeInstance
 };
 

@@ -147,7 +147,7 @@ VX_TEST("project.saving_writes_only_changed_files") {
         CHECK(storage.files.erase(top + "project.vxproj") == 1); // always, and last
         return storage.files;
     };
-    CHECK(save().size() == 4 * 2 + 3); // four groups, the materials, the loose voxels and the scene
+    CHECK(save().size() == 4 * 2 + 4); // four groups, the materials, the keys, the loose voxels and the scene
     CHECK(save().empty());
     const Uuid tree = definitionNamed(world, "Tree");
     const std::string json = "groups/" + toString(tree) + ".json", voxels = "groups/" + toString(tree) + ".vxm";
@@ -229,7 +229,7 @@ VX_TEST("project.damaged_files_never_crash") {
         io::saveProject(folder, world, "p", saved, storage);
     }
     const auto good = filesIn(folder);
-    CHECK(good.size() == 6);
+    CHECK(good.size() == 7);
     std::mt19937 rng(17);
     int opened = 0, refused = 0;
     for (const auto& [name, bytes] : good) {
@@ -304,6 +304,36 @@ VX_TEST("project.small_damage_costs_only_itself") {
 }
 
 // What a damaged file does not say any more may be what kept another group in the project.
+VX_TEST("project.damaged_keys_become_the_default_ones") {
+    const TempDir dir;
+    World world;
+    const InputMap map{{"fire", ActionType::Button, {Key::MouseLeft}}, {"steer", ActionType::TwoDirections, {Key::Up, Key::Left, Key::Down, Key::Right}, true}};
+    mustApply(world, SetInputMap{map});
+    io::SavedFiles saved;
+    io::Storage storage;
+    io::saveProject(dir.path(), world, "Keys", saved, storage);
+    const fs::path file = dir.path() / "input.json";
+    const std::string text = readText(file);
+    CHECK(io::loadProject(dir.path()).world->input() == map);
+    const auto loadedWith = [&](std::string_view from, std::string_view to, std::size_t warnings) {
+        std::string changed = text;
+        CHECK(changed.find(from) != std::string::npos);
+        changed.replace(changed.find(from), from.size(), to);
+        writeText(file, changed);
+        const io::LoadedProject project = io::loadProject(dir.path());
+        CHECK_MSG(project.warnings.size() == warnings, "{} warnings", project.warnings.size());
+        return project.world->input();
+    };
+    CHECK(loadedWith("{", "[", 1) == defaultInput());
+    CHECK(loadedWith("\"directions\"", "\"pedals\"", 1) == defaultInput());
+    CHECK(loadedWith("\"steer\"", "\"fire\"", 1) == defaultInput()); // twice
+    InputMap changed = map;
+    changed[1].keys[1] = Key::None;
+    CHECK(loadedWith("\"Left\"", "\"Levt\"", 1) == changed); // the others keep their places
+    fs::remove(file);
+    CHECK(io::loadProject(dir.path()).world->input() == defaultInput());
+}
+
 VX_TEST("project.damage_never_deletes_other_groups") {
     const TempDir dir;
     io::Storage storage;
@@ -535,6 +565,11 @@ void buildSampleProject(World& world, int version) { // what it is in memory, wh
         apply(SetComponent{id(10), Scripts{{{id(30), values}, {id(31), {}}}}, id(10)});
         apply(SetComponent{id(10), SpotLight{.color = {1.0f, 0.9f, 0.8f}, .intensity = 40.0f, .range = 900.0f, .important = true}, id(10)});
         apply(SetComponent{id(12), Collision{false}, id(12)});
+        apply(SetComponent{id(12), Character{.width = 3.0f, .height = 7.0f, .jumpHeight = 5.5f}, id(12)});
+        apply(SetGravity{1.625f});
+        apply(SetInputMap{{{"move", ActionType::TwoDirections, {Key::Up, Key::Left, Key::Down, Key::Right, Key::W, Key::None, Key::S, Key::None}, true},
+                           {"open \u00e4", ActionType::Button, {Key::MouseLeft, Key::Backslash}},
+                           {"nothing", ActionType::Button, {}}}});
         apply(CreateImage{id(40), "stripes.jpg", io::imageFrom(jpegFile())});
         MaterialAsset lamp = *world.material(4);
         lamp.layout = TextureLayout::TopSidesBottom;
@@ -548,6 +583,7 @@ void buildSampleProject(World& world, int version) { // what it is in memory, wh
     apply(CreateEntity{id(21), {Name{"Camera"}, Transform{{0, 40, 60}, {0.9659258f, -0.2588190f, 0, 0}}, Camera{0.9f, 500.0f}, ActiveCamera{}}});
     apply(CreateEntity{id(22), {Name{"Sun"}, Transform{{0, 50, 0}, {0.8660254f, -0.5f, 0, 0}}, SunLight{{1.0f, 0.95f, 0.9f}, 2.5f}}});
     apply(CreateEntity{id(26), {Name{"Lamp"}, at({10, 9, 5}), PointLight{{1.0f, 0.7f, 0.3f}, 5.0f, 45.0f}}});
+    if (version >= 4) apply(SetComponent{id(21), FollowCamera{.target = id(23), .distance = 25.0f, .turnSpeed = 1.0f}});
     if (version >= 2) {
         setVoxels(world, {}, {runAt({-100, -1, -70}, 4, 200), runAt({2000, 40, 3}, 1)});
         apply(CreateEntity{id(27), {Name{"Linked box"}, at({90, 0, 0}), GroupRef{id(10)}}});

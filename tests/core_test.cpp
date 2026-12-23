@@ -490,6 +490,9 @@ VX_TEST("core.asset_commands_round_trip") {
     checkRoundTrip(world, SetMaterial{kDefaultMaterial, {.albedo = {0, 1, 0}}});
     checkRoundTrip(world, RenameAsset{redId, "Crimson"});
     checkRoundTrip(world, SetVoxelSize{0.25f});
+    checkRoundTrip(world, SetGravity{1.62f});
+    checkRoundTrip(world, SetInputMap{{{"fire", ActionType::Button, {Key::MouseLeft}}}});
+    checkRoundTrip(world, SetInputMap{});
     const Uuid unused = addDefinition(world, bar);
     checkRoundTrip(world, RenameAsset{unused, "Crate"});
     checkRoundTrip(world, SaveBlueprint{unused, true});
@@ -547,6 +550,10 @@ VX_TEST("core.invalid_asset_commands_change_nothing") {
     checkRejected(world, RenameAsset{definition, ""});
     for (const float size : {0.0f, -1.0f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()})
         checkRejected(world, SetVoxelSize{size});
+    for (const float value : {-1.0f, 1001.0f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) checkRejected(world, SetGravity{value});
+    checkRejected(world, SetInputMap{{{"fire", ActionType::Button, {}}, {"fire", ActionType::Button, {}}}});
+    checkRejected(world, SetInputMap{{{"fire", ActionType::Button, {Key(200)}}}});
+    checkRejected(world, SetInputMap{InputMap(kMaxActions + 1, InputAction{"a", ActionType::Button, {}})});
 }
 
 VX_TEST("core.volume_codec_round_trip") {

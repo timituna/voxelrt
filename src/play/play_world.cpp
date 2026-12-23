@@ -39,6 +39,18 @@ Entity PlayWorld::findByName(std::string_view name, Entity inside) const {
     return entt::null;
 }
 
+bool PlayWorld::isIn(Entity entity, Entity group) const {
+    while (entity != entt::null && entity != group) entity = parentOf(entity);
+    return entity != entt::null;
+}
+
+Entity PlayWorld::findFrom(Entity from, Uuid stored) const {
+    if (stored.isNull()) return entt::null;
+    for (Entity group = from; group != entt::null; group = parentOf(group))
+        if (const Entity inside = find(combine(idOf(group), stored)); inside != entt::null) return inside;
+    return find(stored);
+}
+
 // ---- where things are -----------------------------------------------------------------------------------
 
 glm::mat4 PlayWorld::pose(Entity entity) const {

@@ -24,6 +24,10 @@ glm::vec3 moveInput() {
 void updateFlyCamera(const PanelContext& c, bool imageHovered, bool viewportFocused) {
     const ImGuiIO& io = ImGui::GetIO();
     CameraControl& control = c.state.camera;
+    if (c.frame.gameHasInput) {
+        control.looking = false;
+        return;
+    }
 
     if (imageHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) control.looking = true;
     if (!ImGui::IsMouseDown(ImGuiMouseButton_Right)) control.looking = false;

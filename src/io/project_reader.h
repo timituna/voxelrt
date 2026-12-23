@@ -19,6 +19,7 @@
 namespace vx::io {
 
 inline constexpr const char* kMaterialsFile = "materials.json";
+inline constexpr const char* kInputFile = "input.json";
 
 // ---- JSON ---------------------------------------------------------------------------------------
 Json readJson(const std::filesystem::path& file); // throws if it is not an object with a version that we know
@@ -38,7 +39,7 @@ protected:
     bool apply(const Command& command, std::string* error = nullptr);
     std::size_t roomForChunks() const { return kMostMixedChunks - std::min(kMostMixedChunks, mixed_); }
 
-    void readSettings(const Json& project); // name and voxel size
+    void readSettings(const Json& project); // name, voxel size and gravity
     // `numbered`: every material has its number in the file. Otherwise they are numbered in order.
     void readMaterials(bool numbered);
     std::filesystem::path scenePath(const Json& project); // relative to the folder

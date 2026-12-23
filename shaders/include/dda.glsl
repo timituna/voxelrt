@@ -173,6 +173,9 @@ float surfaceBias(vec3 a, vec3 b) {
     return 2e-3 + 1e-6 * (magnitude.x + magnitude.y + magnitude.z);
 }
 
+// While a ray comes from the camera and something must not be in its way (design v3 7.3).
+bool isFromCamera = false;
+
 // Nearest hit over all volumes. Where several have a voxel in the same cell, the highest priority is seen.
 bool traceScene(Ray ray, float tMax, uint medium, out Hit hit, out Leave leave) {
     const GridRay r = gridRay(ray);
@@ -189,6 +192,7 @@ bool traceScene(Ray ray, float tMax, uint medium, out Hit hit, out Leave leave) 
         }
         ++n;
         if (node.instance == kNone) continue;
+        if (isFromCamera && (instances[node.instance].flags & kNotForCamera) != 0u) continue;
         GridHit candidate;
         Leave end;
         const bool isHit = traceVolume(node, r, hit.t, medium, candidate, end);

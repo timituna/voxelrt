@@ -4,6 +4,7 @@
 #include "core/assets.h"
 #include "core/commands.h"
 #include "core/components.h"
+#include "core/input.h"
 
 #include <cstddef>
 #include <memory>
@@ -59,6 +60,7 @@ struct EntityDestroyed {
 };
 
 inline constexpr float kDefaultVoxelSize = 0.1f; // metres
+inline constexpr float kDefaultGravity = 9.81f;  // metres per second squared
 
 class World {
 public:
@@ -73,6 +75,8 @@ public:
     const std::vector<Uuid>& sceneEntities() const { return order_; } // those of the scene itself, in order
     const SceneTree& tree() const { return tree_; }
     float voxelSize() const { return voxelSize_; } // edge of one voxel in metres
+    float gravity() const { return gravity_; }     // in metres per second squared
+    const InputMap& input() const { return input_; } // what the keys mean during play
     Entity find(Uuid id) const; // entt::null if absent; also finds derived ones
     const VoxelVolume* volume(Uuid owner) const; // null = the loose voxels; nullptr if absent or missing
 
@@ -130,6 +134,8 @@ private:
     ApplyResult applyOne(const SetMaterial& c);
     ApplyResult applyOne(const RenameAsset& c);
     ApplyResult applyOne(const SetVoxelSize& c);
+    ApplyResult applyOne(const SetGravity& c);
+    ApplyResult applyOne(const SetInputMap& c);
     ApplyResult applyOne(const CreateScript& c);
     ApplyResult applyOne(const DestroyScript& c);
 
@@ -157,7 +163,8 @@ private:
     Assets assets_;
     std::vector<Uuid> materialIds_;    // by number
     std::vector<bool> numbersUsed_;    // since the project was opened
-    float voxelSize_ = kDefaultVoxelSize;
+    float voxelSize_ = kDefaultVoxelSize, gravity_ = kDefaultGravity;
+    InputMap input_ = defaultInput();
     bool isPlayCopy_ = false;
     std::unordered_set<Uuid> ownDefinitions_; // of a play copy
     std::size_t mixedChunks_ = 0;

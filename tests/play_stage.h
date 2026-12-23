@@ -5,6 +5,7 @@
 #include "world_state.h"
 
 #include "play/play_world.h"
+#include "play/simulation.h"
 #include "script/host.h"
 #include "script_lua/lua_script.h"
 
@@ -24,6 +25,8 @@ struct PlayStage {
     std::vector<script::LanguageInfo> languages{script::luaLanguage()};
     std::unique_ptr<play::PlayWorld> play;
     std::unique_ptr<script::ScriptHost> host;
+    std::unique_ptr<play::Simulation> simulation;
+    InputState input; // for the next step; keys stay held
 
     Uuid addScript(const std::string& path, const std::string& text) {
         const Uuid id = generateUuid();
@@ -52,6 +55,7 @@ struct PlayStage {
         updateDerived(world);
         host.reset();
         play = std::make_unique<play::PlayWorld>(world);
+        simulation = std::make_unique<play::Simulation>();
         host = std::make_unique<script::ScriptHost>(*play, script::ScriptHost::Desc{.languages = languages,
                                                                                      .source = [this](const std::string& path) -> std::optional<std::string> {
                                                                                          const auto file = files.find(path);
@@ -61,8 +65,12 @@ struct PlayStage {
     }
     void step(int frames = 1, float seconds = 1.0f / 60.0f) {
         for (int i = 0; i < frames; ++i) {
+            play->setInput(input, seconds);
             host->step(seconds);
+            simulation->advance(*play);
+            host->report(simulation->takeTouches());
             play->updateDerived();
+            input.nextFrame();
         }
     }
 

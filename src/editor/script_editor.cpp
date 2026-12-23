@@ -69,7 +69,9 @@ std::vector<Candidate> candidates(const PanelContext& c, Entity entity) {
     return all;
 }
 
-bool drawObject(const PanelContext& c, Entity entity, const char* name, Uuid& value) {
+} // namespace
+
+bool drawObjectChoice(const PanelContext& c, Entity entity, const char* name, Uuid& value) {
     rowLabel(displayName(name).c_str());
     std::string preview = value.isNull() ? "(none)" : "(missing)";
     const std::vector<Candidate> all = value.isNull() ? std::vector<Candidate>{} : candidates(c, entity);
@@ -95,6 +97,8 @@ bool drawObject(const PanelContext& c, Entity entity, const char* name, Uuid& va
     return changed;
 }
 
+namespace {
+
 // ---- properties -----------------------------------------------------------------------------------------
 
 std::string textOf(const PropertyValue& value) {
@@ -118,7 +122,7 @@ bool drawProperty(const PanelContext& c, Entity entity, const PropertyInfo& info
     else if (auto* text = std::get_if<std::string>(&value)) fields(name, *text);
     else if (auto* v2 = std::get_if<glm::vec2>(&value)) fields(name, *v2);
     else if (auto* v3 = std::get_if<glm::vec3>(&value)) info.isColor ? fields(name, *v3, Color{}) : fields(name, *v3);
-    else if (auto* object = std::get_if<Uuid>(&value)) return drawObject(c, entity, name, *object);
+    else if (auto* object = std::get_if<Uuid>(&value)) return drawObjectChoice(c, entity, name, *object);
     return fields.changed;
 }
 

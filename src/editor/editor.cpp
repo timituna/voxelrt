@@ -26,6 +26,7 @@ void buildDefaultLayout(ImGuiID dockspace) {
     ImGui::DockBuilderDockWindow(kVoxelWindow, leftBottom);
     ImGui::DockBuilderDockWindow(kInspectorWindow, right);
     ImGui::DockBuilderDockWindow(kSettingsWindow, right);
+    ImGui::DockBuilderDockWindow(kInputWindow, right);
     ImGui::DockBuilderDockWindow(kStatsWindow, rightBottom);
     ImGui::DockBuilderDockWindow(kViewportWindow, center);
     ImGui::DockBuilderFinish(dockspace);
@@ -33,7 +34,7 @@ void buildDefaultLayout(ImGuiID dockspace) {
 
 // A layout that was stored before a panel existed would leave that panel floating over the others.
 bool isLayoutComplete() {
-    for (const char* name : {kSceneWindow, kMaterialsWindow, kBlueprintsWindow, kVoxelWindow, kInspectorWindow, kSettingsWindow, kStatsWindow, kConsoleWindow, kViewportWindow})
+    for (const char* name : {kSceneWindow, kMaterialsWindow, kBlueprintsWindow, kVoxelWindow, kInspectorWindow, kSettingsWindow, kInputWindow, kStatsWindow, kConsoleWindow, kViewportWindow})
         if (!ImGui::FindWindowSettingsByID(ImHashStr(name))) return false;
     return true;
 }
@@ -94,6 +95,7 @@ Output Editor::draw(const World& world, const FrameInfo& frame) {
     drawVoxelPanel(context);
     drawInspectorPanel(context);
     drawSettingsPanel(context);
+    drawInputPanel(context);
     drawStatsPanel(context);
     drawConsolePanel(context);
     drawViewportPanel(context);

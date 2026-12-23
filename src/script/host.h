@@ -3,6 +3,7 @@
 #pragma once
 
 #include "core/play_info.h"
+#include "play/simulation.h"
 #include "script/language.h"
 
 #include <deque>
@@ -34,6 +35,7 @@ public:
 
     // Something for all scripts on an object; they get it in the next step().
     void post(play::ObjectId object, Event event, std::vector<ScriptValue> arguments);
+    void report(const std::vector<play::Touch>& touches); // to both sides: on_touch
 
     double time() const { return time_; } // since play started, without pauses
     const std::deque<ConsoleLine>& console() const { return console_; }

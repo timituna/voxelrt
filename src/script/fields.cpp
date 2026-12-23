@@ -179,6 +179,8 @@ constexpr Known kKnown[] = {
     {componentIndex<SpotLight>(), "spotlight", "On lights that shine as a cone, in the direction in which the object looks."},
     {componentIndex<Environment>(), "environment", "The sky, on the scene settings."},
     {componentIndex<Collision>(), "collision", "Whether characters collide with a group."},
+    {componentIndex<Character>(), "character", "On groups that walk around. The engine handles gravity, walls, steps and moving platforms."},
+    {componentIndex<FollowCamera>(), "followcamera", "On cameras that stay with an object. The action \"look\" turns them while they are the active camera."},
 };
 
 } // namespace
@@ -276,6 +278,10 @@ std::string_view fieldDescription(std::string_view component, std::string_view f
                        {"important", "used before all others when there are more lights than the graphics settings allow"}}},
         {"environment", {{"sky_top", "colour of the sky"}, {"sky_bottom", "colour at the horizon"}, {"ambient", "light that comes from everywhere"}}},
         {"collision", {{"solid", "characters collide with it"}}},
+        {"character", {{"width", "of the box that bumps into things, in voxels"}, {"height", "of that box"}, {"jump_height", "in voxels"},
+                       {"step_height", "it walks up steps that are not higher, in voxels"}}},
+        {"followcamera", {{"target", "what it follows"}, {"distance", "in voxels; 0: through its eyes"}, {"height", "of the point it looks at, above the feet of the target"},
+                          {"turn_speed", "per second at a normal movement of the mouse"}, {"lowest_angle", "how far it can look down"}, {"highest_angle", "how far it can look up"}}},
         {"graphics", {{"resolution", "a change takes a moment"}, {"samples_per_pixel", "in every frame; safe to change during action"},
                       {"reflections", "a change can take a moment the first time"},
                       {"max_steps", "how far rays go; safe to change during action"},

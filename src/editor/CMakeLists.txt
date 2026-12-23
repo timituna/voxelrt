@@ -8,6 +8,7 @@ add_library(vx_editor STATIC
     editor.cpp
     field_editor.cpp
     gizmo.cpp
+    input_panel.cpp
     inspector.cpp
     launcher.cpp
     materials_panel.cpp
