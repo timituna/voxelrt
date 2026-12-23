@@ -16,6 +16,7 @@
 
 VX_CONST uint kChunk          = 32u;   // edge of a chunk, in cells: what is stored, uploaded and skipped as one
 VX_CONST uint kBrick          = 8u;    // edge of a brick, in cells: what is skipped inside a chunk
+VX_CONST uint kRegion         = 8u;    // edge of a region, in chunks: what is skipped where nothing is
 VX_CONST uint kMaxPointLights = 4u;
 VX_CONST uint kMaxInstances   = 4096u; // visible groups
 VX_CONST uint kLocalSize      = 8u;
@@ -38,8 +39,10 @@ struct Scene {                         // uniform buffer
     uint dimSky;       uint  _r0;      // while a group is open, everything outside of it is dimmed
 };
 
-// What an entry of a volume's chunk table says (design v2.5 7.1): 0 = there is nothing, kUniform | m = all of it
-// is material m, anything else = one more than the slot in the pool.
+// Where a volume's chunks are (design v2.5 7.1). Its directory has an entry for every region of kRegion^3 chunks in its
+// bounds: 0 = there is nothing, anything else = where the region's page begins, in the same buffer. A page has an entry
+// for each chunk: 0 = there is nothing, kUniform | m = all of it is material m, anything else = one more than the slot
+// in the pool. So voxels that are far apart cost no more than voxels that are close together.
 VX_CONST uint kUniform        = 0x80000000u;
 
 VX_CONST uint kDimmed         = 1u;    // outside of the group that is being edited
@@ -49,8 +52,8 @@ VX_CONST uint kHighlighted    = 2u;    // selected
 // share a face, rays reach both at exactly the same distance; the higher priority is seen then.
 struct VolumeInstance {                // 176 B
     mat4  localFromWorld; mat4 worldFromLocal;  // so far only translations by whole cells
-    ivec3 chunkMin;       uint tableOffset;     // its table covers chunkDims chunks from this one on
-    uvec3 chunkDims;      uint priority;
+    ivec3 regionMin;      uint directory;       // where it begins; it covers regionDims regions from this one on
+    uvec3 regionDims;     uint priority;
     uint  flags;          uint _r0; uint _r1; uint _r2;
 };
 
@@ -79,7 +82,7 @@ struct Frame {                         // push constants, 96 B
   static_assert(sizeof(Scene) == 80);
   static_assert(sizeof(VolumeInstance) == 176 && sizeof(Node) == 32 && sizeof(PickResult) == 24);
   static_assert(sizeof(Frame) == 96);
-  static_assert(kChunk % kBrick == 0);
+  static_assert(kChunk == 32 && kBrick == 8 && kRegion == 8); // the shader shifts by their logarithms
   }  // namespace vx::gpu
 #endif
 #endif

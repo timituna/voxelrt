@@ -1,5 +1,5 @@
-// Voxel traversal (Amanatides & Woo 1987) in three steps: empty chunks and empty bricks are crossed as one,
-// and only bricks that contain something cell by cell.
+// Voxel traversal (Amanatides & Woo 1987) in four steps: empty regions, chunks and bricks are crossed as one, and
+// only bricks that contain something cell by cell.
 #ifndef VX_DDA_GLSL
 #define VX_DDA_GLSL
 
@@ -64,9 +64,9 @@ bool traceVolume(Node node, GridRay ray, float tMax, uint medium, out GridHit hi
 
     const ivec3 boxLo = ivec3(node.lo), boxHi = ivec3(node.hi);
     const ivec3 origin = ivec3(instances[node.instance].worldFromLocal[3].xyz);
-    const ivec3 chunkMin = instances[node.instance].chunkMin;
-    const uvec3 chunkDims = instances[node.instance].chunkDims;
-    const uint tableOffset = instances[node.instance].tableOffset;
+    const ivec3 regionMin = instances[node.instance].regionMin;
+    const uvec3 regionDims = instances[node.instance].regionDims;
+    const uint directory = instances[node.instance].directory;
     const ivec3 stepDir = ray.forward * 2 - 1;
 
     // The axis we last crossed: the entry face, or the dominant direction when starting inside.
@@ -78,7 +78,8 @@ bool traceVolume(Node node, GridRay ray, float tMax, uint medium, out GridHit hi
     }
 
     ivec3 chunk = ivec3(0x7FFFFFFF);
-    uint stored = 0u;             // the entry in the chunk table
+    uint page = 0u;               // of the region, see VolumeInstance
+    uint stored = 0u;             // the entry of the chunk
     uvec2 bricks = uvec2(0u);
     bool inMedium = TRANSPARENCY && medium < kIgnoreTransparent && tBox <= 0.0;
     for (uint i = 0u; i < scene.maxSteps; ++i) {
@@ -86,13 +87,15 @@ bool traceVolume(Node node, GridRay ray, float tMax, uint medium, out GridHit hi
         const ivec3 here = local >> 5;
         if (here != chunk) {
             chunk = here;
-            const uvec3 at = uvec3(here - chunkMin);
-            stored = chunkTable[tableOffset + at.x + chunkDims.x * (at.y + chunkDims.y * at.z)];
+            const uvec3 r = uvec3((here >> 3) - regionMin);
+            page = chunkTable[directory + r.x + regionDims.x * (r.y + regionDims.y * r.z)];
+            const uvec3 c = uvec3(here) & 7u;
+            stored = page == 0u ? 0u : chunkTable[page + c.x + 8u * (c.y + 8u * c.z)];
             if (stored != 0u && (stored & kUniform) == 0u) bricks = chunkBricks[stored - 1u];
         }
-        // The block around the cell in which all cells are the same: the whole chunk, an empty brick, or just
-        // the cell.
-        int size = int(kChunk);
+        // The block around the cell in which all cells are the same: the whole region or chunk, an empty brick, or
+        // just the cell.
+        int size = page == 0u ? int(kRegion * kChunk) : int(kChunk);
         uint material = 0u;
         if ((stored & kUniform) != 0u) {
             material = stored & 0xFFFFu;

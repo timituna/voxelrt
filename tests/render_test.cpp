@@ -270,6 +270,37 @@ VX_TEST("render.incremental_uploads_equal_a_full_upload") {
     });
 }
 
+VX_TEST("render.voxels_that_are_extremely_far_apart") { // they must not cost a table of everything between them
+    withGpu([](gpu::Context& context) {
+        World world;
+        app::buildScene(world, app::SceneKind::Test);
+        const Uuid model = definitionWithVoxels(world);
+        const MaterialNumber pink = vxtest::addMaterial(world, "pink", {.albedo = {0.9f, 0.4f, 0.6f}});
+        Session session(context, kSmall);
+        constexpr uint32_t kSamples = 3;
+        const std::vector<uint8_t> before = session.image(world, kSamples);
+        // In a group and among the loose voxels, as far from each other as they can be, and out of sight.
+        const std::vector<VoxelRun> corners{runAt(-kReach, pink), runAt(kReach - 1, pink)};
+        vxtest::setVoxels(world, model, corners);
+        vxtest::setVoxels(world, {}, {runAt(kWorldLo, pink), runAt(kWorldHi - 1, pink)});
+        CHECK(session.image(world, kSamples) == before && session.renderer().problem().empty());
+
+        // Changes in the middle and near a corner arrive, also in regions that were empty.
+        std::vector<uint8_t> previous = before;
+        for (const VoxelRun& run : {runAt({26, 14, 34}, pink, 30), runAt({-90, 20, -40}, pink, 180), runAt({26, 14, 34}, 0, 30), runAt({-4000, 0, -4000}, pink, 9)}) {
+            vxtest::setVoxels(world, run.x == -90 ? Uuid{} : model, {run});
+            const std::vector<uint8_t> now = session.image(world, kSamples);
+            CHECK(now == Session(context, kSmall).image(world, kSamples));
+            CHECK((now == previous) == (run.x == -4000));
+            previous = now;
+        }
+        // A lone voxel at the end of the world can be seen and picked.
+        apply(world, SetComponent{vxtest::addEntity(world, "Far camera", {vxtest::at(glm::vec3(kWorldHi) + glm::vec3(-0.5f, -0.5f, 30.0f)), Camera{}}), ActiveCamera{}});
+        const render::Pick pick = session.pick(world, {80, 45});
+        CHECK(pick.hit && pick.entity == kLooseVoxels && pick.cell == kWorldHi - 1 && pick.normal == glm::ivec3(0, 0, 1));
+    });
+}
+
 VX_TEST("render.large_edits_and_growing_memory") {
     withGpu([](gpu::Context& context) {
         World world;

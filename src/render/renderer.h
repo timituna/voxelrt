@@ -98,9 +98,9 @@ private:
         uint64_t revision = 0, materialsRevision = 0;
         CellBox box;              // of everything solid
         bool transparent = false; // some of its voxels are
-        uint32_t table = 0;       // where its part of tables_ begins
-        glm::ivec3 tableLo{0};
-        glm::uvec3 tableSize{0};  // 0: it did not fit
+        uint32_t directory = 0;   // where it begins in tables_, see gpu_shared.h
+        glm::ivec3 regionLo{0};
+        glm::uvec3 regions{0};    // 0: it did not fit
         bool isPresent = false;
     };
     struct PendingPick {

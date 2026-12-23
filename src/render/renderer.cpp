@@ -377,29 +377,36 @@ void Renderer::updateTables(const SceneView& view, bool chunksChanged) {
     }
     if (!chunksChanged) return;
     const std::size_t most = context_.limits().maxStorageBufferRange / sizeof(uint32_t);
+    constexpr int kRegion = int(gpu::kRegion);
+    constexpr std::size_t kPage = gpu::kRegion * gpu::kRegion * gpu::kRegion;
     std::vector<uint32_t> tables;
     for (auto& [id, known] : volumes_) {
-        known.tableSize = glm::uvec3(0);
+        known.regions = glm::uvec3(0);
         if (known.entries.empty()) continue;
-        glm::ivec3 lo(known.entries.begin()->first.x, 0, 0), hi(known.entries.rbegin()->first.x + 1, 0, 0); // sorted by x first
-        lo.y = lo.z = kReach.x;
-        hi.y = hi.z = -kReach.x;
+        glm::ivec3 lo(kReach.x), hi(-kReach.x);
         for (const auto& [coord, entry] : known.entries) {
             lo = glm::min(lo, glm::ivec3(coord.x, coord.y, coord.z));
-            hi = glm::max(hi, glm::ivec3(coord.x, coord.y, coord.z) + 1);
+            hi = glm::max(hi, glm::ivec3(coord.x, coord.y, coord.z));
         }
-        const std::size_t first = tables.size(), count = std::size_t(hi.x - lo.x) * std::size_t(hi.y - lo.y) * std::size_t(hi.z - lo.z);
-        if (first + count > most) { // voxels that are extremely far apart
-            log::warn("some voxels are too far apart to be shown");
-            continue;
-        }
-        known.table = static_cast<uint32_t>(first);
-        known.tableLo = lo;
-        known.tableSize = glm::uvec3(hi - lo);
-        tables.resize(first + count);
+        const std::size_t first = tables.size();
+        known.directory = static_cast<uint32_t>(first);
+        known.regionLo = lo >> 3;
+        known.regions = glm::uvec3((hi >> 3) - known.regionLo + 1);
+        tables.resize(first + std::size_t(known.regions.x) * known.regions.y * known.regions.z);
         for (const auto& [coord, entry] : known.entries) {
-            const glm::uvec3 at(glm::ivec3(coord.x, coord.y, coord.z) - lo);
-            tables[first + at.x + std::size_t(known.tableSize.x) * (at.y + std::size_t(known.tableSize.y) * at.z)] = entry;
+            const glm::ivec3 chunk(coord.x, coord.y, coord.z);
+            const glm::uvec3 region((chunk >> 3) - known.regionLo), at(chunk & (kRegion - 1));
+            const std::size_t place = first + region.x + known.regions.x * (region.y + known.regions.y * region.z);
+            if (tables[place] == 0) {
+                tables[place] = static_cast<uint32_t>(tables.size());
+                tables.resize(tables.size() + kPage);
+            }
+            tables[tables[place] + at.x + gpu::kRegion * (at.y + gpu::kRegion * at.z)] = entry;
+        }
+        if (tables.size() > most) {
+            log::warn("some voxels are not shown: there are too many for the graphics card");
+            known.regions = glm::uvec3(0);
+            tables.resize(first);
         }
     }
     update(tables_, std::move(tables));
@@ -412,19 +419,20 @@ void Renderer::updateInstances(const SceneView& view, gpu::Scene& scene) {
     hasTransparency_ = false;
     for (const InstanceView& instance : view.instances) {
         const GpuVolume& volume = volumes_.at(view.volumes[instance.volume].volume->identity);
-        if (volume.tableSize.x == 0) continue;
+        if (volume.regions.x == 0) continue;
         gpu::VolumeInstance out{};
         out.localFromWorld = glm::translate(glm::mat4(1.0f), -glm::vec3(instance.origin));
         out.worldFromLocal = glm::translate(glm::mat4(1.0f), glm::vec3(instance.origin));
-        out.chunkMin = volume.tableLo;
-        out.tableOffset = volume.table;
-        out.chunkDims = volume.tableSize;
+        out.regionMin = volume.regionLo;
+        out.directory = volume.directory;
+        out.regionDims = volume.regions;
         out.priority = instance.priority;
         out.flags = instance.flags;
         instances.push_back(out);
-        // Chunks may be left out for lack of memory: stay inside the table.
-        const CellBox table{volume.tableLo * int(gpu::kChunk), (volume.tableLo + glm::ivec3(volume.tableSize)) * int(gpu::kChunk)};
-        boxes.push_back(CellBox{glm::max(volume.box.lo, table.lo), glm::min(volume.box.hi, table.hi)}.movedBy(instance.origin));
+        // Chunks may be left out for lack of memory: stay inside the directory.
+        constexpr int kCells = int(gpu::kRegion * gpu::kChunk);
+        const CellBox known{volume.regionLo * kCells, (volume.regionLo + glm::ivec3(volume.regions)) * kCells};
+        boxes.push_back(CellBox{glm::max(volume.box.lo, known.lo), glm::min(volume.box.hi, known.hi)}.movedBy(instance.origin));
         drawnEntities_.push_back(instance.entity);
         hasTransparency_ |= volume.transparent;
     }
