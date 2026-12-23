@@ -17,3 +17,4 @@ One page per decision that changes or adds to the design. 0001 to 0024 are liste
 | [0034](0034-group-definitions.md) | Group definitions; linked copies share a definition |
 | [0035](0035-material-numbers.md) | Project-wide material numbers replace palettes (changes ADR-0026) |
 | [0036](0036-chunk-pool.md) | Chunk pool and BVH (replaces ADR-0028) |
+| [0037](0037-semantic-versioning.md) | Semantic versioning; the project owner decides about 1.0.0 |

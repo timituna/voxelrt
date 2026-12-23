@@ -350,6 +350,10 @@ design 4.2 and checked by the `rules` test.
 | `shaders` | `trace.comp` and what it includes |
 | `tests` | Test program, golden images, and a sample project of every file version |
 
+**Versions** follow [Semantic Versioning](https://semver.org). As long as the first number is 0, a new second number can
+also mean an incompatible change, such as a new version of the project files:
+[ADR-0037](docs/adr/0037-semantic-versioning.md).
+
 More: the design in three parts, [the renderer](docs/design.md), [the scene editor](docs/design-v2.md) and
 [free drawing and groups](docs/design-v2.5.md). Where they differ, the later one wins. What was decided on the way is in
 the notes to each part ([1](docs/v1-notes.md), [2](docs/v2-notes.md), [3](docs/v2.5-notes.md)) and in the
