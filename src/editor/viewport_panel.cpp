@@ -2,7 +2,6 @@
 #include "editor/panels.h"
 #include "editor/widgets.h"
 
-#include <imgui_internal.h> // GetHoveredID
 
 #include <algorithm>
 #include <format>
@@ -83,12 +82,12 @@ void drawMessages(const PanelContext& c, ImVec2 imageMin, ImVec2 imageMax) {
                                         IM_COL32(255, 214, 170, 255), text.c_str(), nullptr, wrap);
 }
 
-// Over the upper left corner: what is selected, and what can be done with that.
-void drawSelectionBar(const PanelContext& c, ImVec2 imageMin) {
+// Over the upper left corner: what is selected, and what can be done with that. Returns whether the mouse is on it.
+bool drawSelectionBar(const PanelContext& c, ImVec2 imageMin) {
     ToolState& tools = c.state.tools;
     const Selection& selection = c.state.selection;
     const bool connected = tools.active == Tool::Connected;
-    if (selection.empty() && !connected) return;
+    if (selection.empty() && !connected) return false;
     const float padding = ImGui::GetFontSize() * 0.6f;
     ImDrawList& list = *ImGui::GetWindowDrawList();
     list.ChannelsSplit(2); // the size is known afterwards
@@ -123,10 +122,13 @@ void drawSelectionBar(const PanelContext& c, ImVec2 imageMin) {
         if (button("Delete##selected", "Del")) deleteSelected(c);
     }
     ImGui::EndGroup();
-    const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
+    ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
+    lo = {lo.x - padding, lo.y - padding * 0.75f};
+    hi = {hi.x + padding, hi.y + padding * 0.75f};
     list.ChannelsSetCurrent(0);
-    panelBehind({lo.x - padding, lo.y - padding * 0.75f}, {hi.x + padding, hi.y + padding * 0.75f});
+    panelBehind(lo, hi);
     list.ChannelsMerge();
+    return ImGui::IsMouseHoveringRect(lo, hi, false);
 }
 
 } // namespace
@@ -154,8 +156,8 @@ void drawViewportPanel(const PanelContext& c) {
         acceptBlueprint(c, image);
         drawOverlay(c, image); // under the gizmo and the messages
         drawMessages(c, image.min, image.max);
-        drawSelectionBar(c, image.min);
-        image.hovered = hovered && ImGui::GetHoveredID() == 0 && !c.state.camera.looking;
+        const bool isOnBar = drawSelectionBar(c, image.min);
+        image.hovered = hovered && !isOnBar && !c.state.camera.looking;
         updateGizmo(c, image);
         updateTools(c, image);
 

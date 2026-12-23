@@ -772,6 +772,32 @@ VX_TEST("editor.copied_voxels_float") {
 
 // ---- groups
 
+// In a slow frame, the mouse can leave a button and be pressed on the image at once.
+VX_TEST("editor.click_right_after_a_button") {
+    ToolSession s;
+    s.build({-10, -4, 0}, {-4, 0, 1});
+    s.press(ImGuiKey_0);
+    ImVec2 button(s.imageMin.x + 30.0f, s.imageMin.y - 4.0f);
+    s.moveTo(button);
+    while (!ImGui::IsAnyItemHovered() && button.y > 0.0f) s.moveTo({button.x, button.y -= 4.0f});
+    CHECK(button.y > 0.0f);
+
+    ImGuiIO& io = ImGui::GetIO();
+    const ImVec2 wall = s.screen({-6.5f, 0.0f, 0.5f});
+    io.AddMousePosEvent(wall.x, wall.y);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    s.frame();
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    s.frames(44);
+    CHECK_MSG(s.selectedVoxels() > 0, "the click was lost");
+
+    // Clicks between the buttons over the image do not reach the voxels behind them.
+    const std::size_t selected = s.selectedVoxels();
+    s.click({s.imageMin.x + 10.0f, s.imageMin.y + 10.0f});
+    s.frames(44);
+    CHECK(s.selectedVoxels() == selected);
+}
+
 VX_TEST("editor.select_and_group") { // what the redesign is about (ADR-0032)
     ToolSession s;
     s.build({-10, -4, 0}, {-4, 0, 1}); // a small wall

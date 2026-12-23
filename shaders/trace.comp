@@ -40,8 +40,9 @@ vec3 highlight(vec3 radiance, Hit hit, float pixel) {
     const vec3 inCell = fract(hit.position);
     const vec3 border = min(inCell, 1.0 - inCell) + abs(hit.normal);
     const float line = hit.t * pixel * 1.2;
-    const bool onLine = line < 0.2 && min(border.x, min(border.y, border.z)) < line;
-    return mix(radiance, vec3(1.0, 0.36, 0.03), onLine ? 0.9 : 0.42);
+    const bool onLine = min(border.x, min(border.y, border.z)) < line;
+    const float lineStrength = mix(0.9, 0.42, smoothstep(0.06, 0.2, line)); // fades out with the distance
+    return mix(radiance, vec3(1.0, 0.36, 0.03), onLine ? lineStrength : 0.42);
 }
 
 // What is outside of the group that is being edited.
