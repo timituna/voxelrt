@@ -16,6 +16,11 @@ glm::mat4 toMatrix(const Transform& transform);
 // The Transform that produces `matrix`, which must be translation * rotation.
 Transform toTransform(const glm::mat4& matrix);
 
+// Rotations for people: degrees around X (up and down), Y (around the vertical) and Z (tilt), applied in the order Z,
+// X, Y. So a turn around the vertical alone is one number, however far it goes.
+glm::vec3 eulerDegrees(const glm::quat& rotation);
+glm::quat fromEulerDegrees(glm::vec3 degrees);
+
 // ---- phase 6, in this order ---------------------------------------------------------------------
 // Makes entities for what is in each copy of a group, and World::tree(). They keep their ids for as long as
 // the copy and its definition contain them. Does nothing if World::structure() is still the same.

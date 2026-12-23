@@ -106,6 +106,7 @@ public:
     void addToScene(Uuid id) { order_.push_back(id); }
     void removeFromScene(Uuid id) { std::erase(order_, id); }
     void structureChanged() { structure_ = ++revision_; }
+    void destroyInPlay(Entity entity); // with the definition that only it used
 
     entt::dispatcher& events() { return events_; }
 

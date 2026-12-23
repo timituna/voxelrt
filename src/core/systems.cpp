@@ -1,6 +1,7 @@
 #include "core/systems.h"
 
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 #include <glm/gtc/matrix_transform.hpp>
@@ -15,6 +16,18 @@ glm::mat4 toMatrix(const Transform& t) {
 
 Transform toTransform(const glm::mat4& m) {
     return {glm::vec3(m[3]), glm::normalize(glm::quat_cast(glm::mat3(m)))};
+}
+
+glm::vec3 eulerDegrees(const glm::quat& rotation) {
+    const glm::mat3 m = glm::mat3_cast(rotation);
+    const float x = std::asin(std::clamp(-m[2][1], -1.0f, 1.0f));
+    if (std::abs(m[2][1]) > 0.99999f) return glm::degrees(glm::vec3(x, std::atan2(-m[0][2], m[0][0]), 0.0f)); // straight up or down
+    return glm::degrees(glm::vec3(x, std::atan2(m[2][0], m[2][2]), std::atan2(m[0][1], m[1][1])));
+}
+
+glm::quat fromEulerDegrees(glm::vec3 degrees) {
+    const glm::vec3 angle = glm::radians(degrees);
+    return glm::angleAxis(angle.y, glm::vec3(0, 1, 0)) * glm::angleAxis(angle.x, glm::vec3(1, 0, 0)) * glm::angleAxis(angle.z, glm::vec3(0, 0, 1));
 }
 
 // ---- copies of groups ---------------------------------------------------------------------------

@@ -1,5 +1,5 @@
-add_executable(vx_tests main.cpp core_test.cpp app_test.cpp include_rules_test.cpp project_test.cpp render_test.cpp render_play_test.cpp settings_test.cpp undo_test.cpp vox_import_test.cpp)
-target_link_libraries(vx_tests PRIVATE vx_app_support)
+add_executable(vx_tests main.cpp core_test.cpp app_test.cpp include_rules_test.cpp project_test.cpp render_test.cpp render_play_test.cpp script_test.cpp play_test.cpp settings_test.cpp undo_test.cpp vox_import_test.cpp)
+target_link_libraries(vx_tests PRIVATE vx_app_support vx_script_lua)
 target_compile_definitions(vx_tests PRIVATE
     VX_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
     VX_SHADER_DIR="${VX_BIN_DIR}/shaders"
@@ -23,6 +23,8 @@ vx_add_test_group(project)
 vx_add_test_group(app)
 vx_add_test_group(vox)
 vx_add_test_group(rules)
+vx_add_test_group(play)
+vx_add_test_group(script)
 if(VX_ENABLE_EDITOR)
     vx_add_test_group(editor)
 endif()

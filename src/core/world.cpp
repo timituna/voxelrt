@@ -181,8 +181,11 @@ std::string World::check(Uuid owner, Uuid id, const AnyComponent& component) con
     if (id == kLooseVoxels && !std::holds_alternative<Disabled>(component)) return "the loose voxels can only be hidden";
     if (!owner.isNull() && id == owner && !belongsToContents(component.index())) return "it belongs to each copy of a group, not to the contents";
     if (const auto* scripts = std::get_if<Scripts>(&component))
-        for (const ScriptUse& use : scripts->list)
-            if (!assets_.scripts.find(use.script).isValid()) return "the script does not exist";
+        for (std::size_t i = 0; i < scripts->list.size(); ++i) {
+            if (!assets_.scripts.find(scripts->list[i].script).isValid()) return "the script does not exist";
+            for (std::size_t j = 0; j < i; ++j)
+                if (scripts->list[j].script == scripts->list[i].script) return "an object cannot have the same script twice";
+        }
     if (const auto* ref = std::get_if<GroupRef>(&component)) {
         if (!assets_.groups.find(ref->definition).isValid()) return "the group definition does not exist";
         if (!owner.isNull() && containsDefinition(*this, ref->definition, owner)) return "a group cannot contain a copy of itself";
@@ -620,6 +623,15 @@ Uuid World::ownDefinition(Entity entity) {
     ownDefinitions_.insert(id);
     ref.definition = id;
     return id;
+}
+
+void World::destroyInPlay(Entity entity) {
+    if (const GroupRef* ref = registry_.try_get<GroupRef>(entity); ref && ownDefinitions_.erase(ref->definition) > 0) {
+        const AssetHandle<GroupDefinition> own = assets_.groups.find(ref->definition);
+        mixedChunks_ -= countMixed(assets_.groups.get(own)->voxels);
+        assets_.groups.destroy(own);
+    }
+    registry_.destroy(entity);
 }
 
 void World::setChunk(Uuid owner, ChunkCoord coord, Chunk chunk) {

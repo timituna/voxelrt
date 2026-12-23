@@ -1,5 +1,7 @@
 #include "editor/field_editor.h"
 
+#include "core/systems.h"
+
 #include <imgui_stdlib.h>
 
 #include <algorithm>
@@ -75,10 +77,10 @@ void FieldEditor::operator()(const char* name, glm::quat& value) {
     EulerCache local;
     EulerCache& euler = euler_ ? *euler_ : local;
     const bool cached = euler.entity == entity_ && std::abs(glm::dot(euler.rotation, value)) > 0.999999f;
-    if (!cached) euler = {entity_, value, glm::degrees(glm::eulerAngles(value))};
+    if (!cached) euler = {entity_, value, eulerDegrees(value)};
     const bool edited = ImGui::DragFloat3(id, &euler.degrees.x, 0.25f, 0.0f, 0.0f, "%.1f°");
     if (edited) {
-        value = glm::normalize(glm::quat(glm::radians(euler.degrees)));
+        value = glm::normalize(fromEulerDegrees(euler.degrees));
         euler.rotation = value;
     }
     end(edited);
