@@ -18,7 +18,9 @@ std::size_t entityCount(const World& world) {
 
 GuiTest::GuiTest(present::Window& window, Session& session, const render::Renderer& renderer, const present::Display& display)
     : window_(window), session_(session), world_(session.world()), renderer_(renderer), display_(display), entitiesAtStart_(entityCount(world_)) {
-    world_.assets().models.forEach([&](AssetHandle<VoxelModel>, const AssetInfo& info, const VoxelModel&) { model_ = info.id; });
+    world_.assets().models.forEach([&](AssetHandle<VoxelModel>, const AssetInfo& info, const VoxelModel&) {
+        if (info.id != kLooseModel) model_ = info.id;
+    });
 }
 
 void GuiTest::expect(bool condition, const char* what) {
@@ -75,20 +77,24 @@ bool GuiTest::step(const Actions& a) {
         [&] {
             expect(world_.find(lamp_) != entt::null, "an entity can be added");
             std::vector<VoxelRun> runs;
-            for (uint16_t i = 0; i < 20; ++i) runs.push_back({i, uint16_t(i + 3), i, 11});
+            for (int i = 0; i < 20; ++i) runs.push_back(runAt({i, i + 3, i}, 11));
             edit({SetVoxels{model_, runs}});
         },
         [&] {
-            expect(cellAt(model(), 5, 8, 5) == 11 && model().dirtyChunks.empty(), "voxel edits are applied and uploaded");
+            expect(cellAt(model(), {5, 8, 5}) == 11 && model().dirtyChunks.empty(), "voxel edits are applied and uploaded");
             expect(renderer_.samples() <= kFramesPerStep, "an edit restarts accumulation");
-            edit({ResizeModel{.model = model_, .dims = {30, 30, 30}}});
+            memory_ = renderer_.voxelMemory();
+            std::vector<VoxelRun> runs; // a slab of 512 x 32 x 512: 256 chunks, more than there is room for
+            for (int z = -256; z < 256; ++z)
+                for (int y = -40; y < -8; ++y) runs.push_back(runAt({-256, y, z}, 1, 512));
+            edit({SetPaletteSlot{kLooseModel, 1, kDefaultMaterial}, SetVoxels{kLooseModel, runs}});
         },
         [&] {
-            expect(model().dims == glm::uvec3(30), "a model can be shrunk");
-            edit({ResizeModel{.model = model_, .dims = {70, 40, 56}, .offset = {4, 0, 0}}});
+            expect(renderer_.voxelMemory() > memory_ && renderer_.problem().empty(), "large edits get more memory");
+            edit({SetVoxels{kLooseModel, {runAt({-2048, 0, -2048}, 1), runAt({2047, 0, 2047}, 1)}}});
         },
         [&] {
-            expect(model().capacity.x == 96 && renderer_.problem().empty(), "a model can grow");
+            expect(renderer_.problem().empty(), "voxels can be far apart");
             pick_ = render::PickRequest{{renderer_.extent().width / 2, renderer_.extent().height / 2}, 7};
         },
         [&] {
@@ -102,7 +108,7 @@ bool GuiTest::step(const Actions& a) {
             while (session_.history().canUndo()) session_.history().undo(session_.world());
         },
         [&] {
-            expect(model().dims == glm::uvec3(48, 40, 56) && cellAt(model(), 24, 2, 45) != 0, "everything can be undone");
+            expect(world_.assets().models.get(kLooseModel)->chunks.empty() && cellAt(model(), {5, 8, 5}) != 11, "everything can be undone");
             settings_.render.resolution = RenderResolution::R720p;
             a.changeSettings(settings_);
         },

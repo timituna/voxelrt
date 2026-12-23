@@ -9,12 +9,13 @@
 #include "gpu/staging_ring.h"
 #include "render/scene_view.h"
 
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace vx::render {
@@ -50,9 +51,9 @@ public:
     // Does the least work a change needs: nothing, or a new pipeline (waits for the GPU).
     void apply(const RenderSettings& settings);
 
-    // Call before recording the frame. Creates, fills and frees voxel images when models appear, change
-    // their size or go away (waits for the GPU, these are rare), and queues dirty chunks otherwise.
-    void prepare(SceneView& view);
+    // Call once per frame, before record(): brings the GPU's copy of the scene up to date. Small changes are
+    // uploaded by record(). Large ones, such as a whole project, are uploaded here, waiting for the GPU.
+    void prepare(const SceneView& view);
 
     // Call when the slot's fence has signalled and before record(): the answer to the question that was
     // recorded into this slot the last time, if there was one.
@@ -62,24 +63,44 @@ public:
     void record(VkCommandBuffer cmd, uint32_t frameSlot, const SceneView& view, gpu::GpuTimer& timer,
                 std::optional<PickRequest> pick = std::nullopt);
 
+    // Call instead of record() when the frame is dropped after prepare().
+    void skip();
+
     // The tone-mapped image, always in VK_IMAGE_LAYOUT_GENERAL and ready for fragment shader reads.
     const gpu::Image& output() const { return sceneImage_; }
 
     uint32_t samples() const { return sampleCount_; } // accumulated since the last reset
-    bool uploadsPending() const;
-    std::string problem() const; // non-empty: why some model is not shown
+    const std::string& problem() const { return problem_; } // non-empty: why some voxels are not shown
+    VkDeviceSize voxelMemory() const { return cells_.size() + bricks_.size(); }
 
     // Development builds: swaps in the pipeline when the .spv changed on disk. Returns true if it did.
     bool reloadShaderIfChanged();
 
 private:
-    struct Volume { // the GPU copy of one voxel model: one element of the image arrays
-        Uuid asset; // null = free
-        glm::uvec3 capacity{0}, dims{0};
-        gpu::Image cells, occupancy;
-        std::vector<ChunkCoord> pending; // dirty chunks not uploaded yet, sorted and unique
-        uint64_t lastUsed = 0;           // prepare() call that last needed it
-        std::string problem;             // non-empty: it does not fit, so it is not drawn
+    // An array on the GPU and what it contains, so that only changes are uploaded. It grows when needed.
+    template <class T> struct Mirror {
+        gpu::Buffer buffer;
+        std::vector<T> contents;
+        VkBufferUsageFlags usage = 0;
+        const char* name = "";
+    };
+    struct Write { // waits for the next upload; the source stays valid until then
+        const gpu::Buffer* target;
+        VkDeviceSize offset, size;
+        const void* source;
+        const Chunk* chunk = nullptr; // instead of `source`: its cells, in the order of the shader
+    };
+    struct GpuModel { // what is known about the GPU copy of one voxel model
+        AssetHandle<VoxelModel> handle;
+        uint64_t revision = 0, materialsRevision = 0;
+        std::map<ChunkCoord, uint32_t> chunks; // where they are in the pool
+        CellBox box;                           // of everything solid
+        std::array<uint32_t, gpu::kPaletteSize> materials{};
+        bool transparent = false;              // some of its voxels are
+        uint32_t palette = 0, table = 0;       // where its parts of palettes_ and tables_ begin
+        glm::ivec3 tableLo{0};
+        glm::uvec3 tableSize{0};
+        bool isPresent = false;
     };
     struct PendingPick {
         PickRequest request;
@@ -89,14 +110,18 @@ private:
     void createPipelineLayout();
     gpu::UniquePipeline createPipeline(bool transparency) const;
     void createRenderImages();
-    std::pair<gpu::Image, gpu::Image> createVolumeImages(glm::uvec3 capacity, const std::string& name);
-    Volume* volumeOf(Uuid asset);
-    Volume& freeVolume(uint64_t now);
-    void createVolume(Volume& volume, const ModelView& model);
-    void uploadWholeVolume(const Volume& volume, const ModelView& model);
     void writeDescriptors();
-    bool recordUploads(VkCommandBuffer cmd, uint32_t frameSlot, const SceneView& view);
-    bool recordBufferUpdates(VkCommandBuffer cmd, const SceneView& view);
+
+    void waitBeforeChange(); // before a buffer that the GPU may still use is replaced
+    template <class T> bool update(Mirror<T>& mirror, std::vector<T> now); // true if something changed
+    void makeRoom(uint32_t chunks); // in the pool, as far as possible
+    void release(GpuModel& model);
+    bool updateChunks(const SceneView& view); // true if chunks came or went
+    void updateModels(const SceneView& view, bool chunksMoved);
+    void updateInstances(const SceneView& view, gpu::Scene& scene);
+    void updateSelection(const SceneView& view);
+    void uploadNow();
+    void recordUploads(VkCommandBuffer cmd, uint32_t frameSlot);
 
     gpu::Context& context_;
     std::filesystem::path shaderPath_;
@@ -105,7 +130,6 @@ private:
     VkExtent2D extent_;
     RenderSettings settings_;
 
-    gpu::UniqueSampler sampler_;
     gpu::UniqueDescriptorSetLayout setLayout_;
     gpu::UniquePipelineLayout pipelineLayout_;
     gpu::UniqueDescriptorPool descriptorPool_;
@@ -115,20 +139,30 @@ private:
     std::array<gpu::UniquePipeline, 2> pipelines_;
 
     gpu::Image sceneImage_, accumulation_;
-    std::array<Volume, gpu::kMaxModels> volumes_;
-    gpu::Image emptyCells_, emptyOccupancy_; // in the array elements without a model
-    uint64_t prepareCount_ = 0;
-    gpu::Buffer sceneBuffer_, lightBuffer_, modelBuffer_, paletteBuffer_, materialBuffer_, pickBuffer_;
-    gpu::StagingRing staging_;
-    std::array<std::optional<PendingPick>, gpu::kFramesInFlight> picks_;
 
-    // What the GPU buffers contain, to upload and reset accumulation only on change.
-    gpu::Scene uploadedScene_{};
-    std::array<gpu::PointLight, gpu::kMaxPointLights> uploadedLights_{};
-    std::vector<gpu::ModelInstance> uploadedModels_;
-    std::vector<Uuid> drawnEntities_; // the same instances
-    std::vector<uint32_t> uploadedPalettes_;
-    std::vector<gpu::Material> uploadedMaterials_;
+    // The pool of chunks: 32 KiB of cells and 8 bytes of bricks each.
+    gpu::Buffer cells_, bricks_;
+    uint32_t poolSize_ = 0, poolUsed_ = 0; // chunks; those from poolUsed_ on were never needed
+    std::vector<uint32_t> poolFree_;       // below poolUsed_
+    uint32_t chunksLeftOut_ = 0;           // for lack of memory
+    std::map<Uuid, GpuModel> models_;
+
+    Mirror<gpu::Scene> scene_;
+    Mirror<gpu::PointLight> lights_;
+    Mirror<gpu::Instance> instances_;
+    Mirror<uint32_t> palettes_, tables_, selection_;
+    Mirror<gpu::Material> materials_;
+    Mirror<gpu::Node> nodes_;
+    gpu::Buffer pickBuffer_;
+    gpu::StagingRing staging_;
+    std::vector<Write> writes_;
+    bool buffersReplaced_ = false; // since the descriptor set was written
+    std::array<std::optional<PendingPick>, gpu::kFramesInFlight> picks_;
+    std::vector<Uuid> drawnEntities_; // by instance index
+    bool hasTransparency_ = false;    // some visible voxel is transparent
+    Uuid selectionEntity_;
+    uint64_t selectionRevision_ = 0;
+    std::string problem_;
     CameraView lastCamera_;
 
     bool resetAccumulation_ = true;

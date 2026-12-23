@@ -48,6 +48,7 @@ private:
     std::optional<render::Pick> picked_;
     Uuid lamp_, model_;
     std::size_t entitiesAtStart_ = 0;
+    VkDeviceSize memory_ = 0;
     int waitsWhileHidden_ = 0;
     uint32_t samplesWhenHidden_ = 0;
     std::vector<std::string> failures_;

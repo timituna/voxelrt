@@ -17,18 +17,20 @@ Ray cameraRay(const glm::mat4& worldFromCamera, float fovY, float aspect, glm::v
 
 std::optional<VoxelHit> raycast(const VoxelModel& model, const Ray& ray) {
     constexpr float kInfinity = std::numeric_limits<float>::infinity();
-    const glm::vec3 size(model.dims);
+    const std::optional<CellBox> box = solidBounds(model);
+    if (!box) return std::nullopt;
     float enter = 0.0f, leave = kInfinity;
     int axis = -1; // of the last border that was crossed
     glm::vec3 inverse(0.0f);
     for (int i = 0; i < 3; ++i) {
+        const auto lo = float(box->lo[i]), hi = float(box->hi[i]);
         if (ray.direction[i] == 0.0f) {
-            if (ray.origin[i] < 0.0f || ray.origin[i] >= size[i]) return std::nullopt;
+            if (ray.origin[i] < lo || ray.origin[i] >= hi) return std::nullopt;
             inverse[i] = kInfinity;
             continue;
         }
         inverse[i] = 1.0f / ray.direction[i];
-        const float a = -ray.origin[i] * inverse[i], b = (size[i] - ray.origin[i]) * inverse[i];
+        const float a = (lo - ray.origin[i]) * inverse[i], b = (hi - ray.origin[i]) * inverse[i];
         if (std::min(a, b) > enter) {
             enter = std::min(a, b);
             axis = i;
@@ -37,24 +39,37 @@ std::optional<VoxelHit> raycast(const VoxelModel& model, const Ray& ray) {
     }
     if (enter >= leave) return std::nullopt;
 
-    const glm::vec3 start = ray.origin + ray.direction * enter;
-    glm::ivec3 cell = glm::clamp(glm::ivec3(glm::floor(start)), glm::ivec3(0), glm::ivec3(model.dims) - 1);
     const glm::ivec3 step(glm::sign(ray.direction));
-    glm::vec3 next; // distance at which the ray leaves the current cell, per axis
-    for (int i = 0; i < 3; ++i)
-        next[i] = step[i] == 0 ? kInfinity : (float(cell[i] + (step[i] > 0 ? 1 : 0)) - ray.origin[i]) * inverse[i];
-
     float distance = enter;
-    while (isInside(model, cell)) {
-        if (cellAt(model, uint32_t(cell.x), uint32_t(cell.y), uint32_t(cell.z)) != 0) {
-            VoxelHit hit{.cell = cell, .distance = distance};
-            if (axis >= 0) hit.normal[axis] = -step[axis];
-            return hit;
+    glm::ivec3 cell = glm::clamp(glm::ivec3(glm::floor(ray.origin + ray.direction * enter)), box->lo, box->hi - 1);
+    ChunkCoord coord{kReach, 0, 0}; // none
+    const Chunk* chunk = nullptr;
+    while (glm::all(glm::greaterThanEqual(cell, box->lo)) && glm::all(glm::lessThan(cell, box->hi))) {
+        if (const ChunkCoord here = chunkOf(cell); here != coord) {
+            coord = here;
+            const auto found = model.chunks.find(coord);
+            chunk = found == model.chunks.end() ? nullptr : &found->second;
         }
+        int size = int(gpu::kChunk); // of the empty block around the cell
+        if (chunk) {
+            const glm::ivec3 brick = (cell - firstCell(coord)) / int(gpu::kBrick);
+            const bool isEmpty = (chunk->bricks >> (brick.x + int(kBricksPerChunk) * (brick.y + int(kBricksPerChunk) * brick.z)) & 1u) == 0;
+            size = isEmpty ? int(gpu::kBrick) : 1;
+            if (!isEmpty && chunk->cells[indexInChunk(cell)] != 0) {
+                VoxelHit hit{.cell = cell, .distance = distance};
+                if (axis >= 0) hit.normal[axis] = -step[axis];
+                return hit;
+            }
+        }
+        // Leave the block through the nearest of its far faces.
+        const glm::ivec3 lo = cell & glm::ivec3(-size); // sizes are powers of two
+        glm::vec3 next;
+        for (int i = 0; i < 3; ++i)
+            next[i] = step[i] == 0 ? kInfinity : (float(lo[i] + (step[i] > 0 ? size : 0)) - ray.origin[i]) * inverse[i];
         axis = next.x < next.y ? (next.x < next.z ? 0 : 2) : (next.y < next.z ? 1 : 2);
         distance = next[axis];
-        cell[axis] += step[axis];
-        next[axis] += std::abs(inverse[axis]);
+        if (size > 1) cell = glm::clamp(glm::ivec3(glm::floor(ray.origin + ray.direction * distance)), lo, lo + size - 1);
+        cell[axis] = step[axis] > 0 ? lo[axis] + size : lo[axis] - 1;
     }
     return std::nullopt;
 }

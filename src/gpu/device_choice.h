@@ -17,7 +17,7 @@ struct DeviceReport { // one physical device, as printed by --self-test
     std::string driver;
     VkPhysicalDeviceType type = VK_PHYSICAL_DEVICE_TYPE_OTHER;
     uint32_t apiVersion = 0;
-    uint32_t maxImageDimension3D = 0;
+    uint32_t maxStorageBufferRange = 0; // bytes; all voxels share one buffer
     bool timestamps = false;
     uint32_t queueFamily = ~0u; // graphics + compute (+ present when windowed)
 

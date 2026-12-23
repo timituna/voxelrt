@@ -5,49 +5,63 @@
 #include "core/assets.h"
 #include "core/commands.h"
 
+#include <optional>
 #include <span>
 #include <vector>
 
 namespace vx {
 
-VoxelModel makeVoxelModel(glm::uvec3 dims); // empty; the pivot is the corner of cell (0, 0, 0)
-
-glm::uvec3 capacityFor(glm::uvec3 dims); // rounded up to whole chunks
-inline std::size_t cellCount(glm::uvec3 size) { return std::size_t(size.x) * size.y * size.z; }
-
-inline std::size_t cellIndex(const VoxelModel& m, uint32_t x, uint32_t y, uint32_t z) {
-    return x + std::size_t(m.capacity.x) * (y + std::size_t(m.capacity.y) * z);
+// ---- cells and chunks ---------------------------------------------------------------------------
+inline bool isInReach(glm::ivec3 cell) {
+    return glm::all(glm::greaterThanEqual(cell, glm::ivec3(-kReach))) && glm::all(glm::lessThan(cell, glm::ivec3(kReach)));
 }
-inline std::size_t brickIndex(const VoxelModel& m, uint32_t bx, uint32_t by, uint32_t bz) {
-    const glm::uvec3 bricks = m.capacity / gpu::kBrick;
-    return bx + std::size_t(bricks.x) * (by + std::size_t(bricks.y) * bz);
+inline ChunkCoord chunkOf(glm::ivec3 cell) { // shifts round down, also below zero
+    static_assert(gpu::kChunk == 32);
+    return {cell.x >> 5, cell.y >> 5, cell.z >> 5};
 }
-inline uint8_t cellAt(const VoxelModel& m, uint32_t x, uint32_t y, uint32_t z) {
-    return m.cells[cellIndex(m, x, y, z)];
+inline glm::ivec3 firstCell(ChunkCoord c) {
+    return glm::ivec3(c.x, c.y, c.z) * int(gpu::kChunk);
 }
-inline bool isInside(const VoxelModel& m, glm::ivec3 cell) {
-    return glm::all(glm::greaterThanEqual(cell, glm::ivec3(0))) && glm::all(glm::lessThan(cell, glm::ivec3(m.dims)));
+inline uint32_t indexInChunk(glm::ivec3 cell) {
+    const glm::uvec3 p = glm::uvec3(cell) & (gpu::kChunk - 1u);
+    return p.x + gpu::kChunk * (p.y + gpu::kChunk * p.z);
+}
+inline uint8_t cellAt(const VoxelModel& m, glm::ivec3 cell) { // 0 where nothing is
+    const auto chunk = m.chunks.find(chunkOf(cell));
+    return chunk == m.chunks.end() ? uint8_t(0) : chunk->second.cells[indexInChunk(cell)];
+}
+inline VoxelRun runAt(glm::ivec3 cell, uint32_t slot, int length = 1) {
+    return {int16_t(cell.x), int16_t(cell.y), int16_t(cell.z), uint8_t(slot), uint16_t(length)};
+}
+inline bool isInReach(const VoxelRun& run) {
+    return run.length > 0 && isInReach(glm::ivec3(run.x, run.y, run.z)) && int(run.x) + int(run.length) <= kReach;
 }
 
-// Recompute derived data from the cells, after bulk generation.
-void rebuildOccupancy(VoxelModel& model);
-void rebuildDerived(VoxelModel& model); // occupancy and usage
+struct CellBox { // the cells in [lo, hi)
+    glm::ivec3 lo{0}, hi{0};
+    glm::ivec3 size() const { return hi - lo; }
+    bool operator==(const CellBox&) const = default;
+};
+std::optional<CellBox> solidBounds(const VoxelModel& model); // nullopt: it is empty
 
-// Updates cells and all derived data in one place. Runs must be in bounds. Later runs win where they
+// ---- editing ------------------------------------------------------------------------------------
+// Updates cells and all derived data in one place. Runs must be in reach. Later runs win where they
 // overlap; applying the returned runs restores the previous contents.
 std::vector<VoxelRun> applySetVoxels(VoxelModel& model, std::span<const VoxelRun> runs);
 
-// Sets the size. Old cell c becomes c + offset, and the pivot moves along, so that everything stays where
-// it is in the world. Returns the cells that no longer fit; `restored` is written into the new grid.
-std::vector<VoxelRun> applyResize(VoxelModel& model, glm::uvec3 dims, glm::ivec3 offset, std::span<const VoxelRun> restored);
+// Everything that is solid, chunk by chunk.
+std::vector<VoxelRun> allRuns(const VoxelModel& model);
 
-// A palette slot that no voxel uses and that names no material; 0 = none left.
+void refreshDerived(Chunk& chunk); // after changing its cells by hand
+// Recomputes everything that is derived, after filling chunks by hand, and drops the empty ones.
+void rebuildDerived(VoxelModel& model);
+
+// ---- palette ------------------------------------------------------------------------------------
+// A palette slot that can be given to a material: an unassigned one, or else one that no voxel uses; 0 = none.
 uint32_t freeSlot(const VoxelModel& model);
 uint32_t slotOf(const VoxelModel& model, Uuid material); // the first slot with this material; 0 = none
 
-// Same size, pivot, palette and cells.
-bool sameContents(const VoxelModel& a, const VoxelModel& b);
-
+bool sameContents(const VoxelModel& a, const VoxelModel& b); // palette and cells
 std::size_t countSolidCells(const VoxelModel& model);
 
 } // namespace vx

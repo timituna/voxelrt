@@ -125,14 +125,11 @@ std::map<std::array<int, 3>, std::string> voxelsOf(const World& world, const std
     for (const auto [entity, name, transform, ref] : world.registry().view<const Name, const Transform, const VoxelModelRef>().each()) {
         if (name.value != entityName) continue;
         const VoxelModel& model = *world.assets().models.get(ref.model);
-        for (uint32_t z = 0; z < model.dims.z; ++z)
-            for (uint32_t y = 0; y < model.dims.y; ++y)
-                for (uint32_t x = 0; x < model.dims.x; ++x) {
-                    const uint8_t slot = cellAt(model, x, y, z);
-                    if (slot == 0) continue;
-                    const glm::ivec3 p = glm::ivec3(transform.position) - model.pivot + glm::ivec3(x, y, z);
-                    result[{p.x, p.y, p.z}] = world.assets().materials.info(model.palette[slot])->name;
-                }
+        for (const VoxelRun& run : allRuns(model))
+            for (int x = 0; x < run.length; ++x) {
+                const glm::ivec3 p = glm::ivec3(transform.position) + glm::ivec3(run.x + x, run.y, run.z);
+                result[{p.x, p.y, p.z}] = world.assets().materials.info(model.palette[run.material])->name;
+            }
     }
     return result;
 }
@@ -150,7 +147,7 @@ VX_TEST("vox.import") { // E15
     CHECK(history.perform(world, {"Import house.vox", import.commands, 0, true}).empty());
 
     std::size_t models = 0, materials = 0, disabled = 0, children = 0;
-    world.assets().models.forEach([&](auto, const AssetInfo&, const VoxelModel&) { ++models; });
+    world.assets().models.forEach([&](auto, const AssetInfo& info, const VoxelModel&) { models += info.id != kLooseModel; });
     world.assets().materials.forEach([&](auto, const AssetInfo&, const MaterialAsset&) { ++materials; });
     for (const auto [entity, h] : world.registry().view<const Hierarchy>().each()) children += h.parent == import.root;
     for (const auto [entity, name] : world.registry().view<const Name, const Disabled>().each()) disabled += name.value == "hidden";
@@ -190,7 +187,7 @@ VX_TEST("vox.old_files") { // one model, without a scene and a palette
     const io::VoxImport import = io::importVox(VoxFile(150).model({3, 3, 5}, {{1, 1, 0, 79}, {1, 1, 4, 80}}).bytes.data, "old");
     World world;
     for (const Command& command : import.commands) CHECK(world.apply(command).ok);
-    CHECK(import.objects == 1 && voxelsOf(world, "Object 1").size() == 2);
+    CHECK(import.objects == 1 && voxelsOf(world, "old").size() == 2);
     CHECK(world.registry().get<Transform>(world.find(import.root)).position.y == 2.0f);
 }
 

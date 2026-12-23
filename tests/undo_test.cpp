@@ -9,7 +9,7 @@ namespace {
 struct Fixture {
     World world;
     UndoStack history;
-    Uuid model = addModel(world, {40, 40, 40});
+    Uuid model = addModel(world);
     Uuid entity = addEntity(world, "thing", {Transform{}});
 
     void perform(Edit edit) {
@@ -66,7 +66,7 @@ VX_TEST("undo.a_gesture_is_one_step") {
     CHECK(capture(f.world) == start);
 
     // A stroke: many voxel edits, some over the same cells.
-    for (uint16_t i = 0; i < 30; ++i) f.perform({"Paint", {SetVoxels{f.model, {{i, 0, 0, uint8_t(1 + i % 3), 5}}}}, 9, true});
+    for (int i = 0; i < 30; ++i) f.perform({"Paint", {SetVoxels{f.model, {runAt({i, 0, 0}, 1u + uint32_t(i) % 3, 5)}}}, 9, true});
     CHECK(f.history.stepCount() == 1 && f.history.undoName() == "Paint");
     f.history.undo(f.world);
     CHECK(capture(f.world) == start);
@@ -133,12 +133,11 @@ VX_TEST("undo.knows_whether_there_are_unsaved_changes") {
 
 VX_TEST("undo.memory_is_limited") {
     World world;
-    const Uuid model = addModel(world, {64, 64, 64});
+    const Uuid model = addModel(world);
     UndoStack history(200'000);
     for (int step = 0; step < 100; ++step) {
         SetVoxels noise{model, {}};
-        for (uint16_t i = 0; i < 2000; ++i)
-            noise.runs.push_back({uint16_t(i % 64), uint16_t(i / 64), uint16_t(step % 64), uint8_t(1 + (i + step) % 9)});
+        for (int i = 0; i < 2000; ++i) noise.runs.push_back(runAt({i % 64, i / 64, step % 64}, uint32_t(1 + (i + step) % 9)));
         CHECK(history.perform(world, {"Noise", {noise}, 0, true}).empty());
         CHECK(history.memoryUsed() <= 200'000 || history.stepCount() == 1);
     }

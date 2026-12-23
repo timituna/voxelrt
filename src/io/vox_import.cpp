@@ -266,22 +266,20 @@ Placement placementOf(const ogt_vox_transform& t) {
             yUp(whole(t.m30, t.m31, t.m32))};
 }
 
+// The voxels around the point that the file rotates and positions, turned.
 VoxelModel rotated(const ogt_vox_model& source, const Rotation& rotation) {
     const glm::ivec3 size(source.size_x, source.size_y, source.size_z);
-    const glm::ivec3 center = size / 2; // what the file rotates around and positions
-    const glm::ivec3 a = rotation * (-center), b = rotation * (size - center);
-    const glm::ivec3 lo = glm::min(a, b);
-    VoxelModel model = makeVoxelModel(glm::uvec3(glm::max(a, b) - lo));
-    model.pivot = -lo;
+    const glm::ivec3 center = size / 2;
     // A cell reaches from its corner to the next one; in our space, the lower of the two is the corner.
-    const glm::ivec3 first = glm::min(rotation * (-center), rotation * (1 - center)) - lo;
+    const glm::ivec3 first = glm::min(rotation * (-center), rotation * (1 - center));
+    VoxelModel model;
     std::size_t i = 0;
     for (int z = 0; z < size.z; ++z)
         for (int y = 0; y < size.y; ++y)
             for (int x = 0; x < size.x; ++x, ++i) {
                 if (source.voxel_data[i] == 0) continue;
-                const glm::uvec3 cell(first + rotation * glm::ivec3(x, y, z));
-                model.cells[cellIndex(model, cell.x, cell.y, cell.z)] = source.voxel_data[i];
+                const glm::ivec3 cell = first + rotation * glm::ivec3(x, y, z);
+                model.chunks[chunkOf(cell)].cells[indexInChunk(cell)] = source.voxel_data[i];
             }
     rebuildDerived(model);
     return model;
@@ -337,7 +335,7 @@ VoxImport importVox(std::span<const std::byte> bytes, const std::string& name, u
     std::array<Uuid, gpu::kPaletteSize> materials{};
     struct Imported {
         Uuid id;
-        glm::ivec3 pivot;
+        int lowest = 0;
     };
     std::map<std::pair<uint32_t, std::array<int, 9>>, Imported> models;
     int lowest = std::numeric_limits<int>::max();
@@ -361,10 +359,11 @@ VoxImport importVox(std::span<const std::byte> bytes, const std::string& name, u
                 }
                 model.palette[slot] = materials[slot];
             }
-            imported = {generateUuid(), model.pivot};
+            const std::optional<CellBox> box = solidBounds(model);
+            imported = {generateUuid(), box ? box->lo.y : 0};
             result.commands.push_back(CreateModel{imported.id, models.size() == 1 ? name : std::format("{} {}", name, models.size()), encodeModel(model)});
         }
-        lowest = std::min(lowest, at.position.y - imported.pivot.y);
+        lowest = std::min(lowest, at.position.y + imported.lowest);
 
         CreateEntity entity{generateUuid(),
                             {Name{instance.name && *instance.name ? instance.name : std::format("Object {}", i + 1)},
@@ -373,6 +372,15 @@ VoxImport importVox(std::span<const std::byte> bytes, const std::string& name, u
         entities.push_back(std::move(entity));
     }
     result.objects = entities.size();
+    if (entities.size() == 1) { // no need for a group around a group
+        CreateEntity& only = std::get<CreateEntity>(entities.front());
+        only.id = result.root;
+        only.components[0] = Name{name};
+        only.components[1] = Hierarchy{{}, rootOrder};
+        std::get<Transform>(only.components[2]).position.y -= float(lowest);
+        result.commands.push_back(std::move(entities.front()));
+        return result;
+    }
     // The lowest voxel stands on y = 0, wherever the scene was in the file.
     result.commands.push_back(CreateEntity{result.root, {Name{name}, Hierarchy{{}, rootOrder}, Transform{{0.0f, float(-lowest), 0.0f}, {1.0f, 0.0f, 0.0f, 0.0f}}}});
     for (Command& entity : entities) result.commands.push_back(std::move(entity));

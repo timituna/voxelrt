@@ -4,17 +4,14 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <cstring>
 #include <format>
 
 namespace vx {
 namespace {
 
-using gpu::kBrick;
-using gpu::kEditChunk;
-
 constexpr std::array<uint8_t, 4> kMagic{'V', 'X', 'M', 0x1A};
-constexpr uint32_t kChunkCells = kEditChunk * kEditChunk * kEditChunk;
 
 uint32_t crc32(std::span<const std::byte> bytes) {
     static const std::array<uint32_t, 256> kTable = [] {
@@ -90,22 +87,7 @@ private:
     std::size_t at_ = 0;
 };
 
-bool isChunkEmpty(const VoxelModel& m, glm::uvec3 chunk) {
-    constexpr uint32_t kBricks = kEditChunk / kBrick;
-    for (uint32_t z = 0; z < kBricks; ++z)
-        for (uint32_t y = 0; y < kBricks; ++y)
-            for (uint32_t x = 0; x < kBricks; ++x)
-                if (m.occupancy[brickIndex(m, chunk.x * kBricks + x, chunk.y * kBricks + y, chunk.z * kBricks + z)]) return false;
-    return true;
-}
-
-void encodeChunk(const VoxelModel& m, glm::uvec3 chunk, Writer& out) {
-    std::array<uint8_t, kChunkCells> cells;
-    const glm::uvec3 base = chunk * kEditChunk;
-    for (uint32_t z = 0, at = 0; z < kEditChunk; ++z)
-        for (uint32_t y = 0; y < kEditChunk; ++y, at += kEditChunk)
-            std::memcpy(&cells[at], &m.cells[cellIndex(m, base.x, base.y + y, base.z + z)], kEditChunk);
-
+void encodeCells(const std::array<uint8_t, kChunkCells>& cells, Writer& out) {
     for (uint32_t i = 0; i < kChunkCells;) {
         const uint8_t value = cells[i];
         uint32_t end = i + 1;
@@ -127,8 +109,6 @@ EncodedModel encodeModel(const VoxelModel& m) {
     Writer out;
     for (const uint8_t c : kMagic) out.u8(c);
     out.u32(kModelFormatVersion);
-    for (int axis = 0; axis < 3; ++axis) out.u32(m.dims[axis]);
-    for (int axis = 0; axis < 3; ++axis) out.u32(static_cast<uint32_t>(m.pivot[axis]));
 
     const auto used = std::count_if(m.palette.begin() + 1, m.palette.end(), [](Uuid id) { return !id.isNull(); });
     out.u32(static_cast<uint32_t>(used));
@@ -138,24 +118,100 @@ EncodedModel encodeModel(const VoxelModel& m) {
         out.u64(m.palette[slot].hi);
         out.u64(m.palette[slot].lo);
     }
-
-    const std::size_t countAt = out.bytes.size();
-    out.u32(0);
-    uint32_t count = 0;
-    const glm::uvec3 chunks = m.capacity / kEditChunk;
-    for (uint32_t z = 0; z < chunks.z; ++z)
-        for (uint32_t y = 0; y < chunks.y; ++y)
-            for (uint32_t x = 0; x < chunks.x; ++x) {
-                if (isChunkEmpty(m, {x, y, z})) continue;
-                out.u16(x), out.u16(y), out.u16(z);
-                encodeChunk(m, {x, y, z}, out);
-                ++count;
-            }
-    out.patchU32(countAt, count);
+    out.u32(static_cast<uint32_t>(m.chunks.size()));
+    for (const auto& [coord, chunk] : m.chunks) {
+        for (const int c : {coord.x, coord.y, coord.z}) out.u16(static_cast<uint32_t>(c) & 0xFFFFu);
+        encodeCells(chunk.cells, out);
+    }
     out.u32(crc32(out.bytes));
     out.bytes.shrink_to_fit(); // undo steps keep these for a long time
     return std::make_shared<const std::vector<std::byte>>(std::move(out.bytes));
 }
+
+namespace {
+
+// Reads kChunkCells cells. f(first, length, value) gets every run that is not air; false = damaged.
+template <class F> bool readCells(Reader& in, F&& f) {
+    for (uint32_t at = 0; at < kChunkCells;) {
+        const uint32_t length = in.varint(), value = in.u8();
+        if (!in.ok || length == 0 || length > kChunkCells - at) return false;
+        if (value != 0) f(at, length, static_cast<uint8_t>(value));
+        at += length;
+    }
+    return true;
+}
+
+std::string readPalette(Reader& in, VoxelModel& m) {
+    const uint32_t used = in.u32();
+    for (uint32_t i = 0, last = 0; i < used; ++i) {
+        const uint32_t slot = in.u8();
+        const uint64_t hi = in.u64();
+        if (slot <= last || !in.ok) return "damaged palette";
+        m.palette[slot] = {hi, in.u64()};
+        last = slot;
+    }
+    return {};
+}
+
+std::string readChunks(Reader& in, VoxelModel& m) {
+    const uint32_t count = in.u32();
+    const auto coordinate = [&] { return int(static_cast<int16_t>(static_cast<uint16_t>(in.u16()))); };
+    for (uint32_t i = 0; i < count; ++i) {
+        const int x = coordinate(), y = coordinate(), z = coordinate();
+        const ChunkCoord coord{x, y, z};
+        if (!in.ok || !isInReach(firstCell(coord)) || (!m.chunks.empty() && !(m.chunks.rbegin()->first < coord))) return "damaged chunk list";
+        Chunk& chunk = m.chunks[coord];
+        const bool ok = readCells(in, [&](uint32_t at, uint32_t length, uint8_t value) { std::memset(&chunk.cells[at], value, length); });
+        if (!ok) return "damaged voxels";
+        refreshDerived(chunk);
+        if (chunk.solid == 0) return "damaged voxels"; // empty chunks are never written
+        for (const uint8_t cell : chunk.cells) ++m.usage[cell];
+    }
+    m.usage[0] = 0;
+    return {};
+}
+
+// Version 1: models had a size, their cells began at (0, 0, 0), and `pivot` was the cell at the entity's position.
+std::string readVersion1(Reader& in, VoxelModel& m) {
+    constexpr uint32_t kMostCells = 512; // per axis
+    glm::uvec3 dims;
+    glm::ivec3 pivot;
+    for (int axis = 0; axis < 3; ++axis) dims[axis] = in.u32();
+    for (int axis = 0; axis < 3; ++axis) pivot[axis] = static_cast<int32_t>(in.u32());
+    for (int axis = 0; axis < 3; ++axis) {
+        if (dims[axis] < 1 || dims[axis] > kMostCells) return "impossible size";
+        if (std::abs(int64_t(pivot[axis])) > kReach - int(kMostCells)) return "impossible pivot";
+    }
+    if (std::string error = readPalette(in, m); !error.empty()) return error;
+
+    std::vector<VoxelRun> runs;
+    const glm::uvec3 chunks = (dims + gpu::kChunk - 1u) / gpu::kChunk;
+    const uint32_t count = in.u32();
+    for (uint32_t i = 0, next = 0; i < count; ++i) {
+        const uint32_t x = in.u16(), y = in.u16(), z = in.u16();
+        const uint32_t order = x + chunks.x * (y + chunks.y * z);
+        if (!in.ok || x >= chunks.x || y >= chunks.y || z >= chunks.z || order < next) return "damaged chunk list";
+        next = order + 1;
+        const glm::uvec3 base = glm::uvec3(x, y, z) * gpu::kChunk;
+        bool inside = true;
+        const bool ok = readCells(in, [&](uint32_t at, uint32_t length, uint8_t value) {
+            for (const uint32_t end = at + length; at < end;) { // row by row
+                const glm::uvec3 cell = base + glm::uvec3(at % gpu::kChunk, at / gpu::kChunk % gpu::kChunk, at / (gpu::kChunk * gpu::kChunk));
+                const uint32_t part = std::min(end - at, gpu::kChunk - at % gpu::kChunk);
+                inside &= cell.x + part <= dims.x && cell.y < dims.y && cell.z < dims.z;
+                runs.push_back(runAt(glm::ivec3(cell) - pivot, value, int(part)));
+                at += part;
+            }
+        });
+        if (!ok) return "damaged voxels";
+        if (!inside) return "voxels outside the model";
+    }
+    applySetVoxels(m, runs);
+    m.dirtyChunks.clear();
+    return {};
+}
+
+} // namespace
 
 std::optional<VoxelModel> decodeModel(std::span<const std::byte> bytes, std::string& error) {
     const auto fail = [&](std::string why) {
@@ -169,59 +225,18 @@ std::optional<VoxelModel> decodeModel(std::span<const std::byte> bytes, std::str
     if (version > kModelFormatVersion)
         return fail(std::format("written by a newer version of this program (format {}, this one reads up to {})", version, kModelFormatVersion));
     if (version == 0) return fail("damaged header");
-    // Older versions are upgraded here, once there are any.
-
     if (bytes.size() < 8 || Reader(bytes.last(4)).u32() != crc32(bytes.first(bytes.size() - 4)))
         return fail("damaged or incomplete: the checksum does not match");
 
-    glm::uvec3 dims;
-    glm::ivec3 pivot;
-    for (int axis = 0; axis < 3; ++axis) dims[axis] = in.u32();
-    for (int axis = 0; axis < 3; ++axis) pivot[axis] = static_cast<int32_t>(in.u32());
-    for (int axis = 0; axis < 3; ++axis) {
-        if (dims[axis] < 1 || dims[axis] > kMaxModelDim) return fail("impossible size");
-        if (pivot[axis] < -(1 << 20) || pivot[axis] > (1 << 20)) return fail("impossible pivot");
+    VoxelModel m;
+    std::string problem;
+    if (version == 1) problem = readVersion1(in, m);
+    else {
+        problem = readPalette(in, m);
+        if (problem.empty()) problem = readChunks(in, m);
     }
-    VoxelModel m = makeVoxelModel(dims);
-    m.pivot = pivot;
-
-    const uint32_t used = in.u32();
-    for (uint32_t i = 0, last = 0; i < used; ++i) {
-        const uint32_t slot = in.u8();
-        const uint64_t hi = in.u64();
-        if (slot <= last || !in.ok) return fail("damaged palette");
-        m.palette[slot] = {hi, in.u64()};
-        last = slot;
-    }
-
-    const glm::uvec3 chunks = m.capacity / kEditChunk;
-    const uint32_t count = in.u32();
-    for (uint32_t i = 0, next = 0; i < count; ++i) {
-        const uint32_t x = in.u16(), y = in.u16(), z = in.u16();
-        const uint32_t order = x + chunks.x * (y + chunks.y * z);
-        if (!in.ok || x >= chunks.x || y >= chunks.y || z >= chunks.z || order < next) return fail("damaged chunk list");
-        next = order + 1;
-        const glm::uvec3 base = glm::uvec3(x, y, z) * kEditChunk;
-        const glm::uvec3 inside = glm::min(m.dims - base, glm::uvec3(kEditChunk)); // cells that belong to the model
-        for (uint32_t at = 0; at < kChunkCells;) {
-            const uint32_t length = in.varint(), value = in.u8();
-            if (!in.ok || length == 0 || length > kChunkCells - at) return fail("damaged voxels");
-            if (value != 0) {
-                for (uint32_t end = at + length; at < end;) { // row by row
-                    const uint32_t cx = at % kEditChunk, cy = at / kEditChunk % kEditChunk, cz = at / (kEditChunk * kEditChunk);
-                    const uint32_t part = std::min(end - at, kEditChunk - cx);
-                    if (cx + part > inside.x || cy >= inside.y || cz >= inside.z) return fail("voxels outside the model");
-                    std::memset(&m.cells[cellIndex(m, base.x + cx, base.y + cy, base.z + cz)], int(value), part);
-                    at += part;
-                }
-                m.usage[value] += length;
-            } else {
-                at += length;
-            }
-        }
-    }
+    if (!problem.empty()) return fail(std::move(problem));
     if (!in.ok || in.position() + 4 != bytes.size()) return fail("damaged or incomplete");
-    rebuildOccupancy(m);
     return m;
 }
 

@@ -35,28 +35,30 @@ void createMaterial(const PanelContext& c) {
 void drawList(const PanelContext& c) {
     AssetList list(c, "materials");
     const AssetTable<MaterialAsset>& materials = c.world.assets().materials;
-    std::map<Uuid, std::set<Uuid>> users; // material -> models
-    c.world.assets().models.forEach([&](AssetHandle<VoxelModel>, const AssetInfo& info, const VoxelModel& model) {
-        for (uint32_t slot = 1; slot < gpu::kPaletteSize; ++slot)
-            if (!model.palette[slot].isNull()) users[model.palette[slot]].insert(info.id);
+    std::map<Uuid, std::size_t> voxels; // by material
+    c.world.assets().models.forEach([&](AssetHandle<VoxelModel>, const AssetInfo&, const VoxelModel& model) {
+        for (std::size_t slot = 1; slot < gpu::kPaletteSize; ++slot) voxels[model.palette[slot]] += model.usage[slot];
     });
     materials.forEach([&](AssetHandle<MaterialAsset>, const AssetInfo& info, const MaterialAsset& material) {
-        const std::size_t count = users[info.id].size();
-        const std::string details = count == 0 ? "" : std::format("{} {}", count, count == 1 ? "model" : "models");
+        const std::size_t count = voxels[info.id];
+        const std::string details = count == 0 ? "" : std::format("{} {}", count, count == 1 ? "voxel" : "voxels");
         if (list.row({.id = info.id, .name = info.name, .details = details, .current = c.state.tools.material == info.id, .swatch = &material.albedo}))
             c.state.tools.material = info.id;
         if (list.beginMenu()) {
             c.state.tools.material = info.id;
             if (ImGui::MenuItem("Duplicate")) {
-                const Creation copy = duplicateMaterial(c.world, info.id);
-                c.act("Duplicate " + quoted(info.name), copy.commands);
-                c.state.tools.material = copy.id;
+                const Plan copy = duplicateMaterial(c.world, info.id);
+                c.act("Duplicate " + quoted(info.name), copy);
+                c.state.tools.material = copy.created;
             }
             if (ImGui::MenuItem("Rename")) list.startRename(info.id, info.name);
             ImGui::Separator();
             if (ImGui::MenuItem("Delete", nullptr, false, info.id != kDefaultMaterial)) {
                 if (count == 0) c.act("Delete " + quoted(info.name), deleteMaterial(c.world, info.id));
-                else c.state.deleteAsset = {true, info.id};
+                else {
+                    c.state.materialToDelete = info.id;
+                    c.state.openDeleteMaterial = true;
+                }
             }
             ImGui::EndPopup();
         }
@@ -64,31 +66,19 @@ void drawList(const PanelContext& c) {
     });
 }
 
-// Only offered where it makes a difference.
+// Only offered where it makes a difference: for the selected voxels, or for all of the selected group.
 void drawMakeUnique(const PanelContext& c, Uuid material) {
-    const std::optional<PlacedModel> selected = placedModel(c.world, c.state.selection);
-    if (!selected || slotOf(*selected->model, material) == 0) return;
-    const std::string modelName = quoted(c.world.assets().models.info(selected->id)->name);
-
-    const float width = ImGui::GetContentRegionAvail().x;
-    if (ImGui::Button("Make unique for this model", {width, 0})) {
-        const Creation copy = makeMaterialUnique(c.world, selected->id, material);
-        c.act("Make material unique", copy.commands);
-        c.state.tools.material = copy.id;
+    const VoxelSelection& selected = c.state.tools.selected;
+    const bool some = hasSelectedVoxels(c.state);
+    const std::optional<PlacedVoxels> placed = placedVoxels(c.world, some ? selected.entity : c.state.selection);
+    if (!placed) return;
+    const uint32_t slot = slotOf(*placed->voxels, material);
+    if (slot == 0 || placed->voxels->usage[slot] == 0) return;
+    if (ImGui::Button(some ? "Make unique for the selected voxels" : "Make unique for the selected group", {-FLT_MIN, 0})) {
+        const Plan plan = some ? makeMaterialUnique(c.world, selected, material) : makeMaterialUnique(c.world, c.state.selection, material);
+        if (c.act("Make material unique", plan)) c.state.tools.material = plan.created;
     }
-    helpTooltip(("Gives " + modelName + " a copy of this material. Other models keep the original.").c_str());
-
-    const std::optional<VoxelRef>& clicked = c.state.tools.clicked;
-    if (!clicked || clicked->entity != c.state.selection || !isInside(*selected->model, clicked->cell)) return;
-    const uint8_t slot = cellAt(*selected->model, uint32_t(clicked->cell.x), uint32_t(clicked->cell.y), uint32_t(clicked->cell.z));
-    if (slot == 0 || selected->model->palette[slot] != material) return;
-    if (ImGui::Button("Make unique for the clicked voxel", {width, 0})) {
-        if (const std::optional<Creation> copy = makeMaterialUnique(c.world, selected->id, clicked->cell)) {
-            c.act("Make material unique", copy->commands);
-            c.state.tools.material = copy->id;
-        } else c.notify("The palette of this model is full: it already uses 255 materials.", Notice::Fix::RemoveUnusedSlots, selected->id);
-    }
-    helpTooltip("Gives the outlined voxel a copy of this material. Use Paint to give it to more voxels.");
+    helpTooltip("Gives them a copy of this material. All other voxels keep the original.");
 }
 
 } // namespace
@@ -98,8 +88,8 @@ void drawMaterialsPanel(const PanelContext& c) {
     if (ImGui::Button("New material")) createMaterial(c);
     ImGui::SameLine();
     ImGui::TextDisabled("(?)");
-    helpTooltip("Click a material to use it with Place and Paint. A change is seen on every voxel that uses the material, "
-                "in all models. Right-click for more.");
+    helpTooltip("Click a material to use it with Place, Paint and Box fill. A change is seen on every voxel that has the "
+                "material. Right-click for more.");
     const float editorHeight = ImGui::GetFrameHeightWithSpacing() * 10.5f;
     const float listHeight = std::max(ImGui::GetFrameHeightWithSpacing() * 4.0f, ImGui::GetContentRegionAvail().y - editorHeight);
     if (ImGui::BeginChild("list", {0.0f, listHeight}, ImGuiChildFlags_Borders)) drawList(c);
@@ -120,6 +110,26 @@ void drawMaterialsPanel(const PanelContext& c) {
     drawMakeUnique(c, id);
     ImGui::PopID();
     ImGui::End();
+}
+
+void drawDeleteMaterialDialog(const PanelContext& c) {
+    if (!beginDialog("Delete material", c.state.openDeleteMaterial)) return;
+    const Uuid id = c.state.materialToDelete;
+    const AssetInfo* info = c.world.assets().materials.info(id);
+    if (!info) {
+        ImGui::CloseCurrentPopup();
+        return ImGui::EndPopup();
+    }
+    ImGui::Text("Some voxels have the material %s.", quoted(info->name).c_str());
+    ImGui::TextUnformatted("They will get the Default material instead.");
+    ImGui::Spacing();
+    if (ImGui::Button("Delete")) {
+        c.act("Delete " + quoted(info->name), deleteMaterial(c.world, id));
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Cancel") || escapePressed()) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
 }
 
 } // namespace vx::editor

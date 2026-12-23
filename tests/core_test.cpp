@@ -1,12 +1,15 @@
 // The world model: commands and their inverses, reflection, assets, hierarchy (design 5).
 #include "world_state.h"
 
+#include "core/cell_set.h"
 #include "core/raycast.h"
 #include "core/reflect.h"
 #include "core/systems.h"
 
 #include <concepts>
 #include <limits>
+#include <set>
+#include <tuple>
 
 using namespace vx;
 using namespace vxtest;
@@ -74,14 +77,14 @@ VX_TEST("core.uuid_text_round_trip") {
 VX_TEST("core.asset_handles_are_generational") {
     AssetTable<VoxelModel> assets;
     const Uuid id = generateUuid();
-    const auto first = assets.create(makeVoxelModel({4, 4, 4}), {.id = id, .name = "first"});
+    const auto first = assets.create(VoxelModel{}, {.id = id, .name = "first"});
     CHECK(assets.find(id) == first && assets.count() == 1);
     CHECK(throwsInvalid([&] { assets.create({}, {.id = id, .name = "twice"}); }));
     assets.destroy(first);
     CHECK(assets.get(first) == nullptr);
     CHECK(assets.info(first) == nullptr);
     CHECK(!assets.find(id).isValid());
-    const auto second = assets.create(makeVoxelModel({4, 4, 4}), {.id = generateUuid(), .name = "second"});
+    const auto second = assets.create(VoxelModel{}, {.id = generateUuid(), .name = "second"});
     CHECK(second.index == first.index); // slot reused, old handle still stale
     CHECK(assets.get(first) == nullptr);
     CHECK(assets.get(second) != nullptr);
@@ -90,7 +93,7 @@ VX_TEST("core.asset_handles_are_generational") {
 
 VX_TEST("core.create_destroy_round_trip") {
     World world;
-    const Uuid model = addModel(world, {32, 32, 32});
+    const Uuid model = addModel(world);
     checkRoundTrip(world, CreateEntity{generateUuid(), {Name{"lamp"}, Transform{}, PointLight{}, VoxelModelRef{model}}});
 
     const Uuid everything = addEntity(world, "everything",
@@ -158,31 +161,40 @@ VX_TEST("core.invalid_entity_commands_change_nothing") {
 
 // ---- voxels ----------------------------------------------------------------------------------------
 
+namespace {
+std::vector<VoxelRun> randomRuns(std::mt19937& rng, int count, uint32_t slots) { // on both sides of zero
+    std::vector<VoxelRun> runs;
+    for (int i = 0; i < count; ++i) {
+        const glm::ivec3 cell(int(rng() % 90) - 50, int(rng() % 70) - 35, int(rng() % 100) - 40);
+        runs.push_back(runAt(cell, uint32_t(rng() % slots), 1 + int(rng() % 40)));
+    }
+    return runs;
+}
+} // namespace
+
 VX_TEST("core.set_voxels_round_trip") {
     World world;
-    const Uuid id = addModel(world, {40, 33, 50});
-    CHECK(modelOf(world, id).capacity == glm::uvec3(64, 64, 64));
+    const Uuid id = addModel(world);
     std::mt19937 rng(7);
-    const auto randomRuns = [&](int count) {
-        std::vector<VoxelRun> runs;
-        for (int i = 0; i < count; ++i) {
-            const auto x = uint16_t(rng() % 40);
-            runs.push_back({x, uint16_t(rng() % 33), uint16_t(rng() % 50), uint8_t(rng() % 256), uint16_t(1 + rng() % (40u - x))});
-        }
-        return runs;
-    };
-    mustApply(world, SetVoxels{id, randomRuns(1000)});
-    checkRoundTrip(world, SetVoxels{id, randomRuns(1000)});
-    checkRoundTrip(world, SetVoxels{id, {{1, 2, 3, 4}, {1, 2, 3, 0}, {1, 2, 3, 201}}}); // one cell several times
-    CHECK(cellAt(modelOf(world, id), 1, 2, 3) == 201);
+    mustApply(world, SetVoxels{id, randomRuns(rng, 1000, 256)});
+    checkRoundTrip(world, SetVoxels{id, randomRuns(rng, 1000, 256)});
+    checkRoundTrip(world, SetVoxels{id, {{-1, 2, 3, 4}, {-1, 2, 3, 0}, {-1, 2, 3, 201}}}); // one cell several times
+    CHECK(cellAt(modelOf(world, id), {-1, 2, 3}) == 201);
+
+    // Anywhere in reach, and gone again without a trace.
+    const Uuid far = addModel(world);
+    checkRoundTrip(world, SetVoxels{far, {runAt({-kReach, -kReach, -kReach}, 1), runAt({0, kReach - 1, kReach - 1}, 2, kReach)}});
+    CHECK(modelOf(world, far).chunks.size() == 1 + kReach / 32);
+    mustApply(world, SetVoxels{far, {runAt({-kReach, -kReach, -kReach}, 0), runAt({0, kReach - 1, kReach - 1}, 0, kReach)}});
+    CHECK(modelOf(world, far).chunks.empty());
 }
 
 VX_TEST("core.large_strokes_have_small_inverses") { // runs, not single voxels (design v2 5.2)
     World world;
-    const Uuid id = addModel(world, {512, 16, 16});
+    const Uuid id = addModel(world);
     std::vector<VoxelRun> runs;
-    for (uint16_t y = 0; y < 16; ++y)
-        for (uint16_t z = 0; z < 16; ++z) runs.push_back({0, y, z, 1, 512});
+    for (int y = 0; y < 16; ++y)
+        for (int z = 0; z < 16; ++z) runs.push_back(runAt({-100, y, z}, 1, 512));
     const ApplyResult result = mustApply(world, SetVoxels{id, runs});
     CHECK(countSolidCells(modelOf(world, id)) == 512 * 16 * 16);
     CHECK(std::get<SetVoxels>(result.inverse).runs.size() == 256);
@@ -190,76 +202,68 @@ VX_TEST("core.large_strokes_have_small_inverses") { // runs, not single voxels (
 
 VX_TEST("core.set_voxels_marks_exactly_the_touched_chunks") {
     World world;
-    const Uuid id = addModel(world, {128, 128, 128});
+    const Uuid id = addModel(world);
     const auto dirty = [&] { return world.takeDirtyChunks(world.assets().models.find(id)); };
     dirty();
-    mustApply(world, SetVoxels{id, {{0, 0, 0, 1}, {31, 31, 31, 1}, {32, 0, 0, 1}, {127, 127, 127, 2}, {0, 0, 1, 1}}});
-    CHECK((dirty() == std::vector<ChunkCoord>{{0, 0, 0}, {1, 0, 0}, {3, 3, 3}}));
+    mustApply(world, SetVoxels{id, {{0, 0, 0, 1}, {31, 31, 31, 1}, {32, 0, 0, 1}, {127, 127, 127, 2}, {0, 0, 1, 1}, {-1, 0, 0, 1}}});
+    CHECK((dirty() == std::vector<ChunkCoord>{{-1, 0, 0}, {0, 0, 0}, {1, 0, 0}, {3, 3, 3}}));
     CHECK(dirty().empty());
     mustApply(world, SetVoxels{id, {{0, 0, 0, 1}}}); // no change, nothing to upload
     CHECK(dirty().empty());
+    mustApply(world, SetVoxels{id, {{-1, 0, 0, 0}}}); // the chunk is gone, which is a change as well
+    CHECK((dirty() == std::vector<ChunkCoord>{{-1, 0, 0}}));
 }
 
 VX_TEST("core.invalid_voxel_commands_change_nothing") {
     World world;
-    const Uuid id = addModel(world, {40, 40, 40}); // capacity 64: 40..63 is allocated but out of bounds
+    const Uuid id = addModel(world);
     const Uuid missing = generateUuid();
     mustApply(world, CreateModel{missing, "lost file", nullptr});
     world.takeDirtyChunks(world.assets().models.find(id));
-    checkRejected(world, SetVoxels{id, {{1, 1, 1, 3}, {40, 0, 0, 1}}});
-    checkRejected(world, SetVoxels{id, {{1, 1, 1, 3}, {30, 0, 0, 1, 11}}});
+    checkRejected(world, SetVoxels{id, {{1, 1, 1, 3}, {kReach, 0, 0, 1}}});
+    checkRejected(world, SetVoxels{id, {{1, 1, 1, 3}, {0, -kReach - 1, 0, 1}}});
+    checkRejected(world, SetVoxels{id, {{1, 1, 1, 3}, {kReach - 10, 0, 0, 1, 11}}});
     checkRejected(world, SetVoxels{id, {{1, 1, 1, 3, 0}}});
     checkRejected(world, SetVoxels{generateUuid(), {}});
     checkRejected(world, SetVoxels{missing, {{0, 0, 0, 1}}});
-    checkRejected(world, ResizeModel{.model = id, .dims = {0, 4, 4}});
-    checkRejected(world, ResizeModel{.model = id, .dims = {4, 4, kMaxModelDim + 1}});
-    checkRejected(world, ResizeModel{.model = id, .dims = {8, 8, 8}, .offset = {}, .restored = {{6, 0, 0, 1, 4}}});
-    checkRejected(world, ResizeModel{.model = generateUuid(), .dims = {8, 8, 8}});
     CHECK(world.takeDirtyChunks(world.assets().models.find(id)).empty());
 }
 
-VX_TEST("core.resize_model_round_trip") {
-    // Shrink, grow within the capacity, grow beyond it, and mixed axes; growing at either side.
-    for (const glm::ivec3 offset : {glm::ivec3(0), {5, 0, 12}, {-7, 3, -40}, {100, 0, 0}}) {
-        for (const glm::uvec3 dims : {glm::uvec3{17, 9, 21}, {60, 64, 50}, {70, 40, 40}, {10, 100, 45}, {1, 1, 1}}) {
-            World world;
-            const Uuid id = addModel(world, {40, 40, 40});
-            std::mt19937 rng(11);
-            std::vector<VoxelRun> runs;
-            for (int i = 0; i < 20000; ++i)
-                runs.push_back({uint16_t(rng() % 40), uint16_t(rng() % 40), uint16_t(rng() % 40), uint8_t(rng() % 16)});
-            mustApply(world, SetVoxels{id, runs});
-            const VoxelModel before = modelOf(world, id);
-            checkRoundTrip(world, ResizeModel{.model = id, .dims = dims, .offset = offset});
-            const VoxelModel& after = modelOf(world, id);
-            CHECK(after.dims == dims);
-            CHECK(after.pivot - before.pivot == offset); // so that nothing moves in the world
-            for (int z = 0; z < int(dims.z); ++z)
-                for (int y = 0; y < int(dims.y); ++y)
-                    for (int x = 0; x < int(dims.x); ++x) {
-                        const glm::ivec3 old = glm::ivec3(x, y, z) - offset;
-                        const uint8_t expected = isInside(before, old) ? cellAt(before, uint32_t(old.x), uint32_t(old.y), uint32_t(old.z)) : uint8_t{0};
-                        CHECK(cellAt(after, uint32_t(x), uint32_t(y), uint32_t(z)) == expected);
-                    }
-        }
-    }
+VX_TEST("core.loose_voxels_are_always_there") { // ADR-0032
+    World world;
+    CHECK(world.find(kLooseVoxels) != entt::null && world.assets().models.get(kLooseModel));
+    CHECK(gridOrigin(world.registry(), world.find(kLooseVoxels)) == glm::ivec3(0));
+    checkRoundTrip(world, SetVoxels{kLooseModel, {{-5, 0, 7, 1, 20}}});
+    checkRoundTrip(world, CreateModel{kLooseModel, "loaded", encodeModel(solidBox({3, 3, 3}))}); // replaces them
+    CHECK(countSolidCells(modelOf(world, kLooseModel)) == 27);
+    checkRoundTrip(world, SetComponent{kLooseVoxels, Disabled{}}); // hiding them is all that can be done
+    const Uuid other = addEntity(world, "other");
+    checkRejected(world, DestroyEntity{kLooseVoxels});
+    checkRejected(world, DestroyModel{kLooseModel});
+    checkRejected(world, SetComponent{kLooseVoxels, Transform{}});
+    checkRejected(world, SetComponent{kLooseVoxels, Name{"mine"}});
+    checkRejected(world, SetComponent{kLooseVoxels, Hierarchy{other, 0}});
+    checkRejected(world, RemoveComponent{kLooseVoxels, componentIndex<VoxelModelRef>()});
+    checkRejected(world, SetComponent{other, Hierarchy{kLooseVoxels, 0}});
+    checkRejected(world, SetComponent{other, VoxelModelRef{kLooseModel}});
 }
 
 VX_TEST("core.raycast_finds_the_first_voxel") {
-    VoxelModel model = makeVoxelModel({40, 33, 50});
+    VoxelModel model;
     std::mt19937 rng(5);
     std::vector<VoxelRun> runs;
-    for (int i = 0; i < 300; ++i) runs.push_back({uint16_t(rng() % 40), uint16_t(rng() % 33), uint16_t(rng() % 50), 1});
+    for (int i = 0; i < 300; ++i) runs.push_back(runAt({int(rng() % 40) - 20, int(rng() % 33) - 10, int(rng() % 50) - 25}, 1));
+    runs.push_back(runAt({1500, 3, 3}, 1)); // far away: empty space in between must not cost correctness
     applySetVoxels(model, runs);
     const auto uniform = [&](float lo, float hi) { return lo + (hi - lo) * float(rng() % 10000) / 10000.0f; };
     int hits = 0;
     for (int i = 0; i < 500; ++i) {
-        const glm::vec3 origin(uniform(-30, 70), uniform(-30, 60), uniform(-30, 80)), target(uniform(0, 40), uniform(0, 33), uniform(0, 50));
+        const glm::vec3 origin(uniform(-50, 50), uniform(-40, 50), uniform(-55, 55)), target(uniform(-20, 20), uniform(-10, 23), uniform(-25, 25));
         const Ray ray{origin, glm::normalize(target - origin)};
         std::optional<glm::ivec3> expected; // by brute force: march in tiny steps
-        for (float t = 0.0f; t < 130.0f && !expected; t += 0.01f) {
+        for (float t = 0.0f; t < 170.0f && !expected; t += 0.01f) {
             const glm::ivec3 cell(glm::floor(ray.origin + ray.direction * t));
-            if (isInside(model, cell) && cellAt(model, uint32_t(cell.x), uint32_t(cell.y), uint32_t(cell.z))) expected = cell;
+            if (cellAt(model, cell) != 0) expected = cell;
         }
         const std::optional<VoxelHit> hit = raycast(model, ray);
         if (!hit && !expected) continue;
@@ -274,9 +278,90 @@ VX_TEST("core.raycast_finds_the_first_voxel") {
         CHECK(glm::dot(glm::vec3(hit->normal), ray.direction) <= 0.0f);
     }
     CHECK(hits > 100);
-    CHECK(!raycast(model, {{-5, -5, -5}, {-1, 0, 0}}));
-    CHECK(!raycast(makeVoxelModel({4, 4, 4}), {{-5, 2, 2}, {1, 0, 0}}));
+    const auto far = raycast(model, {{100.0f, 3.5f, 3.5f}, {1, 0, 0}});
+    CHECK(far && far->cell == glm::ivec3(1500, 3, 3) && far->normal == glm::ivec3(-1, 0, 0) && std::abs(far->distance - 1400.0f) < 0.01f);
+    CHECK(!raycast(model, {{-60, -5, -5}, {-1, 0, 0}}));
+    CHECK(!raycast(VoxelModel{}, {{-5, 2, 2}, {1, 0, 0}}));
     CHECK(!raycast(model, {{100, 5, 5}, {0, 1, 0}})); // parallel to the box, beside it
+}
+
+// ---- sets of cells -----------------------------------------------------------------------------------
+
+VX_TEST("core.cell_sets") {
+    std::mt19937 rng(21);
+    const auto less = [](glm::ivec3 a, glm::ivec3 b) { return std::tie(a.z, a.y, a.x) < std::tie(b.z, b.y, b.x); };
+    using Reference = std::set<glm::ivec3, decltype(less)>;
+    CellSet sets[2];
+    Reference references[2]{Reference(less), Reference(less)};
+    for (int k = 0; k < 2; ++k)
+        for (int i = 0; i < 400; ++i) {
+            const glm::ivec3 cell(int(rng() % 80) - 40, int(rng() % 40) - 20, int(rng() % 80) - 40);
+            const int length = 1 + int(rng() % 40);
+            sets[k].add(cell, length);
+            for (int x = 0; x < length; ++x) references[k].insert(cell + glm::ivec3(x, 0, 0));
+        }
+    const auto agree = [&](const CellSet& set, const Reference& reference) {
+        CHECK(set.count() == reference.size() && set.empty() == reference.empty());
+        std::size_t covered = 0;
+        set.forEachRun([&](glm::ivec3 first, int length) {
+            for (int x = 0; x < length; ++x) CHECK(reference.contains(first + glm::ivec3(x, 0, 0)));
+            covered += std::size_t(length);
+        });
+        CHECK(covered == reference.size());
+        if (reference.empty()) {
+            CHECK(!set.bounds());
+            return;
+        }
+        glm::ivec3 lo(9999), hi(-9999);
+        for (const glm::ivec3 cell : reference) {
+            lo = glm::min(lo, cell);
+            hi = glm::max(hi, cell + 1);
+        }
+        CHECK((set.bounds() == CellBox{lo, hi}));
+    };
+    agree(sets[0], references[0]);
+
+    CellSet both = sets[0], without = sets[0];
+    both.add(sets[1]);
+    without.remove(sets[1]);
+    Reference all = references[0], rest(less), moved(less);
+    all.insert(references[1].begin(), references[1].end());
+    for (const glm::ivec3 cell : references[0])
+        if (!references[1].contains(cell)) rest.insert(cell);
+    agree(both, all);
+    agree(without, rest);
+    const glm::ivec3 offset(-37, 5, 64);
+    for (const glm::ivec3 cell : references[0]) moved.insert(cell + offset);
+    agree(sets[0].movedBy(offset), moved);
+    CHECK(sets[0].movedBy(offset).movedBy(-offset) == sets[0]);
+    CellSet none = sets[0];
+    none.remove(sets[0]);
+    agree(none, Reference(less));
+}
+
+VX_TEST("core.finding_cells") {
+    VoxelModel model;
+    fillBox(model, {-40, 0, -40}, {40, 1, 40}, 1); // a floor over several chunks
+    fillBox(model, {-3, 1, -3}, {3, 9, 3}, 2);     // a tower on it
+    fillBox(model, {20, 3, 20}, {24, 5, 24}, 2);   // something of the same material that touches nothing
+    model.palette[1] = generateUuid();
+    CHECK(solidCells(model, {{-1000, 1, -1000}, {1000, 1000, 1000}}).count() == 6 * 6 * 8 + 4 * 4 * 2);
+    CHECK((solidCells(model, {{-10, -5, -10}, {10, 3, 10}}).bounds() == CellBox{{-10, 0, -10}, {10, 3, 10}}));
+    CHECK(solidCells(model, {{0, 50, 0}, {10, 60, 10}}).empty());
+    CHECK(connectedCells(model, {0, 5, 0}, true).count() == 6 * 6 * 8);
+    CHECK(connectedCells(model, {0, 5, 0}, false).count() == 6 * 6 * 8 + 80 * 80);
+    CHECK(connectedCells(model, {-40, 0, 39}, true).count() == 80 * 80);
+    CHECK(connectedCells(model, {0, 20, 0}, true).empty());
+    CHECK(cellsWithSlot(model, 2).count() == 6 * 6 * 8 + 4 * 4 * 2);
+
+    std::size_t cells = 0; // the contents of a set, wherever something is
+    CellSet asked;
+    for (int y = -2; y < 4; ++y) asked.add({-10, y, 0}, 20);
+    for (const VoxelRun& run : runsIn(model, asked)) {
+        for (int x = 0; x < run.length; ++x) CHECK(cellAt(model, {run.x + x, run.y, run.z}) == run.material && run.material != 0);
+        cells += run.length;
+    }
+    CHECK(cells == 20 + 3 * 6);
 }
 
 // ---- assets ----------------------------------------------------------------------------------------
@@ -284,8 +369,7 @@ VX_TEST("core.raycast_finds_the_first_voxel") {
 VX_TEST("core.asset_commands_round_trip") {
     World world;
     const Uuid red = addMaterial(world, "Red", {.albedo = {1, 0, 0}});
-    VoxelModel model = makeVoxelModel({30, 20, 10});
-    model.pivot = {-4, 5, 60};
+    VoxelModel model;
     model.palette[3] = red;
     applySetVoxels(model, std::vector<VoxelRun>{{0, 0, 0, 3, 30}});
     checkRoundTrip(world, CreateModel{generateUuid(), "Box", encodeModel(model)});
@@ -306,7 +390,7 @@ VX_TEST("core.asset_commands_round_trip") {
 VX_TEST("core.invalid_asset_commands_change_nothing") {
     World world;
     const Uuid material = addMaterial(world, "Red");
-    VoxelModel voxels = makeVoxelModel({8, 8, 8});
+    VoxelModel voxels;
     voxels.palette[1] = material;
     const Uuid model = addModel(world, voxels);
     addEntity(world, "user", {Transform{}, VoxelModelRef{model}});
@@ -329,34 +413,28 @@ VX_TEST("core.invalid_asset_commands_change_nothing") {
     checkRejected(world, SetPaletteSlot{model, 1, unknown});
     for (const float size : {0.0f, -1.0f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()})
         checkRejected(world, SetVoxelSize{size});
-    VoxelModel foreign = makeVoxelModel({4, 4, 4});
+    VoxelModel foreign;
     foreign.palette[1] = unknown;
     checkRejected(world, CreateModel{unknown, "unknown material", encodeModel(foreign)});
 }
 
 VX_TEST("core.model_codec_round_trip") {
     std::mt19937 rng(3);
-    for (const glm::uvec3 dims : {glm::uvec3{1, 1, 1}, {32, 32, 32}, {33, 1, 70}, {100, 64, 40}}) {
-        VoxelModel model = makeVoxelModel(dims);
-        model.pivot = {-5, 1000, int(dims.x / 2)};
+    for (const int runs : {0, 1, 10, 500}) {
+        VoxelModel model;
         for (const uint32_t slot : {1u, 77u, 255u}) model.palette[slot] = generateUuid();
-        std::vector<VoxelRun> runs;
-        for (int i = 0; i < 200; ++i) {
-            const auto x = uint16_t(rng() % dims.x);
-            runs.push_back({x, uint16_t(rng() % dims.y), uint16_t(rng() % dims.z), uint8_t(rng() % 256), uint16_t(1 + rng() % (dims.x - x))});
-        }
-        applySetVoxels(model, runs);
+        applySetVoxels(model, randomRuns(rng, runs, 256));
+        if (runs > 0) applySetVoxels(model, std::vector{runAt({-kReach, 0, kReach - 1}, 5)});
         std::string error;
         const std::optional<VoxelModel> copy = decodeModel(*encodeModel(model), error);
         CHECK_MSG(copy, "{}", error);
-        CHECK(sameContents(*copy, model) && copy->occupancy == model.occupancy && copy->usage == model.usage);
+        CHECK(sameContents(*copy, model) && copy->usage == model.usage);
     }
-    // Empty space costs nothing.
-    CHECK(encodeModel(makeVoxelModel(glm::uvec3(512)))->size() < 200);
+    CHECK(encodeModel({})->size() < 200);
 }
 
 VX_TEST("core.model_codec_refuses_damaged_data") {
-    VoxelModel model = makeVoxelModel({50, 40, 30});
+    VoxelModel model;
     model.palette[2] = generateUuid();
     applySetVoxels(model, std::vector<VoxelRun>{{0, 0, 0, 2, 50}, {3, 39, 29, 9, 40}, {5, 5, 5, 200}});
     const std::vector<std::byte> good = *encodeModel(model);
@@ -383,7 +461,7 @@ VX_TEST("core.model_codec_refuses_damaged_data") {
 VX_TEST("core.random_session_unwinds_to_the_start") {
     for (const uint32_t seed : {1u, 2u, 3u}) {
         World world;
-        addModel(world, {48, 20, 33});
+        addModel(world);
         for (int i = 0; i < 5; ++i) addEntity(world, "start", {Transform{}});
         const WorldState start = capture(world);
         RandomCommands commands(world, seed);

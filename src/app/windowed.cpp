@@ -333,7 +333,13 @@ private:
         std::optional<render::SceneView> view;
         if (session_) {
             propagateTransforms(session_->world());
-            view = render::extract(session_->world());
+#if VX_HAS_EDITOR
+            const editor::Highlight highlight = editor_.highlight();
+            const render::ViewOptions options{highlight.front, {highlight.entity, highlight.cells, highlight.revision}};
+#else
+            const render::ViewOptions options;
+#endif
+            view = render::extract(session_->world(), options);
             instancesLeftOut_ = view->instancesLeftOut;
             renderer_->prepare(*view);
         }
@@ -344,7 +350,10 @@ private:
         if (renderer_) lastPick_ = renderer_->collectPick(slot.index);
         if (lastPick_ && guiTest_) guiTest_->onPick(*lastPick_);
         const std::optional<uint32_t> image = display_.acquire(slot);
-        if (!image) return;
+        if (!image) {
+            if (renderer_) renderer_->skip();
+            return;
+        }
         frames_.begin(slot);
         timer_.begin(slot.cmd, slot.index);
         if (renderer_) renderer_->record(slot.cmd, slot.index, *view, timer_, pick);
@@ -390,6 +399,7 @@ private:
         info.renderProblem = renderer_->problem();
         info.memoryUsed = memory.used;
         info.memoryBudget = memory.budget;
+        info.voxelMemory = renderer_->voxelMemory();
         info.validationMessages = validation_->messages;
         info.gpuPasses.clear();
         for (const gpu::PassTime& pass : passTimes_) info.gpuPasses.push_back({pass.name, pass.ms});
@@ -443,9 +453,9 @@ private:
             const std::string error = session_->history().perform(world, {"Import " + name, import.commands, 0, true});
             if (!error.empty()) throw std::runtime_error(error);
             editor_.select(import.root);
-            if (import.objects > gpu::kMaxModels)
-                editor_.showProblems(name + " was imported.", {std::format("It has {} objects, and only the {} models nearest to the camera are drawn.",
-                                                                           import.objects, gpu::kMaxModels)});
+            if (import.objects > gpu::kMaxInstances)
+                editor_.showProblems(name + " was imported.", {std::format("It has {} objects, and only the {} groups nearest to the camera are drawn.",
+                                                                           import.objects, gpu::kMaxInstances)});
             else editor_.showMessage(std::format("Imported {}: {}.", name, import.objects == 1 ? "1 object" : std::format("{} objects", import.objects)));
         } catch (const std::exception& error) {
             log::warn("{}", error.what());

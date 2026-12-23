@@ -2,7 +2,6 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_scalar_block_layout : require
-#extension GL_EXT_nonuniform_qualifier : require
 #ifdef VX_DEBUG_PRINTF
 #extension GL_EXT_debug_printf : require
 #endif
@@ -26,14 +25,23 @@ Ray cameraRay(ivec2 pixel, ivec2 size) {
 
 // What the cursor points at (design v2 6.3): the user clicks what this very image shows.
 void reportPick(bool found, Hit hit) {
-    PickResult result = PickResult(uvec3(0), 0u, 0u, 0u);
+    PickResult result = PickResult(ivec3(0), 0u, 0u, 0u);
     if (found) {
         const vec3 axes = abs(hit.normal);
         const uint axis = axes.x > 0.5 ? 0u : axes.y > 0.5 ? 1u : 2u;
         const uint up = hit.normal[axis] > 0.0 ? 1u : 0u;
-        result = PickResult(uvec3(hit.cell), 2u * axis + up, hit.model, 1u);
+        result = PickResult(hit.cell, 2u * axis + up, hit.instance, 1u);
     }
     picks[frame.pickSlot] = result;
+}
+
+// Selected voxels shine through in orange, with a line around each while they are large enough on screen.
+vec3 highlight(vec3 radiance, Hit hit, float pixel) {
+    const vec3 inCell = fract(hit.position);
+    const vec3 border = min(inCell, 1.0 - inCell) + abs(hit.normal);
+    const float line = hit.t * pixel * 1.2;
+    const bool onLine = line < 0.2 && min(border.x, min(border.y, border.z)) < line;
+    return mix(radiance, vec3(1.0, 0.36, 0.03), onLine ? 0.9 : 0.42);
 }
 
 void main() {
@@ -47,6 +55,7 @@ void main() {
     Hit first;
     vec3 radiance = sampleRadiance(ray, rng, found, first);
     if (uvec2(pixel) == frame.cursor) reportPick(found, first);
+    if (found && isSelected(first)) radiance = highlight(radiance, first, 2.0 * frame.tanHalfFovY / float(size.y));
 
     // Running average over the samples since the last reset.
     if (frame.resetAccum == 0u) {

@@ -37,18 +37,19 @@ struct Hierarchy {
 // ---- spatial ------------------------------------------------------------------------------------
 struct Transform { // local, relative to the parent; positions are in voxels (design v2 4.4)
     glm::vec3 position{0.0f};
-    glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f}; // voxel models ignore it
+    glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f}; // voxels ignore it: they always lie on the world's grid
     bool operator==(const Transform&) const = default;
 };
 struct WorldTransform { // derived in phase 6; never saved, never undone
     glm::mat4 worldFromLocal{1.0f};
 };
-struct Disabled { // tag: this entity is excluded from extract (its children are not)
+struct Disabled { // tag: this entity and everything below it is not shown
     bool operator==(const Disabled&) const = default;
 };
+struct Hidden {}; // derived in phase 6: the entity or one of its ancestors is Disabled
 
 // ---- content ------------------------------------------------------------------------------------
-struct VoxelModelRef {
+struct VoxelModelRef { // makes the entity a group of voxels; linked copies share a model
     Uuid model; // asset by persistent id; resolved to a handle at extract
     bool operator==(const VoxelModelRef&) const = default;
 };

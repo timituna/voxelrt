@@ -29,9 +29,16 @@ void editMenu(const PanelContext& c) {
     if (ImGui::MenuItem((undo + "###undo").c_str(), "Ctrl+Z", false, project.undo.has_value())) c.request(Request::Undo);
     if (ImGui::MenuItem((redo + "###redo").c_str(), "Ctrl+Shift+Z", false, project.redo.has_value())) c.request(Request::Redo);
     ImGui::Separator();
-    const bool selected = c.world.find(c.state.selection) != entt::null;
-    if (ImGui::MenuItem("Duplicate entity", "Ctrl+D", false, selected)) duplicateSelection(c);
-    if (ImGui::MenuItem("Delete entity", "Del", false, selected)) deleteSelection(c);
+    const bool voxels = hasSelectedVoxels(c.state), entity = !voxels && !c.state.selection.isNull() && c.state.selection != kLooseVoxels;
+    if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, voxels || entity)) duplicateSelection(c, false);
+    ImGui::SetItemTooltip("A copy of its own: changing one of them does not change the other.");
+    if (ImGui::MenuItem("Duplicate linked", "Ctrl+Shift+D", false, entity)) duplicateSelection(c, true);
+    ImGui::SetItemTooltip("A copy that shares its voxels with the original: changing one of them changes both.");
+    if (ImGui::MenuItem("Delete", "Del", false, voxels || entity)) deleteSelection(c);
+    ImGui::Separator();
+    if (ImGui::MenuItem(voxels && isTargetGroup(c) ? "Add voxels to the group###group" : "Group voxels###group", "Ctrl+G", false, voxels)) groupSelection(c);
+    if (ImGui::MenuItem(voxels ? "Take voxels out of the group###ungroup" : "Ungroup###ungroup", "Ctrl+Shift+G", false, canUngroup(c))) ungroupSelection(c);
+    if (ImGui::MenuItem(c.state.openGroup.isNull() ? "Select all loose voxels###all" : "Select all voxels of the group###all", "Ctrl+A")) selectAll(c);
 }
 
 void shortcuts(const PanelContext& c) {
@@ -46,11 +53,17 @@ void shortcuts(const PanelContext& c) {
         c.request(Request::Redo);
     if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_S, kGlobal) && !project.path.empty()) c.request(Request::Save);
     if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Q, kGlobal)) c.request(Request::Quit);
-    if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_D, kGlobal)) duplicateSelection(c);
+    if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_D, kGlobal)) duplicateSelection(c, false);
+    if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_D, kGlobal)) duplicateSelection(c, !hasSelectedVoxels(c.state));
+    if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_G, kGlobal)) groupSelection(c);
+    if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_G, kGlobal)) ungroupSelection(c);
+    if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_A, kGlobal)) selectAll(c);
     if (ImGui::IsKeyPressed(ImGuiKey_Delete, false)) deleteSelection(c);
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) { // back to the start, one step at a time
-        if (c.state.tools.active != Tool::Select) c.state.tools.active = Tool::Select;
-        else c.state.selection = {};
+        if (hasSelectedVoxels(c.state)) selectVoxels(c, {}, {});
+        else if (c.state.tools.active != Tool::Select) c.state.tools.active = Tool::Select;
+        else if (!c.state.selection.isNull()) c.state.selection = {};
+        else if (!c.state.openGroup.isNull()) leaveGroup(c, false);
     }
 }
 
@@ -66,8 +79,7 @@ void projectSettingsDialog(const PanelContext& c) {
     if (voxelSizeInput("##voxelSize", metres)) c.change("Change voxel size", {SetVoxelSize{metres}});
     ImGui::PushTextWrapPos(ImGui::GetFontSize() * 27.0f);
     ImGui::TextDisabled("How large one voxel is. The scene looks the same at any size: everything is stored in voxels, so "
-                        "only the measurements in metres change. A model of %u voxels is %s wide.", kDefaultModelDim,
-                        metresText(float(kDefaultModelDim) * c.world.voxelSize()).c_str());
+                        "only the measurements in metres change. 32 voxels are %s wide.", metresText(32.0f * c.world.voxelSize()).c_str());
     ImGui::PopTextWrapPos();
     ImGui::Spacing();
     if (ImGui::Button("Close") || escapePressed()) ImGui::CloseCurrentPopup();
@@ -163,7 +175,7 @@ void drawDialogs(const PanelContext& c) {
     importDialog(c);
     unsavedDialog(c);
     problemsDialog(c);
-    drawAssetDialogs(c);
+    drawDeleteMaterialDialog(c);
 }
 
 } // namespace vx::editor

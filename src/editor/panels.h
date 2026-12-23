@@ -8,6 +8,7 @@
 #include "editor/viewport_image.h"
 
 #include <array>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -16,8 +17,7 @@ namespace vx::editor {
 inline constexpr const char* kViewportWindow = "Viewport";
 inline constexpr const char* kSceneWindow = "Scene";
 inline constexpr const char* kInspectorWindow = "Inspector";
-inline constexpr const char* kVoxelWindow = "Voxel Editor";
-inline constexpr const char* kModelsWindow = "Models";
+inline constexpr const char* kVoxelWindow = "Voxels";
 inline constexpr const char* kMaterialsWindow = "Materials";
 inline constexpr const char* kStatsWindow = "Stats";
 inline constexpr const char* kSettingsWindow = "Settings";
@@ -27,21 +27,62 @@ struct CameraControl {
     bool looking = false;
 };
 
-// ---- tools (design v2 6.4) ------------------------------------------------------------------------
-enum class Tool { Select, Place, Erase, Paint, PickMaterial, BoxFill, BoxErase };
-inline constexpr std::array kTools{Tool::Select, Tool::Place, Tool::Erase, Tool::Paint, Tool::PickMaterial, Tool::BoxFill, Tool::BoxErase};
+// ---- tools (ADR-0033) -----------------------------------------------------------------------------
+enum class Tool { Select, Place, Erase, Paint, PickMaterial, BoxFill, BoxErase, SelectBox, SelectSame };
+inline constexpr std::array kTools{Tool::Select,  Tool::Place,    Tool::Erase,     Tool::Paint,     Tool::PickMaterial,
+                                   Tool::BoxFill, Tool::BoxErase, Tool::SelectBox, Tool::SelectSame};
+inline bool isSelecting(Tool tool) { // these show the arrows that move what is selected
+    return tool == Tool::Select || tool == Tool::SelectBox || tool == Tool::SelectSame;
+}
 
-struct Stroke { // a drag with one of the brushes or box tools
+enum class Combine { Replace, Add, Remove }; // a new selection with the one before
+
+struct Stroke { // a drag with one of the tools; all cells are those of the world
     Tool tool = Tool::Place;
-    Uuid entity;
-    uint64_t gesture = 0; // all of it is one undo step
-    uint8_t slot = 0;
-    int axis = 1;         // Place and Erase stay in one layer of cells ...
-    int layer = 0;
-    float plane = 0.0f;   // ... and follow the mouse on the clicked face
-    glm::ivec3 lastCell{0};
-    glm::ivec3 firstCell{0}; // the box goes from here to lastCell
+    uint64_t gesture = 0;    // all of it is one undo step
+    int axis = 1, side = 1;  // of the clicked face, and where it looks
+    int layer = 0;           // Place and Erase stay in one layer of cells ...
+    float plane = 0.0f;      // ... and follow the mouse on the clicked face
+    glm::ivec3 firstCell{0}, lastCell{0};
     ImVec2 lastMouse;
+    CellSet visited;         // Place and Erase: each cell once, not everything that lies on top of each other there
+    int depth = 0;           // Box select: layers above the clicked face (negative: below); 0 = whatever stands on it
+    Combine combine = Combine::Replace;
+};
+
+struct ToolState {
+    Tool active = Tool::Select;
+    Uuid material = kDefaultMaterial; // the brushes use it and the material editor shows it
+    bool sameMaterial = true, connected = true; // Select same
+
+    VoxelSelection selected;
+    uint64_t modelRevision = 0;       // of its voxels, when the selection was last compared with them
+    std::optional<CellSet> preview;   // what would be selected if the drag ended now
+    std::optional<glm::ivec3> shift;  // the arrows are moving the selected voxels by this much
+
+    struct Click { // waits for the renderer to say what is there
+        PickQuestion question;
+        ImVec2 mouse;
+        bool isDouble = false, withCtrl = false;
+    };
+    uint64_t lastQuestion = 0;
+    std::optional<Click> click;
+    std::optional<PickAnswer> hover;
+    std::optional<Stroke> stroke;
+    bool usingGizmo = false, overGizmo = false;
+    uint64_t gizmoGesture = 0;
+};
+
+struct Notice { // a message over the viewport
+    std::string text;
+    double time = -1e9;
+};
+
+// ---- dialogs ----------------------------------------------------------------------------------------
+struct AssetRename { // in the Materials panel
+    Uuid id;
+    std::string text;
+    bool focus = false;
 };
 
 struct SunCache { // like EulerCache: what was typed stays, also straight overhead, where every direction is the same
@@ -49,63 +90,9 @@ struct SunCache { // like EulerCache: what was typed stays, also straight overhe
     SunAngles angles;
 };
 
-struct VoxelRef { // one voxel of an entity's model
-    Uuid entity;
-    glm::ivec3 cell{0};
-};
-
-struct ToolState {
-    Tool active = Tool::Select;
-    Uuid material = kDefaultMaterial; // the brushes use it and the material editor shows it
-    std::optional<VoxelRef> clicked;  // the voxel last clicked with Select
-
-    struct Click { // waits for the renderer to say what is there
-        PickQuestion question;
-        ImVec2 mouse;
-    };
-    uint64_t lastQuestion = 0;
-    std::optional<Click> click;
-    std::optional<PickAnswer> hover;
-    std::optional<Stroke> stroke;
-    bool usingGizmo = false;
-    uint64_t gizmoGesture = 0;
-};
-
-// A message over the viewport, possibly with a button that solves the problem.
-struct Notice {
-    enum class Fix { None, ResizeModel, RemoveUnusedSlots };
-    std::string text;
-    double time = -1e9;
-    Fix fix = Fix::None;
-    Uuid model;
-    glm::ivec3 side{0}; // where the model is too small
-};
-
-// ---- dialogs ----------------------------------------------------------------------------------------
-struct NewModelDialog {
-    bool open = false;
-    std::string name;
-    glm::ivec3 dims{int(kDefaultModelDim)};
-    bool addToScene = true;
-};
-struct ResizeDialog {
-    bool open = false;
-    Uuid model;
-    glm::ivec3 dims{0};
-    glm::ivec3 sides{1};
-};
-struct DeleteAssetDialog {
-    bool open = false;
-    Uuid asset; // a model or a material that is in use
-};
-struct AssetRename { // in the Models or Materials panel
-    Uuid id;
-    std::string text;
-    bool focus = false;
-};
-
 struct Editor::State {
-    Uuid selection;
+    Uuid selection;      // an entity; selected voxels are in `tools`
+    Uuid openGroup;      // null: new voxels are loose. Otherwise they belong to this group
     Uuid renaming;       // entity whose name is being edited in the tree
     std::string renameText;
     bool focusRename = false;
@@ -114,7 +101,7 @@ struct Editor::State {
     SunCache sun;
     CameraControl camera;
     ToolState tools;
-    glm::ivec3 typedCell{0}; // in the Voxel Editor panel
+    glm::ivec3 typedCell{0}; // in the Voxels panel, in the world
 
     // Undo steps: everything that happens while one widget stays active belongs to one gesture.
     uint64_t gesture = 0;
@@ -128,9 +115,8 @@ struct Editor::State {
     bool openProjectSettings = false, openOpenProject = false, openImport = false, openUnsaved = false, openProblems = false;
     std::string openPath, importPath, unsavedBefore, problemsTitle;
     std::vector<std::string> problems;
-    NewModelDialog newModel;
-    ResizeDialog resize;
-    DeleteAssetDialog deleteAsset;
+    Uuid materialToDelete; // it is in use, so the user is asked
+    bool openDeleteMaterial = false;
     AssetRename assetRename;
 };
 
@@ -144,13 +130,17 @@ struct PanelContext {
     void act(std::string name, std::vector<Command> commands) const {
         if (!commands.empty()) out.edits.push_back({std::move(name), std::move(commands), 0, true});
     }
+    // The same for an action that may turn out to be impossible. Returns whether it was done.
+    bool act(std::string name, Plan plan) const {
+        if (!plan.problem.empty()) notify("Not possible: " + plan.problem + ".");
+        act(std::move(name), std::move(plan.commands));
+        return plan.problem.empty();
+    }
     // A change made with a widget that may go on in the next frame: a slider, a text field.
     void change(std::string name, std::vector<Command> commands) const;
 
     void request(Request r) const { out.requests.push_back(r); }
-    void notify(std::string text, Notice::Fix fix = Notice::Fix::None, Uuid model = {}, glm::ivec3 side = {}) const {
-        state.notice = {std::move(text), ImGui::GetTime(), fix, model, side};
-    }
+    void notify(std::string text) const { state.notice = {std::move(text), ImGui::GetTime()}; }
 };
 
 bool isBusy(const Editor::State& state); // see Editor::isBusy()
@@ -162,20 +152,33 @@ void drawViewportPanel(const PanelContext& c);
 void drawScenePanel(const PanelContext& c);
 void drawInspectorPanel(const PanelContext& c);
 void drawVoxelPanel(const PanelContext& c);
-void drawModelsPanel(const PanelContext& c);
+void drawVoxelSelection(const PanelContext& c);           // in the inspector
+void drawVoxelInfo(const PanelContext& c, Uuid entity); // how many voxels a group has, and how large it is
 void drawMaterialsPanel(const PanelContext& c);
 void drawStatsPanel(const PanelContext& c);
 void drawSettingsPanel(const PanelContext& c);
 
 void drawMenuBar(const PanelContext& c);
 void drawDialogs(const PanelContext& c);
-void drawAssetDialogs(const PanelContext& c);
+void drawDeleteMaterialDialog(const PanelContext& c);
 
-// Deletes or duplicates the selection, if that is possible. For the keyboard, wherever the focus is.
+// ---- selecting and grouping (selection.cpp) ---------------------------------------------------------
+Uuid home(const Editor::State& state); // where new voxels go, and whose voxels can be selected
+void selectEntity(const PanelContext& c, Uuid entity, bool keepVoxels = false); // leaves the open group if it is not in there
+void selectVoxels(const PanelContext& c, Uuid entity, CellSet cells, bool keepEntity = false);
+void openGroup(const PanelContext& c, Uuid group);
+void leaveGroup(const PanelContext& c, bool completely); // or only to the group around it
+bool hasSelectedVoxels(const Editor::State& state);
+void selectAll(const PanelContext& c); // all loose voxels, or those of the open group
+bool canUngroup(const PanelContext& c);
+bool isTargetGroup(const PanelContext& c); // the selected entity is a group that could take the selected voxels
+void refreshSelection(const PanelContext& c); // drops what does not exist any more
+
+// What the menus, buttons and keys do with whatever is selected.
 void deleteSelection(const PanelContext& c);
-void duplicateSelection(const PanelContext& c);
-void addModelToScene(const PanelContext& c, Uuid model, const std::string& name, std::vector<Command> before = {});
-void openResizeDialog(const PanelContext& c, Uuid model, glm::ivec3 side = {}); // side: grow there by one chunk
+void duplicateSelection(const PanelContext& c, bool linked);
+void groupSelection(const PanelContext& c); // into a new group, or into the selected one
+void ungroupSelection(const PanelContext& c); // selected voxels leave the open group
 
 // WASD/QE + right-drag, writing the active camera's Transform through commands.
 void updateFlyCamera(const PanelContext& c, bool imageHovered, bool viewportFocused);

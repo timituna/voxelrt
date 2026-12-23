@@ -49,7 +49,6 @@ private:
     ApplyResult applyOne(const SetComponent& c);
     ApplyResult applyOne(const RemoveComponent& c);
     ApplyResult applyOne(const SetVoxels& c);
-    ApplyResult applyOne(const ResizeModel& c);
     ApplyResult applyOne(const SetPaletteSlot& c);
     ApplyResult applyOne(const CreateModel& c);
     ApplyResult applyOne(const DestroyModel& c);

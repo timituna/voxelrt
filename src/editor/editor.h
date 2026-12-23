@@ -2,6 +2,7 @@
 // touches files or the GPU: it returns requests, and vx_app carries them out (design v2 9).
 #pragma once
 
+#include "core/cell_set.h"
 #include "core/settings.h"
 #include "core/undo.h"
 #include "core/world.h"
@@ -48,7 +49,7 @@ struct FrameInfo {
     std::map<std::string, std::string, std::less<>> unavailableSettings; // field name -> why
     uint32_t samples = 0;
     std::optional<PickAnswer> pick;
-    uint32_t instancesLeftOut = 0;         // beyond the number of models that can be visible at once
+    uint32_t instancesLeftOut = 0;         // beyond the number of groups that can be visible at once
 
     struct Pass {
         const char* name;
@@ -57,8 +58,9 @@ struct FrameInfo {
     std::vector<Pass> gpuPasses;
     std::string deviceName, deviceDriver;
     std::string deviceWarning; // e.g. software rendering
-    std::string renderProblem; // why some model is not shown
+    std::string renderProblem; // why some voxels are not shown
     uint64_t memoryUsed = 0, memoryBudget = 0; // bytes
+    uint64_t voxelMemory = 0;                  // of these, for voxels
     bool validationActive = false;
     uint32_t validationMessages = 0;
 };
@@ -75,6 +77,14 @@ struct Output {
     std::optional<GraphicsSettings> settings;    // not part of the World, not undoable
     bool resolutionPicked = false;               // drop customSize
     std::optional<PickQuestion> pick;
+};
+
+// What the renderer adds to the picture for the editor (ADR-0033).
+struct Highlight {
+    Uuid front;                     // the open group: it is seen where others have a voxel in the same cell
+    Uuid entity;                    // whose cells are selected; null = nothing is
+    const CellSet* cells = nullptr; // valid until the next call to the editor
+    uint64_t revision = 0;          // changes with the cells
 };
 
 class Editor {
@@ -99,7 +109,9 @@ public:
     // Size of the viewport panel's image area in framebuffer pixels, for "match viewport".
     glm::uvec2 viewportPixels() const;
 
-    void select(Uuid entity);
+    Highlight highlight() const;
+
+    void select(Uuid entity); // closes the open group
     Uuid selection() const;
 
     struct State; // internal, see panels.h

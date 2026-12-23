@@ -17,7 +17,6 @@ struct ExtraBytes { // beyond sizeof(Command)
         return size;
     }
     std::size_t operator()(const SetVoxels& c) const { return c.runs.capacity() * sizeof(VoxelRun); }
-    std::size_t operator()(const ResizeModel& c) const { return c.restored.capacity() * sizeof(VoxelRun); }
     std::size_t operator()(const CreateModel& c) const { return c.name.size() + (c.model ? c.model->size() : 0); }
     std::size_t operator()(const CreateMaterial& c) const { return c.name.size(); }
     std::size_t operator()(const RenameAsset& c) const { return c.name.size(); }

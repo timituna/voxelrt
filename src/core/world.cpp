@@ -74,9 +74,19 @@ bool hasChildren(const entt::registry& registry, Uuid id) {
 } // namespace
 
 World::World() {
-    assets_.materials.create({}, {.id = kDefaultMaterial, .name = "Default"});
     registry_.on_construct<PersistentId>().connect<&World::onIdAdded>(*this);
     registry_.on_destroy<PersistentId>().connect<&World::onIdRemoved>(*this);
+
+    // What every World contains.
+    assets_.materials.create({}, {.id = kDefaultMaterial, .name = "Default"});
+    AssetInfo info{.id = kLooseModel, .name = "Loose voxels"};
+    touch(info);
+    assets_.materialsRevision = ++revision_;
+    assets_.models.create({}, std::move(info));
+    const Entity loose = registry_.create();
+    registry_.emplace<PersistentId>(loose, kLooseVoxels);
+    registry_.emplace<Name>(loose, "Loose voxels");
+    registry_.emplace<VoxelModelRef>(loose, kLooseModel);
 }
 
 World::~World() {
@@ -107,8 +117,11 @@ std::string World::check(Uuid id, const AnyComponent& component) const {
     std::visit([&](auto& c) { visit(c, fields); }, copy);
     if (!fields.error.empty()) return fields.error;
 
+    // Whatever moves them or gives them children would only be in the way of drawing (ADR-0032).
+    if (id == kLooseVoxels && !std::holds_alternative<Disabled>(component)) return "the loose voxels can only be hidden";
     if (const auto* h = std::get_if<Hierarchy>(&component); h && !h->parent.isNull()) {
         if (find(h->parent) == entt::null) return "parent does not exist";
+        if (h->parent == kLooseVoxels) return "the loose voxels cannot have children";
         for (Uuid ancestor = h->parent; !ancestor.isNull();) {
             if (ancestor == id) return "an entity cannot be its own ancestor";
             const Entity entity = find(ancestor);
@@ -118,6 +131,7 @@ std::string World::check(Uuid id, const AnyComponent& component) const {
     }
     if (const auto* ref = std::get_if<VoxelModelRef>(&component)) {
         if (!ref->model.isNull() && !assets_.models.find(ref->model).isValid()) return "voxel model does not exist";
+        if (ref->model == kLooseModel) return "the loose voxels belong to no group";
     }
     if (std::holds_alternative<Environment>(component)) {
         const Entity holder = holderOf<Environment>(registry_);
@@ -150,6 +164,7 @@ ApplyResult World::applyOne(const CreateEntity& c) {
 ApplyResult World::applyOne(const DestroyEntity& c) {
     const Entity entity = find(c.id);
     if (entity == entt::null) return fail("DestroyEntity: the entity does not exist");
+    if (c.id == kLooseVoxels) return fail("the loose voxels are always there");
     if (hasChildren(registry_, c.id)) return fail("DestroyEntity: the entity still has children");
 
     CreateEntity inverse{c.id, snapshot(registry_, entity)};
@@ -184,6 +199,7 @@ ApplyResult World::applyOne(const RemoveComponent& c) {
     if (entity == entt::null) return fail("RemoveComponent: the entity does not exist");
     if (c.type >= kComponentTypeCount) return fail("RemoveComponent: unknown component type");
     if (c.type == componentIndex<Name>()) return fail("RemoveComponent: every entity has a Name");
+    if (c.id == kLooseVoxels && c.type != componentIndex<Disabled>()) return fail("the loose voxels can only be hidden");
     std::optional<AnyComponent> previous = getComponent(registry_, entity, c.type);
     if (!previous) return fail(std::format("RemoveComponent: the entity has no {}", componentName(c.type)));
 
@@ -203,30 +219,9 @@ ApplyResult World::applyOne(const SetVoxels& c) {
     VoxelModel* model = editableModel(c.model);
     if (!model) return fail("SetVoxels: the voxel model does not exist");
     for (const VoxelRun& run : c.runs) {
-        if (run.length == 0 || uint32_t(run.x) + run.length > model->dims.x || run.y >= model->dims.y || run.z >= model->dims.z)
-            return fail(std::format("SetVoxels: ({}, {}, {}) is outside the {} x {} x {} model", run.x, run.y, run.z,
-                                    model->dims.x, model->dims.y, model->dims.z));
+        if (!isInReach(run)) return fail(std::format("voxels can be at most {} cells away from the middle", kReach));
     }
     SetVoxels inverse{c.model, applySetVoxels(*model, c.runs)};
-    touch(*assets_.models.info(assets_.models.find(c.model)));
-    return done(std::move(inverse));
-}
-
-ApplyResult World::applyOne(const ResizeModel& c) {
-    VoxelModel* model = editableModel(c.model);
-    if (!model) return fail("ResizeModel: the voxel model does not exist");
-    for (int axis = 0; axis < 3; ++axis) {
-        if (c.dims[axis] < 1 || c.dims[axis] > kMaxModelDim)
-            return fail(std::format("ResizeModel: each side must be between 1 and {}", kMaxModelDim));
-        if (std::abs(c.offset[axis]) > int(kMaxModelDim)) return fail("ResizeModel: impossible offset");
-    }
-    for (const VoxelRun& run : c.restored) {
-        const bool inside = run.length > 0 && uint32_t(run.x) + run.length <= c.dims.x && run.y < c.dims.y &&
-                            run.z < c.dims.z;
-        if (!inside || run.material == 0) return fail("ResizeModel: invalid restored cells");
-    }
-    const glm::uvec3 previousDims = model->dims;
-    ResizeModel inverse{c.model, previousDims, -c.offset, applyResize(*model, c.dims, c.offset, c.restored)};
     touch(*assets_.models.info(assets_.models.find(c.model)));
     return done(std::move(inverse));
 }
@@ -251,7 +246,8 @@ std::vector<ChunkCoord> World::takeDirtyChunks(AssetHandle<VoxelModel> handle) {
 
 ApplyResult World::applyOne(const CreateModel& c) {
     if (c.id.isNull()) return fail("CreateModel: the id is null");
-    if (assets_.models.find(c.id).isValid()) return fail("CreateModel: the id is already in use");
+    const AssetHandle<VoxelModel> existing = assets_.models.find(c.id);
+    if (existing.isValid() && c.id != kLooseModel) return fail("CreateModel: the id is already in use");
     AssetInfo info{.id = c.id, .name = c.name, .revision = 0, .missing = !c.model};
     VoxelModel model;
     if (c.model) {
@@ -259,14 +255,25 @@ ApplyResult World::applyOne(const CreateModel& c) {
         std::optional<VoxelModel> decoded = decodeModel(*c.model, error);
         if (!decoded) return fail("CreateModel: " + error);
         model = std::move(*decoded);
-    } else {
-        model = makeVoxelModel(glm::uvec3(1));
     }
     for (const Uuid material : model.palette) {
         if (!material.isNull() && !assets_.materials.find(material).isValid())
             return fail("CreateModel: the palette names a material that does not exist");
     }
     touch(info);
+    if (existing.isValid()) { // the loose voxels always exist, so this replaces their contents
+        VoxelModel& loose = *assets_.models.get(existing);
+        AssetInfo& looseInfo = *assets_.models.info(existing);
+        CreateModel inverse{c.id, looseInfo.name, looseInfo.missing ? nullptr : encodeModel(loose)};
+        model.dirtyChunks = std::move(loose.dirtyChunks);
+        for (const VoxelModel* m : {&loose, &model})
+            for (const auto& [coord, chunk] : m->chunks) model.dirtyChunks.push_back(coord);
+        std::sort(model.dirtyChunks.begin(), model.dirtyChunks.end());
+        model.dirtyChunks.erase(std::unique(model.dirtyChunks.begin(), model.dirtyChunks.end()), model.dirtyChunks.end());
+        loose = std::move(model);
+        looseInfo = std::move(info);
+        return done(std::move(inverse));
+    }
     assets_.models.create(std::move(model), std::move(info));
     return done(DestroyModel{c.id});
 }
@@ -298,6 +305,7 @@ ApplyResult World::applyOne(const CreateMaterial& c) {
     if (const std::string error = checkMaterial(c.value); !error.empty()) return fail("CreateMaterial: " + error);
     AssetInfo info{.id = c.id, .name = c.name};
     touch(info);
+    assets_.materialsRevision = info.revision;
     assets_.materials.create(c.value, std::move(info));
     return done(DestroyMaterial{c.id});
 }
@@ -310,6 +318,7 @@ ApplyResult World::applyOne(const DestroyMaterial& c) {
     if (!palettesUsing(*this, c.id).empty()) return fail("DestroyMaterial: palettes still use the material");
     CreateMaterial inverse{c.id, info->name, *assets_.materials.get(handle)};
     assets_.materials.destroy(handle);
+    assets_.materialsRevision = ++revision_;
     return done(std::move(inverse));
 }
 
@@ -319,6 +328,7 @@ ApplyResult World::applyOne(const SetMaterial& c) {
     if (!material) return fail("SetMaterial: the material does not exist");
     if (const std::string error = checkMaterial(c.value); !error.empty()) return fail("SetMaterial: " + error);
     touch(*assets_.materials.info(handle));
+    assets_.materialsRevision = revision_;
     return done(SetMaterial{c.id, std::exchange(*material, c.value)});
 }
 

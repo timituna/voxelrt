@@ -10,8 +10,8 @@ add_library(vx_editor STATIC
     launcher.cpp
     materials_panel.cpp
     menus.cpp
-    models_panel.cpp
     scene_panel.cpp
+    selection.cpp
     settings_panel.cpp
     stats_panel.cpp
     tools.cpp

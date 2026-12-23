@@ -10,6 +10,6 @@ class World;
 namespace vx::render {
 
 // Not const: it takes the dirty-chunk list of the rendered model. Call after propagateTransforms.
-SceneView extract(World& world);
+SceneView extract(World& world, const ViewOptions& options = {});
 
 } // namespace vx::render

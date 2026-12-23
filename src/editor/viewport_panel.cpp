@@ -29,7 +29,11 @@ void drawToolbar(const PanelContext& c) {
                 "W A S D: move, Q / E: down / up, Shift: faster.");
 }
 
-// Messages over the lower left corner of the image; one of them may come with a button.
+void panelBehind(ImVec2 lo, ImVec2 hi) {
+    ImGui::GetWindowDrawList()->AddRectFilled(lo, hi, IM_COL32(20, 18, 20, 225), ImGui::GetFontSize() * 0.3f);
+}
+
+// Messages over the lower left corner of the image.
 void drawMessages(const PanelContext& c, ImVec2 imageMin, ImVec2 imageMax) {
     std::string text;
     const auto add = [&](const std::string& line) { text += (text.empty() ? "" : "\n") + line; };
@@ -37,33 +41,69 @@ void drawMessages(const PanelContext& c, ImVec2 imageMin, ImVec2 imageMax) {
         c.world.registry().view<const Camera, const ActiveCamera, const Transform>(entt::exclude<Disabled>);
     if (activeCameras.begin() == activeCameras.end()) add("No active camera: select an entity with Camera and Transform and add ActiveCamera.");
     if (!c.frame.renderProblem.empty()) add(c.frame.renderProblem);
-    Notice& notice = c.state.notice;
     constexpr double kNoticeSeconds = 8.0;
-    const bool noticed = ImGui::GetTime() - notice.time < kNoticeSeconds;
-    if (noticed) add(notice.text);
+    if (ImGui::GetTime() - c.state.notice.time < kNoticeSeconds) add(c.state.notice.text);
     if (text.empty()) return;
 
-    const bool hasButton = noticed && notice.fix != Notice::Fix::None;
-    const char* button = notice.fix == Notice::Fix::ResizeModel ? "Resize model..." : "Remove unused slots";
     const float padding = ImGui::GetFontSize() * 0.6f;
     const float wrap = std::max(50.0f, imageMax.x - imageMin.x - padding * 4.0f);
-    ImVec2 size = ImGui::CalcTextSize(text.c_str(), nullptr, false, wrap);
-    const float textHeight = size.y;
-    if (hasButton) {
-        size.x = std::max(size.x, ImGui::CalcTextSize(button).x + ImGui::GetStyle().FramePadding.x * 2.0f);
-        size.y += ImGui::GetFrameHeight() + padding;
-    }
+    const ImVec2 size = ImGui::CalcTextSize(text.c_str(), nullptr, false, wrap);
     const ImVec2 lo(imageMin.x + padding, imageMax.y - size.y - padding * 2.5f);
-    ImDrawList* list = ImGui::GetWindowDrawList();
-    list->AddRectFilled(lo, ImVec2(lo.x + size.x + padding * 2.0f, lo.y + size.y + padding * 1.5f), IM_COL32(20, 16, 16, 225), padding * 0.5f);
-    list->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(lo.x + padding, lo.y + padding * 0.75f), IM_COL32(255, 214, 170, 255), text.c_str(),
-                  nullptr, wrap);
-    if (!hasButton) return;
-    ImGui::SetCursorScreenPos({lo.x + padding, lo.y + padding * 1.5f + textHeight});
-    if (!ImGui::Button(button)) return;
-    if (notice.fix == Notice::Fix::ResizeModel) openResizeDialog(c, notice.model, notice.side);
-    else c.act("Remove unused slots", removeUnusedSlots(c.world, notice.model));
-    notice = {};
+    panelBehind(lo, ImVec2(lo.x + size.x + padding * 2.0f, lo.y + size.y + padding * 1.5f));
+    ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), ImGui::GetFontSize(), ImVec2(lo.x + padding, lo.y + padding * 0.75f),
+                                        IM_COL32(255, 214, 170, 255), text.c_str(), nullptr, wrap);
+}
+
+// Over the upper left corner: which group is open, what the active tool can be told, and what can be done
+// with the selected voxels.
+void drawSelectionBar(const PanelContext& c, ImVec2 imageMin) {
+    ToolState& tools = c.state.tools;
+    const bool isOpen = c.world.find(c.state.openGroup) != entt::null, voxels = hasSelectedVoxels(c.state), same = tools.active == Tool::SelectSame;
+    if (!isOpen && !voxels && !same) return;
+    const float padding = ImGui::GetFontSize() * 0.6f;
+    ImDrawList& list = *ImGui::GetWindowDrawList();
+    list.ChannelsSplit(2); // the size is known afterwards
+    list.ChannelsSetCurrent(1);
+    ImGui::SetCursorScreenPos({imageMin.x + padding * 2.0f, imageMin.y + padding * 1.75f});
+    ImGui::BeginGroup();
+    if (isOpen) {
+        std::string path = nameOf(c.world.registry(), c.world.find(c.state.openGroup));
+        for (Uuid up = parentOf(c.world, c.state.openGroup); !up.isNull(); up = parentOf(c.world, up))
+            path = nameOf(c.world.registry(), c.world.find(up)) + " > " + path;
+        const std::size_t copies = linkedCopies(c.world, c.state.openGroup);
+        if (copies > 0) path += std::format("  (changes {} linked {} too)", copies, copies == 1 ? "copy" : "copies");
+        ImGui::AlignTextToFramePadding();
+        ImGui::Text("In the group %s", path.c_str());
+        ImGui::SameLine();
+        if (ImGui::Button("Done")) leaveGroup(c, false);
+        ImGui::SetItemTooltip("Leaves the group: new voxels are loose again, or belong to the group around it.\nKey: Esc, when nothing is selected");
+    }
+    if (same) {
+        ImGui::Checkbox("Only the same material", &tools.sameMaterial);
+        ImGui::SameLine();
+        ImGui::Checkbox("Only connected voxels", &tools.connected);
+    }
+    if (voxels) {
+        const std::size_t count = tools.selected.cells.count();
+        const bool toGroup = isTargetGroup(c);
+        const std::string group = toGroup ? "Add to " + quoted(nameOf(c.world.registry(), c.world.find(c.state.selection))) : "Group";
+        ImGui::AlignTextToFramePadding();
+        ImGui::Text("%zu %s", count, count == 1 ? "voxel" : "voxels");
+        ImGui::SameLine();
+        if (ImGui::Button((group + "###group").c_str())) groupSelection(c);
+        ImGui::SetItemTooltip("%s", toGroup ? "Ctrl+G: moves the voxels into the selected group"
+                                            : "Ctrl+G: makes one object of them, which can be moved, copied and hidden.\nCtrl+click a group first to add them to that one.");
+        ImGui::SameLine();
+        if (ImGui::Button("Paint##selected")) c.act("Paint selection", paintVoxels(c.world, tools.selected, tools.material));
+        ImGui::SetItemTooltip("Gives all of them the active material");
+        ImGui::SameLine();
+        if (ImGui::Button("Delete##selected")) deleteSelection(c);
+    }
+    ImGui::EndGroup();
+    const ImVec2 lo = ImGui::GetItemRectMin(), hi = ImGui::GetItemRectMax();
+    list.ChannelsSetCurrent(0);
+    panelBehind({lo.x - padding, lo.y - padding * 0.75f}, {hi.x + padding, hi.y + padding * 0.75f});
+    list.ChannelsMerge();
 }
 
 } // namespace
@@ -89,6 +129,7 @@ void drawViewportPanel(const PanelContext& c) {
         ViewportImage image = ViewportImage::of(c.world, ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), c.frame.renderSize);
         drawOverlay(c, image); // under the gizmo and the messages
         drawMessages(c, image.min, image.max);
+        drawSelectionBar(c, image.min);
         image.hovered = hovered && ImGui::GetHoveredID() == 0 && !c.state.camera.looking;
         updateGizmo(c, image);
         updateTools(c, image);

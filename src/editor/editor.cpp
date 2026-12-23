@@ -20,7 +20,6 @@ void buildDefaultLayout(ImGuiID dockspace) {
     ImGui::DockBuilderSplitNode(right, ImGuiDir_Down, 0.36f, &rightBottom, &right);
     ImGui::DockBuilderDockWindow(kSceneWindow, left);
     ImGui::DockBuilderDockWindow(kMaterialsWindow, leftBottom);
-    ImGui::DockBuilderDockWindow(kModelsWindow, leftBottom);
     ImGui::DockBuilderDockWindow(kVoxelWindow, leftBottom);
     ImGui::DockBuilderDockWindow(kInspectorWindow, right);
     ImGui::DockBuilderDockWindow(kSettingsWindow, right);
@@ -31,7 +30,7 @@ void buildDefaultLayout(ImGuiID dockspace) {
 
 // A layout that was stored before a panel existed would leave that panel floating over the others.
 bool isLayoutComplete() {
-    for (const char* name : {kSceneWindow, kMaterialsWindow, kModelsWindow, kVoxelWindow, kInspectorWindow, kSettingsWindow, kStatsWindow, kViewportWindow})
+    for (const char* name : {kSceneWindow, kMaterialsWindow, kVoxelWindow, kInspectorWindow, kSettingsWindow, kStatsWindow, kViewportWindow})
         if (!ImGui::FindWindowSettingsByID(ImHashStr(name))) return false;
     return true;
 }
@@ -58,6 +57,7 @@ Output Editor::draw(const World& world, const FrameInfo& frame) {
     Output out;
     const PanelContext context{world, frame, *state_, out};
     currentGesture(*state_); // notices that a widget was released since the last frame
+    refreshSelection(context);
 
     ImGuizmo::BeginFrame();
     drawMenuBar(context);
@@ -72,7 +72,6 @@ Output Editor::draw(const World& world, const FrameInfo& frame) {
 
     drawScenePanel(context);
     drawMaterialsPanel(context);
-    drawModelsPanel(context);
     drawVoxelPanel(context);
     drawInspectorPanel(context);
     drawSettingsPanel(context);
@@ -113,6 +112,7 @@ void Editor::onVoxFileChosen(std::string path) {
 
 void Editor::onEntityDestroyed(const EntityDestroyed& event) {
     if (state_->selection == event.id) state_->selection = {};
+    if (state_->openGroup == event.id) state_->openGroup = {};
     if (state_->renaming == event.id) state_->renaming = {};
 }
 
@@ -129,6 +129,18 @@ glm::uvec2 Editor::viewportPixels() const {
 
 void Editor::select(Uuid entity) {
     state_->selection = entity;
+    state_->openGroup = {};
+    state_->tools.selected = {.entity = {}, .cells = {}, .revision = state_->tools.selected.revision + 1};
+}
+
+Highlight Editor::highlight() const {
+    const ToolState& tools = state_->tools;
+    const CellSet& cells = tools.preview ? *tools.preview : tools.selected.cells;
+    Highlight result{.front = state_->openGroup, .entity = {}, .revision = tools.selected.revision};
+    if (cells.empty()) return result;
+    result.entity = tools.preview ? home(*state_) : tools.selected.entity;
+    result.cells = &cells;
+    return result;
 }
 
 Uuid Editor::selection() const {

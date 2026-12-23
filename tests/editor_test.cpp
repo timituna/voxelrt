@@ -167,7 +167,8 @@ VX_TEST("editor.delete_and_undo_by_keyboard") {
         return list;
     };
     const auto before = names();
-    session.click({63, 120}); // the third row: the sun
+    const auto suns = session.world.registry().view<const PersistentId, const SunLight>();
+    session.editor.select(suns.get<const PersistentId>(suns.front()).value);
     CHECK(!session.editor.selection().isNull());
     session.press(ImGuiKey_Delete);
     CHECK(names().size() == before.size() - 1);
@@ -234,23 +235,22 @@ VX_TEST("editor.launcher") {
 
 namespace {
 // The editor with a stand-in for the renderer: it answers what is under a pixel two frames later, like the
-// real one. The scene is a flat 40 x 8 x 40 plate seen from above, a second copy of it, and a light.
+// real one. The scene is a flat plate of 40 x 4 x 40 loose voxels seen from above, a group on it, and a light.
 class ToolSession : public GuiSession {
 public:
     ToolSession() {
         propagateTransforms(world);
         world.events().sink<EntityDestroyed>().connect<&editor::Editor::onEntityDestroyed>(editor);
-        VoxelModel plate = makeVoxelModel({40, 8, 40});
-        plate.pivot = {20, 8, 20};
+        VoxelModel plate, crate;
         plate.palette[1] = addMaterial(world, "Grey");
-        std::vector<VoxelRun> runs;
-        for (uint16_t y = 0; y < 4; ++y)
-            for (uint16_t z = 0; z < 40; ++z) runs.push_back({0, y, z, 1, 40});
-        applySetVoxels(plate, runs);
-        model = addModel(world, plate, "Plate");
+        fillBox(plate, {-20, -8, -20}, {20, -4, 20}, 1); // its surface is at y = -4
+        mustApply(world, CreateModel{kLooseModel, "loose", encodeModel(plate)});
+        crate.palette[1] = addMaterial(world, "Wood");
+        fillBox(crate, {-2, 0, -2}, {2, 3, 2}, 1);
+        crateModel = addModel(world, crate, "Crate");
         addEntity(world, "Camera", {Transform{{0, 60, 0}, glm::angleAxis(glm::radians(-90.0f), glm::vec3(1, 0, 0))}, Camera{1.0f, 1000.0f}, ActiveCamera{}});
-        entity = addEntity(world, "Plate", {Transform{}, VoxelModelRef{model}});
-        light = addEntity(world, "Light", {Transform{{10, 5, 10}, {1, 0, 0, 0}}, PointLight{}});
+        crateEntity = addEntity(world, "Crate", {Transform{{12, -4, -12}, {1, 0, 0, 0}}, VoxelModelRef{crateModel}});
+        light = addEntity(world, "Light", {Transform{{-15, 5, 15}, {1, 0, 0, 0}}, PointLight{}});
         propagateTransforms(world);
         frames(5);
         findImage();
@@ -302,13 +302,85 @@ public:
         io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
         frames(4);
     }
-    const VoxelModel& plate(Uuid id = {}) const { return modelOf(world, id.isNull() ? model : id); }
+    void clickAt(glm::vec3 p, bool withCtrl = false) {
+        if (withCtrl) ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, true);
+        click(screen(p));
+        frames(4);
+        if (withCtrl) ImGui::GetIO().AddKeyEvent(ImGuiMod_Ctrl, false);
+        frames(40); // so that the next click is not a double-click
+    }
+    void doubleClickAt(glm::vec3 p) {
+        click(screen(p));
+        click(screen(p));
+        frames(44);
+    }
+    // Drags from one cell to another; with Shift the mouse then goes up or down from there.
+    void dragBox(glm::vec3 from, glm::vec3 to, float up = 0.0f, bool withCtrl = false) {
+        ImGuiIO& io = ImGui::GetIO();
+        moveTo(screen(from));
+        if (withCtrl) io.AddKeyEvent(ImGuiMod_Ctrl, true);
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        frames(4);
+        if (withCtrl) io.AddKeyEvent(ImGuiMod_Ctrl, false);
+        moveTo(screen(to));
+        if (up == 0.0f) return;
+        io.AddKeyEvent(ImGuiMod_Shift, true);
+        frame();
+        to.y += up;
+        moveTo(screen(to));
+        io.AddKeyEvent(ImGuiMod_Shift, false);
+        frame();
+    }
+    void release() {
+        ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        frames(44);
+    }
+    // Grabs the x arrow of a gizmo at this place and pulls it to the right.
+    void dragArrow(glm::vec3 middle, float voxels) {
+        ImGuiIO& io = ImGui::GetIO();
+        const ImVec2 start = screen(middle);
+        const float grab = (imageMax.x - imageMin.x) * 0.03f, pixels = (screen(middle + glm::vec3(1, 0, 0)).x - start.x) * voxels;
+        moveTo({start.x + grab, start.y});
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        frames(2);
+        for (int i = 1; i <= 10; ++i) {
+            io.AddMousePosEvent(start.x + grab + pixels * float(i) / 10.0f, start.y + 2.0f);
+            frame();
+        }
+        release();
+    }
+    void build(glm::ivec3 lo, glm::ivec3 hi) { // loose voxels of the Default material, as one step
+        SetVoxels edit{kLooseModel, {}};
+        for (int z = lo.z; z < hi.z; ++z)
+            for (int y = lo.y; y < hi.y; ++y) edit.runs.push_back(runAt({lo.x, y, z}, 9, hi.x - lo.x));
+        CHECK(history.perform(world, {"Build", {SetPaletteSlot{kLooseModel, 9, kDefaultMaterial}, edit}, 0, true}).empty());
+        frame();
+    }
+    void undoAll() {
+        while (history.canUndo()) press(ImGuiKey_Z, ImGuiMod_Ctrl);
+    }
+    const VoxelModel& loose() const { return modelOf(world, kLooseModel); }
+    const VoxelModel& crate() const { return modelOf(world, crateModel); }
+    glm::vec3 positionOf(Uuid id) const { return world.registry().get<Transform>(world.find(id)).position; }
+    std::size_t selectedVoxels() const {
+        const editor::Highlight highlight = editor.highlight();
+        return highlight.cells ? highlight.cells->count() : 0;
+    }
+    std::string materialAt(const VoxelModel& model, glm::ivec3 cell) const {
+        const uint8_t slot = cellAt(model, cell);
+        return slot == 0 ? "" : world.assets().materials.info(model.palette[slot])->name;
+    }
+    Uuid entityNamed(std::string_view name) const {
+        for (const auto [e, id, n] : world.registry().view<const PersistentId, const Name>().each())
+            if (n.value == name) return id.value;
+        return {};
+    }
 
     World world;
     UndoStack history;
     editor::Editor editor;
     editor::Output output;
-    Uuid model, entity, light;
+    Uuid crateModel, crateEntity, light;
     WorldState session;
     ImVec2 imageMin, imageMax;
 
@@ -336,9 +408,10 @@ private:
         glm::mat4 camera(1.0f);
         for (const auto [e, pose] : world.registry().view<const WorldTransform, const ActiveCamera>().each()) camera = pose.worldFromLocal;
         const Ray ray = cameraRay(camera, 1.0f, float(kRender.x) / float(kRender.y), (glm::vec2(question.pixel) + 0.5f) / glm::vec2(kRender));
-        for (const auto [e, id, ref, pose] : world.registry().view<const PersistentId, const VoxelModelRef, const WorldTransform>().each()) {
-            const VoxelModel& m = modelOf(world, ref.model);
-            const std::optional<VoxelHit> hit = raycast(m, {ray.origin - glm::vec3(pose.worldFromLocal[3]) + glm::vec3(m.pivot), ray.direction});
+        for (const auto [e, id, ref] : world.registry().view<const PersistentId, const VoxelModelRef>(entt::exclude<Hidden>).each()) {
+            const std::optional<glm::ivec3> origin = gridOrigin(world.registry(), e);
+            if (!origin) continue;
+            const std::optional<VoxelHit> hit = raycast(modelOf(world, ref.model), {ray.origin - glm::vec3(*origin), ray.direction});
             if (!hit || hit->distance >= nearest) continue;
             nearest = hit->distance;
             result.entity = id.value;
@@ -350,207 +423,359 @@ private:
     std::vector<std::optional<editor::PickQuestion>> questions;
 };
 
-// Cell (x, y, z) of the plate is at (x - 20, y - 8, z - 20) in the world. Its surface is at y = -4.
-glm::vec3 onPlate(float x, float z) {
-    return {x - 20.0f + 0.5f, -4.0f, z - 20.0f + 0.5f};
+// The middle of the top of a cell on the plate, whose highest cells are at y = -5.
+glm::vec3 onPlate(int x, int z) {
+    return {float(x) + 0.5f, -4.0f, float(z) + 0.5f};
 }
+constexpr glm::vec3 kCrateTop{12.5f, -1.0f, -11.5f}; // on the crate, which has 4 x 3 x 4 voxels
+constexpr glm::vec3 kCrateMiddle{12.0f, -2.5f, -12.0f};
+constexpr std::size_t kPlate = 40 * 40 * 4, kCrate = 4 * 3 * 4;
 } // namespace
 
 VX_TEST("editor.click_selects") {
     ToolSession s;
-    s.click(s.screen(onPlate(5, 5)));
-    s.frames(4);
-    CHECK(s.editor.selection() == s.entity);
-    s.click(s.screen({10, 5, 10})); // the light's icon is in front of the plate
-    s.frames(4);
+    s.clickAt(kCrateTop);
+    CHECK(s.editor.selection() == s.crateEntity && s.selectedVoxels() == 0);
+    s.clickAt({-15, 5, 15}); // the light's icon is in front of the plate
     CHECK(s.editor.selection() == s.light);
+    s.clickAt(onPlate(3, 4)); // a loose voxel
+    CHECK(s.editor.selection().isNull() && s.selectedVoxels() == 1 && s.editor.highlight().entity == kLooseVoxels);
+    CHECK(s.editor.highlight().cells->contains({3, -5, 4}));
+    s.clickAt(onPlate(5, 4), true);
+    CHECK(s.selectedVoxels() == 2); // Ctrl adds ...
+    s.clickAt(onPlate(3, 4), true);
+    CHECK(s.selectedVoxels() == 1 && s.editor.highlight().cells->contains({5, -5, 4})); // ... and takes away
     s.click({s.imageMin.x + 5, s.imageMin.y + 5}); // sky
     s.frames(4);
-    CHECK(s.editor.selection().isNull());
-    CHECK(s.history.stepCount() == 0);
+    CHECK(s.editor.selection().isNull() && s.selectedVoxels() == 0);
+    CHECK(s.history.stepCount() == 0 && capture(s.world) == s.session);
 }
 
 VX_TEST("editor.brushes") {
     ToolSession s;
-    const Uuid red = addMaterial(s.world, "Red", {.albedo = {1, 0, 0}});
-    s.editor.select(s.entity);
-    const auto cell = [&](uint32_t x, uint32_t y, uint32_t z) { return s.plate().palette[cellAt(s.plate(), x, y, z)]; };
-
     // Place: one stroke is one layer and one undo step, without gaps although the mouse jumps.
     s.press(ImGuiKey_2);
-    s.drag({onPlate(5, 10), onPlate(30, 10), onPlate(30, 20)});
-    for (uint32_t x = 5; x <= 30; ++x) CHECK_MSG(cellAt(s.plate(), x, 4, 10) != 0, "gap at {}", x);
-    for (uint32_t z = 10; z <= 20; ++z) CHECK(cellAt(s.plate(), 30, 4, z) != 0);
-    CHECK(countSolidCells(s.plate()) == 40 * 40 * 4 + 26 + 10); // and nothing on top of itself
-    CHECK(cell(5, 4, 10) == kDefaultMaterial);
+    s.drag({onPlate(-15, -10), onPlate(10, -10), onPlate(10, 0)});
+    for (int x = -15; x <= 10; ++x) CHECK_MSG(cellAt(s.loose(), {x, -4, -10}) != 0, "gap at {}", x);
+    for (int z = -10; z <= 0; ++z) CHECK(cellAt(s.loose(), {10, -4, z}) != 0 || z == -10);
+    CHECK(countSolidCells(s.loose()) == kPlate + 26 + 10); // and nothing on top of itself
+    CHECK(s.materialAt(s.loose(), {-15, -4, -10}) == "Default");
     CHECK(s.history.stepCount() == 1 && s.history.undoName() == "Place voxels");
 
     // Erase: removes one layer, does not drill down.
     s.press(ImGuiKey_3);
-    s.drag({onPlate(10, 30), onPlate(12, 30), onPlate(10, 30)});
-    for (uint32_t x = 10; x <= 12; ++x) CHECK(cellAt(s.plate(), x, 3, 30) == 0 && cellAt(s.plate(), x, 2, 30) != 0);
+    s.drag({onPlate(-10, 10), onPlate(-8, 10), onPlate(-10, 10)});
+    for (int x = -10; x <= -8; ++x) CHECK(cellAt(s.loose(), {x, -5, 10}) == 0 && cellAt(s.loose(), {x, -6, 10}) != 0);
 
-    // Pick a material, then paint with another one: the shape stays.
+    // Pick a material, then use it: the shape stays.
     s.press(ImGuiKey_5);
-    s.click(s.screen(onPlate(35, 35)));
-    s.frames(4);
-    s.press(ImGuiKey_2);
-    s.click(s.screen(onPlate(35, 35)));
-    s.frames(4);
-    CHECK(cell(35, 4, 35) == cell(35, 3, 35));
-    static_cast<void>(red);
-    const std::size_t solid = countSolidCells(s.plate());
+    s.clickAt(kCrateTop);
+    const std::size_t solid = countSolidCells(s.loose());
     s.press(ImGuiKey_4);
-    s.drag({onPlate(2, 2), onPlate(20, 2)});
-    CHECK(countSolidCells(s.plate()) == solid);
+    s.drag({onPlate(-18, -18), onPlate(0, -18)});
+    CHECK(countSolidCells(s.loose()) == solid);
+    for (int x = -18; x <= 0; ++x) CHECK(s.materialAt(s.loose(), {x, -5, -18}) == "Wood" && s.materialAt(s.loose(), {x, -6, -18}) == "Grey");
+    CHECK(s.history.undoName() == "Paint voxels");
 
-    while (s.history.canUndo()) s.press(ImGuiKey_Z, ImGuiMod_Ctrl);
-    WorldState now = capture(s.world);
-    now.materials.erase(red);
-    CHECK(now == s.session);
+    s.undoAll();
+    CHECK(capture(s.world) == s.session);
+}
+
+VX_TEST("editor.voxels_can_be_placed_anywhere") {
+    ToolSession s;
+    s.press(ImGuiKey_2);
+    s.clickAt(kCrateTop); // on a group: it stays as it is, the new voxel is loose
+    CHECK(countSolidCells(s.crate()) == kCrate && cellAt(s.loose(), {12, -1, -12}) != 0);
+    s.drag({{18.5f, -4.0f, 5.5f}, {24.5f, -4.0f, 5.5f}}); // past the edge of the plate
+    for (int x = 18; x <= 24; ++x) CHECK(cellAt(s.loose(), {x, -4, 5}) != 0);
+    s.clickAt({30.5f, 0.0f, 12.5f}); // where nothing is, the floor is at y = 0
+    CHECK(cellAt(s.loose(), {30, 0, 12}) != 0);
+    s.press(ImGuiKey_6);
+    s.dragBox({-40.5f, 0.0f, 0.5f}, {-30.5f, 0.0f, 3.5f}, 5.0f);
+    CHECK(s.history.stepCount() == 3); // nothing happens until the button is released
+    s.release();
+    CHECK(cellAt(s.loose(), {-35, 5, 2}) != 0 && cellAt(s.loose(), {-35, 6, 2}) == 0);
+    s.undoAll();
+    CHECK(capture(s.world) == s.session);
 }
 
 VX_TEST("editor.box_tools") { // E14
     ToolSession s;
-    const Uuid red = addMaterial(s.world, "Red", {.albedo = {1, 0, 0}});
-    const WorldState before = capture(s.world);
-    s.editor.select(s.entity);
-    ImGuiIO& io = ImGui::GetIO();
-    // Drags from one cell to another; with Shift the mouse then goes up or down from there.
-    const auto drag = [&](glm::vec3 from, glm::vec3 to, float up) {
-        s.moveTo(s.screen(from));
-        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
-        s.frames(4);
-        s.moveTo(s.screen(to));
-        io.AddKeyEvent(ImGuiMod_Shift, true);
-        s.frame();
-        to.y += up;
-        s.moveTo(s.screen(to));
-        io.AddKeyEvent(ImGuiMod_Shift, false);
-        s.frame();
-    };
-    const auto release = [&] {
-        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
-        s.frames(4);
-    };
-    const std::size_t solid = countSolidCells(s.plate());
-
     s.press(ImGuiKey_6);
-    drag(onPlate(15, 12), onPlate(10, 20), 3.0f); // backwards is fine, too
-    CHECK(capture(s.world) == before);            // nothing happens until the button is released
-    release();
-    CHECK_MSG(countSolidCells(s.plate()) == solid + 6 * 9 * 4, "{} new voxels", countSolidCells(s.plate()) - solid);
-    CHECK(cellAt(s.plate(), 10, 4, 12) != 0 && cellAt(s.plate(), 15, 7, 20) != 0);
+    // Seen from above, heights are easier to hit far from the middle.
+    s.dragBox(onPlate(-5, 8), onPlate(-19, 18), 3.0f); // backwards is fine, too
+    CHECK(capture(s.world) == s.session);              // nothing happens until the button is released
+    s.release();
+    CHECK_MSG(countSolidCells(s.loose()) == kPlate + 15 * 11 * 4, "{} new voxels", countSolidCells(s.loose()) - kPlate);
+    CHECK(cellAt(s.loose(), {-19, -4, 8}) != 0 && cellAt(s.loose(), {-5, -1, 18}) != 0);
     CHECK(s.history.stepCount() == 1 && s.history.undoName() == "Fill box");
 
     s.press(ImGuiKey_7);
-    drag(onPlate(30, 30), onPlate(35, 31), -2.0f);
-    release();
-    CHECK(countSolidCells(s.plate()) == solid + 6 * 9 * 4 - 6 * 2 * 3);
-    CHECK(cellAt(s.plate(), 30, 1, 30) == 0 && cellAt(s.plate(), 30, 0, 30) != 0);
+    s.dragBox(onPlate(9, 15), onPlate(19, 19), -2.0f);
+    s.release();
+    CHECK(countSolidCells(s.loose()) == kPlate + 15 * 11 * 4 - 11 * 5 * 3);
+    CHECK(cellAt(s.loose(), {9, -7, 15}) == 0 && cellAt(s.loose(), {9, -8, 15}) != 0);
     CHECK(s.history.stepCount() == 2 && s.history.undoName() == "Erase box");
 
     const WorldState now = capture(s.world);
-    drag(onPlate(2, 2), onPlate(8, 8), 0.0f); // Esc gives up
+    s.dragBox(onPlate(-18, -18), onPlate(-12, -12)); // Esc gives up
     s.press(ImGuiKey_Escape);
-    release();
+    s.release();
     CHECK(capture(s.world) == now);
 
-    s.press(ImGuiKey_6);
-    drag(onPlate(35, 5), {200, -4, 5}, 0.0f); // ends at the edge of the model
-    release();
-    CHECK(cellAt(s.plate(), 39, 4, 5) != 0);
-    for (int i = 0; i < 3; ++i) s.press(ImGuiKey_Z, ImGuiMod_Ctrl);
-    CHECK(capture(s.world) == before);
-    static_cast<void>(red);
+    s.press(ImGuiKey_7); // goes through everything, whatever group it is in
+    s.dragBox({11.5f, -1.0f, -10.5f}, {13.5f, -1.0f, -13.5f}, -8.0f);
+    s.release();
+    CHECK(countSolidCells(s.crate()) == kCrate - 3 * 3 * 4 && countSolidCells(s.loose()) < kPlate + 15 * 11 * 4 - 11 * 5 * 3 - 3 * 4);
+    s.undoAll();
+    CHECK(capture(s.world) == s.session);
 }
 
-VX_TEST("editor.brushes_change_only_the_selected_entity") {
+VX_TEST("editor.select_and_group") { // what the redesign is about (ADR-0033)
     ToolSession s;
-    VoxelModel cube = makeVoxelModel({6, 6, 6});
-    cube.pivot = {3, 0, 3};
-    const Uuid empty = addModel(s.world, cube, "Empty");
-    const Uuid other = addEntity(s.world, "Other", {Transform{{-10, -4, 0}, {1, 0, 0, 0}}, VoxelModelRef{empty}});
-    s.frame();
-    const WorldState before = capture(s.world);
+    s.build({-10, -4, 0}, {-4, 0, 1}); // a small wall
+    const WorldState built = capture(s.world);
 
-    s.press(ImGuiKey_2);
-    s.click(s.screen(onPlate(30, 30))); // nothing is selected
-    s.frames(4);
-    CHECK(capture(s.world) == before);
+    // Around it on the ground: all that stands there is selected, and seen while the mouse moves.
+    s.press(ImGuiKey_8);
+    s.dragBox(onPlate(-13, -3), onPlate(-1, 4));
+    CHECK(s.selectedVoxels() == 6 * 4 && s.editor.highlight().entity == kLooseVoxels);
+    s.release();
+    CHECK(s.selectedVoxels() == 6 * 4 && capture(s.world) == built);
 
-    s.editor.select(other); // an empty model: the first voxels go on the floor of its box
-    s.click(s.screen(onPlate(30, 30))); // outside the box
-    s.frames(4);
-    CHECK(capture(s.world) == before);
-    s.click(s.screen({-9.5f, -4.0f, 0.5f}));
-    s.frames(4);
-    CHECK(countSolidCells(modelOf(s.world, empty)) == 1 && cellAt(modelOf(s.world, empty), 3, 0, 3) != 0);
+    s.press(ImGuiKey_G, ImGuiMod_Ctrl);
+    const Uuid group = s.editor.selection();
+    CHECK(group == s.entityNamed("Group") && s.selectedVoxels() == 0);
+    const VoxelModel& model = modelOf(s.world, s.world.registry().get<VoxelModelRef>(s.world.find(group)).model);
+    CHECK(countSolidCells(model) == 24 && countSolidCells(s.loose()) == kPlate);
+    CHECK((solidBounds(model) == CellBox{{-3, 0, 0}, {3, 4, 1}}) && s.positionOf(group) == glm::vec3(-7, -4, 0)); // it stands on its position
+    CHECK(s.history.undoName() == "Group voxels");
 
-    const WorldState placed = capture(s.world);
-    s.click(s.screen(onPlate(30, 30))); // now the plate is clicked, but it is not selected
-    s.frames(4);
-    CHECK(capture(s.world) == placed);
-}
-
-VX_TEST("editor.the_edge_of_a_model") { // nothing is placed outside, and the way out is offered
-    ToolSession s;
-    s.editor.select(s.entity);
-    s.press(ImGuiKey_2);
-    for (int i = 0; i < 6; ++i) { // from height 4 to 8, then twice at the edge
-        s.click(s.screen({0.5f, -4.0f + float(std::min(i, 4)), 0.5f}));
-        s.frames(4);
-    }
-    CHECK(countSolidCells(s.plate()) == 40 * 40 * 4 + 4 && cellAt(s.plate(), 20, 7, 20) != 0);
-    CHECK(s.history.stepCount() == 4);
-}
-
-VX_TEST("editor.gizmo_moves_models_by_whole_voxels") {
-    ToolSession s;
-    s.editor.select(s.entity);
-    s.frames(3);
-    const auto position = [&](Uuid id) { return s.world.registry().get<Transform>(s.world.find(id)).position; };
-    // The x arrow starts at the pivot and points right.
-    const ImVec2 pivot = s.screen({0, 0, 0});
-    const auto dragArrow = [&](float pixels) {
-        ImGuiIO& io = ImGui::GetIO();
-        const float grab = (s.imageMax.x - s.imageMin.x) * 0.03f;
-        s.moveTo({pivot.x + grab, pivot.y});
-        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
-        s.frames(2);
-        for (int i = 1; i <= 10; ++i) {
-            io.AddMousePosEvent(pivot.x + grab + pixels * float(i) / 10.0f, pivot.y + 3.0f);
-            s.frame();
-            const glm::vec3 p = position(s.editor.selection());
-            CHECK(p.y == 0.0f && p.z == 0.0f);
-            if (s.editor.selection() == s.entity) CHECK(p.x == std::round(p.x));
-        }
-        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
-        s.frames(3);
-    };
-    const float voxel = s.screen({1, 0, 0}).x - pivot.x;
-    dragArrow(voxel * 7.2f);
-    CHECK_MSG(position(s.entity).x == 7.0f, "{}", position(s.entity).x);
-    CHECK(s.history.stepCount() == 1);
+    // It moves as one, over other voxels without harming them.
+    s.dragArrow({-7.0f, -2.0f, 0.5f}, 19.3f);
+    CHECK_MSG(s.positionOf(group) == glm::vec3(12, -4, 0), "{}", s.positionOf(group).x);
+    CHECK(countSolidCells(s.loose()) == kPlate);
     s.press(ImGuiKey_Z, ImGuiMod_Ctrl);
-    CHECK(position(s.entity) == glm::vec3(0.0f));
-    CHECK(s.editor.selection() == s.entity); // the drag did not count as a click
 
-    // Lights move freely, and a child of a turned parent goes where the arrow points.
+    s.press(ImGuiKey_G, ImGuiMod_Ctrl); // no voxels are selected: no effect
+    CHECK(s.history.undoName() == "Group voxels" && s.history.canRedo());
+    s.editor.select(group);
+    s.frame();
+    ImGui::GetIO().AddKeyEvent(ImGuiMod_Shift, true);
+    s.press(ImGuiKey_G, ImGuiMod_Ctrl); // Ctrl+Shift+G: the same voxels as before, loose again
+    ImGui::GetIO().AddKeyEvent(ImGuiMod_Shift, false);
+    CHECK(s.world.find(group) == entt::null && s.history.undoName() == "Ungroup \"Group\"");
+    CHECK(capture(s.world) == built);
+    s.undoAll();
+    CHECK(capture(s.world) == s.session);
+}
+
+VX_TEST("editor.box_select") {
+    ToolSession s;
+    s.press(ImGuiKey_8);
+    s.dragBox(onPlate(-10, 5), onPlate(-6, 7)); // nothing stands there: the surface itself
+    s.release();
+    CHECK(s.selectedVoxels() == 5 * 3 && s.editor.highlight().cells->contains({-10, -5, 5}));
+    s.dragBox(onPlate(0, 5), onPlate(1, 5), -3.0f, true); // Ctrl adds, Shift goes down
+    s.release();
+    CHECK(s.selectedVoxels() == 5 * 3 + 2 * 3 && s.editor.highlight().cells->contains({1, -7, 5}));
+    s.dragBox(onPlate(-10, 5), onPlate(-9, 7), 0.0f, true); // Ctrl on something selected takes away
+    CHECK(s.selectedVoxels() == 3 * 3 + 2 * 3);
+    s.press(ImGuiKey_Escape); // never mind
+    s.release();
+    CHECK(s.selectedVoxels() == 5 * 3 + 2 * 3);
+
+    s.dragBox(onPlate(8, -16), onPlate(16, -8)); // only a group stands there: it is not taken apart
+    s.release();
+    CHECK(s.selectedVoxels() == 0);
+
+    s.press(ImGuiKey_A, ImGuiMod_Ctrl);
+    CHECK(s.selectedVoxels() == kPlate);
+    CHECK(s.history.stepCount() == 0 && capture(s.world) == s.session);
+}
+
+VX_TEST("editor.select_same") {
+    ToolSession s;
+    s.build({-10, -4, 0}, {-4, -1, 3}); // 6 x 3 x 3 voxels of another material
+    s.press(ImGuiKey_9);
+    s.clickAt({-7.5f, -1.0f, 1.5f});
+    CHECK(s.selectedVoxels() == 6 * 3 * 3);
+    s.clickAt(onPlate(5, 5));
+    CHECK(s.selectedVoxels() == kPlate);
+    s.clickAt(kCrateTop); // in a group that is not open: the selection stays
+    CHECK(s.selectedVoxels() == kPlate);
+    s.press(ImGuiKey_Delete);
+    CHECK(countSolidCells(s.loose()) == 6 * 3 * 3 && s.selectedVoxels() == 0);
+    s.undoAll();
+    CHECK(capture(s.world) == s.session);
+}
+
+VX_TEST("editor.selected_voxels_can_be_moved") {
+    ToolSession s;
+    s.build({-10, -4, 0}, {-6, -1, 1}); // 4 x 3 x 1
+    s.press(ImGuiKey_9);
+    s.clickAt({-8.5f, -1.0f, 0.5f});
+    CHECK(s.selectedVoxels() == 12);
+    s.dragArrow({-8.0f, -2.5f, 0.5f}, 6.2f);
+    CHECK(s.history.stepCount() == 2 && s.history.undoName() == "Move voxels");
+    CHECK(cellAt(s.loose(), {-10, -4, 0}) == 0 && cellAt(s.loose(), {-4, -4, 0}) != 0 && cellAt(s.loose(), {-1, -2, 0}) != 0);
+    CHECK(countSolidCells(s.loose()) == kPlate + 12);
+    CHECK(s.selectedVoxels() == 12 && s.editor.highlight().cells->contains({-4, -4, 0})); // still selected, at the new place
+    s.undoAll();
+    CHECK(capture(s.world) == s.session);
+}
+
+VX_TEST("editor.an_open_group_owns_what_is_drawn") {
+    ToolSession s;
+    s.doubleClickAt(kCrateTop);
+    CHECK(s.editor.highlight().front == s.crateEntity && s.editor.selection().isNull());
+    s.press(ImGuiKey_2);
+    s.clickAt(onPlate(0, 0)); // far from the others: a group has no size
+    CHECK(countSolidCells(s.crate()) == kCrate + 1 && countSolidCells(s.loose()) == kPlate);
+    CHECK(cellAt(s.crate(), {0 - 12, 0, 0 + 12}) != 0);
+
+    // Everything else is out of reach meanwhile.
+    const WorldState now = capture(s.world);
+    s.press(ImGuiKey_3);
+    s.clickAt(onPlate(-10, 10));
+    s.press(ImGuiKey_4);
+    s.clickAt(onPlate(-10, 10));
+    s.press(ImGuiKey_7);
+    s.dragBox(onPlate(-10, 10), onPlate(-8, 12), -2.0f);
+    s.release();
+    CHECK(capture(s.world) == now);
+
+    // Some of its voxels leave the group.
+    s.press(ImGuiKey_1);
+    s.clickAt({0.5f, -3.0f, 0.5f});
+    CHECK(s.selectedVoxels() == 1 && s.editor.highlight().entity == s.crateEntity);
+    ImGui::GetIO().AddKeyEvent(ImGuiMod_Shift, true);
+    s.press(ImGuiKey_G, ImGuiMod_Ctrl);
+    ImGui::GetIO().AddKeyEvent(ImGuiMod_Shift, false);
+    CHECK(countSolidCells(s.crate()) == kCrate && cellAt(s.loose(), {0, -4, 0}) != 0);
+
+    s.press(ImGuiKey_Escape); // leaves the group and selects it
+    CHECK(s.editor.highlight().front.isNull() && s.editor.selection() == s.crateEntity);
+    s.doubleClickAt(kCrateTop);
+    CHECK(s.editor.highlight().front == s.crateEntity);
+    s.clickAt(onPlate(-10, 10)); // a click on something else does as well
+    CHECK(s.editor.highlight().front.isNull() && s.selectedVoxels() == 1);
+    s.undoAll();
+    CHECK(capture(s.world) == s.session);
+}
+
+VX_TEST("editor.voxels_join_an_existing_group") { // "later group them with a model if they wish to do so"
+    ToolSession s;
+    s.press(ImGuiKey_2);
+    s.drag({onPlate(5, -12), onPlate(8, -12)});
+    s.press(ImGuiKey_9);
+    s.clickAt({6.5f, -3.0f, -11.5f});
+    CHECK(s.selectedVoxels() == 4);
+    s.press(ImGuiKey_1);
+    s.clickAt(kCrateTop, true); // Ctrl+click: the voxels stay selected
+    CHECK(s.editor.selection() == s.crateEntity && s.selectedVoxels() == 4);
+    s.press(ImGuiKey_G, ImGuiMod_Ctrl);
+    CHECK(countSolidCells(s.loose()) == kPlate && countSolidCells(s.crate()) == kCrate + 4);
+    CHECK(s.materialAt(s.crate(), {5 - 12, 0, 0}) == "Default" && s.materialAt(s.crate(), {0, 0, 0}) == "Wood");
+    CHECK(s.editor.selection() == s.crateEntity && s.history.undoName() == "Add voxels to \"Crate\"");
+    s.undoAll();
+    CHECK(capture(s.world) == s.session);
+}
+
+VX_TEST("editor.duplicate_and_duplicate_linked") {
+    ToolSession s;
+    s.editor.select(s.crateEntity);
+    s.frame();
+    s.press(ImGuiKey_D, ImGuiMod_Ctrl);
+    const Uuid copy = s.editor.selection();
+    const auto modelOfEntity = [&](Uuid id) { return s.world.registry().get<VoxelModelRef>(s.world.find(id)).model; };
+    CHECK(copy != s.crateEntity && modelOfEntity(copy) != s.crateModel);
+    CHECK(s.positionOf(copy) == glm::vec3(17, -4, -12)); // next to the original
+    s.press(ImGuiKey_Delete);
+    CHECK(capture(s.world) == s.session); // its voxels are gone with it
+
+    s.editor.select(s.crateEntity);
+    s.frame();
+    ImGui::GetIO().AddKeyEvent(ImGuiMod_Shift, true);
+    s.press(ImGuiKey_D, ImGuiMod_Ctrl);
+    ImGui::GetIO().AddKeyEvent(ImGuiMod_Shift, false);
+    const Uuid linked = s.editor.selection();
+    CHECK(linked != s.crateEntity && modelOfEntity(linked) == s.crateModel);
+    s.press(ImGuiKey_3);
+    s.clickAt(kCrateTop); // one edit changes both
+    CHECK(countSolidCells(s.crate()) == kCrate - 1);
+    s.editor.select(linked);
+    s.frame();
+    s.press(ImGuiKey_Delete); // the other one still needs the voxels
+    CHECK(countSolidCells(s.crate()) == kCrate - 1);
+    s.undoAll();
+    CHECK(capture(s.world) == s.session);
+}
+
+VX_TEST("editor.nested_groups") {
+    ToolSession s;
+    const Uuid outer = addEntity(s.world, "Outer", {Transform{{1, 2, 3}, {1, 0, 0, 0}}});
+    mustApply(s.world, SetComponent{s.crateEntity, Hierarchy{outer, 0}});
+    mustApply(s.world, SetComponent{s.crateEntity, Transform{{11, -6, -15}, {1, 0, 0, 0}}}); // in the same place as before
+    s.frame();
+    const WorldState start = capture(s.world);
+    s.clickAt(kCrateTop);
+    CHECK(s.editor.selection() == outer); // the outermost group first ...
+    s.dragArrow(kCrateMiddle, -4.1f);
+    CHECK(s.positionOf(outer) == glm::vec3(-3, 2, 3));
+    s.press(ImGuiKey_Z, ImGuiMod_Ctrl);
+    s.doubleClickAt(kCrateTop);
+    CHECK(s.editor.highlight().front == outer);
+    s.clickAt(kCrateTop);
+    CHECK(s.editor.selection() == s.crateEntity); // ... then what is inside
+    s.doubleClickAt(kCrateTop);
+    CHECK(s.editor.highlight().front == s.crateEntity);
+    s.press(ImGuiKey_Escape);
+    s.press(ImGuiKey_Escape); // deselects the crate
+    s.press(ImGuiKey_Escape);
+    CHECK(s.editor.highlight().front.isNull() && s.editor.selection() == outer);
+
+    s.press(ImGuiKey_G, ImGuiMod_Ctrl); // without voxels there is nothing to group
+    ImGui::GetIO().AddKeyEvent(ImGuiMod_Shift, true);
+    s.press(ImGuiKey_G, ImGuiMod_Ctrl); // the groups inside move up and stay where they are
+    ImGui::GetIO().AddKeyEvent(ImGuiMod_Shift, false);
+    CHECK(s.world.find(outer) == entt::null && s.positionOf(s.crateEntity) == glm::vec3(12, -4, -12));
+    s.undoAll();
+    CHECK(capture(s.world) == start);
+}
+
+VX_TEST("editor.gizmo_moves_groups_by_whole_voxels") {
+    ToolSession s;
+    s.editor.select(s.crateEntity);
+    s.frames(3);
+    s.dragArrow(kCrateMiddle, -7.2f); // the arrows are in the middle of the voxels, not at the position
+    CHECK_MSG(s.positionOf(s.crateEntity) == glm::vec3(5, -4, -12), "{}", s.positionOf(s.crateEntity).x);
+    CHECK(s.history.stepCount() == 1);
+    CHECK(s.editor.selection() == s.crateEntity); // the drag did not count as a click
+    s.press(ImGuiKey_Z, ImGuiMod_Ctrl);
+    CHECK(capture(s.world) == s.session);
+
+    // A child of a turned parent goes where the arrow points.
     const Uuid parent = addEntity(s.world, "Turned", {Transform{{0, 0, 0}, glm::angleAxis(glm::radians(90.0f), glm::vec3(0, 1, 0))}});
-    const Uuid child = addEntity(s.world, "Child", {Hierarchy{parent, 0}, Transform{}, VoxelModelRef{s.model}});
+    const Uuid child = addEntity(s.world, "Child", {Hierarchy{parent, 0}, Transform{}, VoxelModelRef{s.crateModel}});
     s.editor.select(child);
     s.frames(3);
-    ImGuiIO& io = ImGui::GetIO();
-    s.moveTo({pivot.x + (s.imageMax.x - s.imageMin.x) * 0.03f, pivot.y});
-    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
-    s.frames(2);
-    io.AddMousePosEvent(io.MousePos.x + voxel * 5.0f, pivot.y);
-    s.frames(3);
-    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
-    s.frames(3);
+    s.dragArrow({0.0f, 1.5f, 0.0f}, 5.0f);
     CHECK(glm::distance(glm::vec3(s.world.registry().get<WorldTransform>(s.world.find(child)).worldFromLocal[3]), glm::vec3(5, 0, 0)) < 1e-3f);
-    CHECK_MSG(glm::distance(position(child), glm::vec3(0, 0, 5)) < 1e-3f, "{} {} {}", position(child).x, position(child).y, position(child).z);
+    CHECK_MSG(glm::distance(s.positionOf(child), glm::vec3(0, 0, 5)) < 1e-3f, "{} {} {}", s.positionOf(child).x, s.positionOf(child).y, s.positionOf(child).z);
+}
+
+VX_TEST("editor.hidden_voxels_are_left_alone") {
+    ToolSession s;
+    mustApply(s.world, SetComponent{kLooseVoxels, Disabled{}});
+    s.frame();
+    const WorldState before = capture(s.world);
+    s.press(ImGuiKey_2); // they would be invisible
+    s.clickAt(onPlate(0, 0));
+    s.press(ImGuiKey_7);
+    s.dragBox({0.5f, 0.0f, 0.5f}, {5.5f, 0.0f, 5.5f}, -9.0f);
+    s.release();
+    CHECK(capture(s.world) == before);
 }
 
 // ---- actions -----------------------------------------------------------------------------------------
@@ -633,90 +858,151 @@ VX_TEST("editor.sun_is_turned_not_moved") {
 VX_TEST("editor.make_unique") {
     ActionFixture f;
     const Uuid tree = f.entity("Tree"), model = f.modelOfEntity(tree);
-    CHECK(entitiesUsing(f.world, model).size() == 9);
-    f.perform("model", editor::makeModelUnique(f.world, tree).commands);
+    CHECK(editor::linkedCopies(f.world, tree) == 8);
+    f.perform("independent", editor::makeIndependent(f.world, tree).commands);
     const Uuid own = f.modelOfEntity(tree);
-    CHECK(own != model && entitiesUsing(f.world, model).size() == 8 && sameContents(modelOf(f.world, own), modelOf(f.world, model)));
-    CHECK(f.world.assets().models.info(own)->name == "Tree copy");
+    CHECK(own != model && editor::linkedCopies(f.world, tree) == 0 && entitiesUsing(f.world, model).size() == 8);
+    CHECK(sameContents(modelOf(f.world, own), modelOf(f.world, model)));
 
-    // A material for one model: all its voxels follow, other models do not.
-    const Uuid leaves = f.material("Leaves");
+    // A material for one group: all its voxels follow, others do not.
+    const Uuid leaves = f.material("Leaves"), wood = f.material("Wood");
     const std::size_t uses = palettesUsing(f.world, leaves).size();
-    const editor::Creation forModel = editor::makeMaterialUnique(f.world, own, leaves);
-    f.perform("for model", forModel.commands);
-    CHECK(palettesUsing(f.world, leaves).size() == uses - 1 && palettesUsing(f.world, forModel.id).size() == 1);
+    const editor::Plan forGroup = editor::makeMaterialUnique(f.world, tree, leaves);
+    f.perform("for the group", forGroup.commands);
+    CHECK(palettesUsing(f.world, leaves).size() == uses - 1 && palettesUsing(f.world, forGroup.created).size() == 1);
 
-    // And for one voxel.
-    const glm::ivec3 trunk(20, 1, 20);
-    const auto forVoxel = editor::makeMaterialUnique(f.world, own, trunk);
-    CHECK(forVoxel);
-    f.perform("for voxel", forVoxel->commands);
+    // And for some voxels.
     const VoxelModel& m = modelOf(f.world, own);
-    CHECK(m.palette[cellAt(m, 20, 1, 20)] == forVoxel->id && m.usage[cellAt(m, 20, 1, 20)] == 1);
-    CHECK(m.palette[cellAt(m, 20, 2, 20)] == f.material("Wood"));
+    glm::ivec3 trunk(0);
+    for (const VoxelRun& run : allRuns(m))
+        if (m.palette[run.material] == wood) trunk = {run.x, run.y, run.z};
+    editor::VoxelSelection selection{.entity = tree, .cells = {}};
+    selection.cells.add(trunk);
+    const editor::Plan forVoxel = editor::makeMaterialUnique(f.world, selection, wood);
+    CHECK_MSG(forVoxel.problem.empty(), "{}", forVoxel.problem);
+    const std::size_t before = m.usage[slotOf(m, wood)];
+    f.perform("for voxels", forVoxel.commands);
+    CHECK(m.palette[cellAt(m, trunk)] == forVoxel.created && m.usage[cellAt(m, trunk)] == 1 && m.usage[slotOf(m, wood)] == before - 1);
+    CHECK(!editor::makeMaterialUnique(f.world, selection, wood).problem.empty()); // not any more
 }
 
-VX_TEST("editor.full_palette") {
+VX_TEST("editor.palettes_fill_up") { // 255 materials per group; the user never sees slots
     World world;
-    VoxelModel model = makeVoxelModel({16, 16, 16});
+    VoxelModel model;
     std::vector<VoxelRun> runs;
-    for (uint32_t slot = 1; slot < gpu::kPaletteSize; ++slot) {
-        model.palette[slot] = addMaterial(world, "m");
-        runs.push_back({uint16_t(slot % 16), uint16_t(slot / 16), 0, uint8_t(slot)});
+    for (int slot = 1; slot < int(gpu::kPaletteSize); ++slot) {
+        model.palette[std::size_t(slot)] = addMaterial(world, "m");
+        runs.push_back(runAt({slot, 0, 0}, uint32_t(slot)));
     }
     applySetVoxels(model, runs);
     const Uuid id = addModel(world, model), extra = addMaterial(world, "extra");
-    std::vector<Command> commands;
-    CHECK(!editor::slotFor(world, id, extra, commands) && commands.empty());
-    CHECK(!editor::makeMaterialUnique(world, id, glm::ivec3(1, 0, 0)));
-    CHECK(editor::slotFor(world, id, model.palette[77], commands) == uint8_t{77} && commands.empty());
-    CHECK(editor::removeUnusedSlots(world, id).empty());
-    mustApply(world, SetVoxels{id, {{1, 0, 0, 0}}});
-    CHECK(!editor::slotFor(world, id, extra, commands)); // the slot still names its material
-    for (const Command& command : editor::removeUnusedSlots(world, id)) mustApply(world, command);
-    CHECK(editor::slotFor(world, id, extra, commands) == uint8_t{1} && commands.size() == 1);
+    const Uuid entity = addEntity(world, "full", {Transform{{0, 7, 0}, {1, 0, 0, 0}}, VoxelModelRef{id}});
+    propagateTransforms(world);
+    {
+        editor::VoxelChanges changes(world);
+        CHECK(!changes.set(entity, {5, 5, 5}, extra) && !changes.problem().empty() && changes.empty());
+        CHECK(changes.set(entity, {5, 5, 5}, model.palette[77]));
+        const std::vector<Command> commands = changes.take();
+        CHECK(commands.size() == 1); // no new slot
+        mustApply(world, commands[0]);
+        CHECK(cellAt(modelOf(world, id), {5, 5 - 7, 5}) == 77);
+    }
+    mustApply(world, SetVoxels{id, {runAt({3, 0, 0}, 0)}}); // slot 3 names a material that no voxel has any more
+    editor::VoxelChanges changes(world);
+    CHECK(changes.set(entity, {9, 9, 9}, extra));
+    for (const Command& command : changes.take()) mustApply(world, command);
+    CHECK(modelOf(world, id).palette[3] == extra && cellAt(modelOf(world, id), {9, 2, 9}) == 3);
+
+    editor::VoxelChanges far(world);
+    CHECK(!far.set(entity, {kReach, 7, 0}, extra) && !far.set(entity, {kReach - 5, 7, 0}, extra, 6) && !far.problem().empty());
+}
+
+VX_TEST("editor.groups_without_voxels_get_some") {
+    World world;
+    const Uuid group = addEntity(world, "New", {Transform{{10, 0, 0}, {1, 0, 0, 0}}});
+    propagateTransforms(world);
+    const WorldState before = capture(world);
+    editor::VoxelChanges changes(world);
+    CHECK(changes.set(group, {10, 0, 0}, kDefaultMaterial) && changes.set(group, {11, 0, 0}, kDefaultMaterial));
+    UndoStack history;
+    CHECK(history.perform(world, {"draw", changes.take(), 0, true}).empty());
+    const Uuid model = world.registry().get<VoxelModelRef>(world.find(group)).model;
+    CHECK(countSolidCells(modelOf(world, model)) == 2 && cellAt(modelOf(world, model), {0, 0, 0}) != 0);
+    history.undo(world);
+    CHECK(capture(world) == before);
+}
+
+VX_TEST("editor.rays_agree_with_what_is_seen") { // several groups in one place: the same order as in the image
+    World world;
+    const Uuid model = addModel(world, solidBox({4, 4, 4}));
+    std::vector<Uuid> groups;
+    for (int i = 0; i < 4; ++i) groups.push_back(addEntity(world, "g", {Transform{}, VoxelModelRef{model}}));
+    mustApply(world, CreateModel{kLooseModel, "loose", encodeModel(solidBox({4, 5, 4}))});
+    propagateTransforms(world);
+    const Ray ray{{1.5f, 1.5f, 50.0f}, {0, 0, -1}};
+    std::sort(groups.begin(), groups.end());
+    CHECK(editor::raycast(editor::visibleVoxels(world, {}), ray)->entity == groups[0]);
+    CHECK(editor::raycast(editor::visibleVoxels(world, groups[2]), ray)->entity == groups[2]);
+    CHECK(editor::seenAt(editor::visibleVoxels(world, groups[3]), {1, 1, 1})->entity == groups[3]);
+    CHECK(editor::seenAt(editor::visibleVoxels(world, {}), {1, 4, 1})->entity == kLooseVoxels);
+    CHECK(!editor::seenAt(editor::visibleVoxels(world, {}), {1, 5, 1}));
 }
 
 VX_TEST("editor.fifty_mixed_steps_can_be_undone_and_redone") { // done when: M9
     ActionFixture f;
-    f.perform("delete the ground", editor::deleteModel(f.world, f.modelOfEntity(f.entity("Ground")))); // large, so comparing it is slow
+    f.perform("delete the ground", {CreateModel{kLooseModel, "loose", encodeModel(solidBox({30, 2, 20}))}}); // large, so comparing it is slow
     std::vector<WorldState> states{capture(f.world)};
     std::mt19937 rng(50);
     const auto anyOf = [&](const std::vector<Uuid>& ids) { return ids[rng() % ids.size()]; };
-    for (int step = 0; step < 60; ++step) {
-        std::vector<Uuid> entities, models, materials;
+    const auto someCells = [&](Uuid entity) {
+        editor::VoxelSelection selection{.entity = entity, .cells = {}};
+        const VoxelModel& model = modelOf(f.world, f.modelOfEntity(entity));
+        const std::optional<CellBox> box = solidBounds(model);
+        if (box) selection.cells = solidCells(model, {box->lo, box->lo + glm::max(glm::ivec3(1), box->size() / 2)});
+        if (box && selection.cells.empty()) selection.cells = solidCells(model, *box);
+        return selection;
+    };
+    int grouped = 0, moved = 0, ungrouped = 0;
+    for (int step = 0; step < 85; ++step) {
+        std::vector<Uuid> entities, materials;
         for (const Entity e : sceneOrder(f.world.registry()))
-            if (f.world.registry().all_of<VoxelModelRef>(e)) entities.push_back(idOf(f.world.registry(), e));
-        f.world.assets().models.forEach([&](auto, const AssetInfo& info, const VoxelModel&) { models.push_back(info.id); });
+            if (const Uuid id = idOf(f.world.registry(), e); id != kLooseVoxels && f.world.registry().all_of<VoxelModelRef>(e)) entities.push_back(id);
         f.world.assets().materials.forEach([&](auto, const AssetInfo& info, const MaterialAsset&) { if (info.id != kDefaultMaterial) materials.push_back(info.id); });
-        const Uuid entity = anyOf(entities), model = f.modelOfEntity(entity), material = anyOf(materials);
-        const glm::uvec3 dims = modelOf(f.world, model).dims;
+        const Uuid entity = anyOf(entities), other = anyOf(entities), material = anyOf(materials);
         std::vector<Command> commands;
-        switch (step % 15) {
-        case 0: commands = editor::duplicateEntity(f.world, entity).commands; break;
-        case 1: commands = {SetComponent{entity, editor::movedTo(f.world, entity, {float(rng() % 99) + 0.4f, 3, -7})}}; break;
-        case 2: commands = editor::makeModelUnique(f.world, entity).commands; break;
-        case 3:
-        case 4: {
-            const auto slot = editor::slotFor(f.world, model, material, commands);
-            commands.push_back(SetVoxels{model, {{0, uint16_t(rng() % dims.y), uint16_t(rng() % dims.z), slot.value(), uint16_t(dims.x)}}});
+        switch (step % 17) {
+        case 0: commands = editor::duplicateEntity(f.world, entity, false).commands; break;
+        case 1: commands = editor::duplicateEntity(f.world, entity, true).commands; break;
+        case 2: commands = {SetComponent{entity, editor::movedTo(f.world, entity, {float(rng() % 99) + 0.4f, 3, -7})}}; break;
+        case 3: commands = editor::makeIndependent(f.world, entity).commands; break;
+        case 4:
+        case 5: {
+            editor::VoxelChanges changes(f.world);
+            for (int i = 0; i < 9; ++i) CHECK(changes.set(i % 2 ? entity : kLooseVoxels, {int(rng() % 60) - 30, int(rng() % 40), int(rng() % 60) - 30}, material, 7));
+            commands = changes.take();
             break;
         }
-        case 5: commands = editor::makeMaterialUnique(f.world, model, material).commands; break;
-        case 6: commands = {editor::resizeAt(model, dims, dims + glm::uvec3(8, 0, 5), {-1, 0, 1})}; break;
-        case 7: commands = {SetMaterial{material, {.albedo = {float(step) / 60.0f, 0, 0}}}}; break;
-        case 8: commands = editor::deleteMaterial(f.world, material); break;
-        case 9: commands = editor::removeUnusedSlots(f.world, model); break;
-        case 10: commands = editor::duplicateModel(f.world, model).commands; break;
-        case 11: commands = editor::deleteEntity(f.world, entity); break;
-        case 12: commands = {SetVoxelSize{0.05f * float(step + 1)}, RenameAsset{model, "renamed"}}; break;
-        case 13: commands = editor::duplicateMaterial(f.world, material).commands; break;
-        default: if (models.size() > 3) commands = editor::deleteModel(f.world, anyOf(models)); break;
+        case 6: commands = editor::makeMaterialUnique(f.world, entity, material).commands; break;
+        case 7:
+        case 8: commands = editor::groupVoxels(f.world, someCells(step % 2 ? kLooseVoxels : entity), step % 3 == 0).commands; grouped += !commands.empty(); break;
+        case 9: commands = {SetMaterial{material, {.albedo = {float(step) / 90.0f, 0, 0}}}}; break;
+        case 10: commands = editor::deleteMaterial(f.world, material); break;
+        case 11: commands = editor::moveVoxels(f.world, someCells(entity), other == entity ? kLooseVoxels : other).commands; moved += !commands.empty(); break;
+        case 12: commands = editor::shiftVoxels(f.world, someCells(kLooseVoxels), {3, 1, -2}).commands; break;
+        case 13: commands = editor::ungroup(f.world, entity).commands; ungrouped += !commands.empty(); break;
+        case 14: commands = {SetVoxelSize{0.05f * float(step + 1)}}; break;
+        case 15: commands = editor::paintVoxels(f.world, someCells(entity), material).commands; break;
+        default: commands = editor::deleteEntity(f.world, entity); break;
         }
         if (commands.empty()) commands = {CreateEntity{generateUuid(), {Name{"filler"}, Transform{}}}};
         f.perform("step", std::move(commands));
         states.push_back(capture(f.world));
+        // Voxels are never out of reach: every model is shown by some entity.
+        f.world.assets().models.forEach([&](auto, const AssetInfo& info, const VoxelModel&) {
+            CHECK_MSG(!entitiesUsing(f.world, info.id).empty(), "step {} leaves the model {} without an entity", step, info.name);
+        });
     }
+    CHECK_MSG(grouped >= 5 && moved >= 2 && ungrouped >= 2, "{} {} {}", grouped, moved, ungrouped);
     for (std::size_t i = states.size() - 1; i-- > 0;) {
         f.history.undo(f.world);
         CHECK_MSG(capture(f.world) == states[i], "undo to step {}", i);

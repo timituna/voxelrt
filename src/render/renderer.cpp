@@ -2,30 +2,24 @@
 
 #include "core/log.h"
 #include "gpu/barrier.h"
+#include "render/bvh.h"
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cmath>
 #include <cstring>
 #include <format>
-#include <iterator>
-#include <span>
-#include <tuple>
-
-#include <glm/gtc/matrix_transform.hpp>
+#include <utility>
 
 namespace vx::render {
 namespace {
 
-using gpu::kBrick;
-using gpu::kEditChunk;
+constexpr VkDeviceSize kChunkBytes = kChunkCells;
+constexpr VkDeviceSize kBrickBytes = sizeof(Chunk::bricks);
 
-constexpr uint32_t kBricksPerChunk = kEditChunk / kBrick;
-constexpr VkDeviceSize kChunkBytes = VkDeviceSize(kEditChunk) * kEditChunk * kEditChunk;
-constexpr VkDeviceSize kChunkOccupancyBytes = VkDeviceSize(kBricksPerChunk) * kBricksPerChunk * kBricksPerChunk;
-
-constexpr VkDeviceSize kUploadBudgetPerFrame = 8ull << 20; // design 9: the rest carries over
-constexpr VkDeviceSize kWholeVolumeBatch = 32ull << 20;
+constexpr VkDeviceSize kUploadPerFrame = 8ull << 20; // more than this is uploaded at once, waiting for the GPU
+constexpr VkDeviceSize kUploadBatch = 32ull << 20;
 
 constexpr gpu::Access kComputeRead{VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
@@ -37,83 +31,36 @@ constexpr gpu::Access kFragmentRead{VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_
 constexpr gpu::Access kHostRead{VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT};
 constexpr gpu::Access kTransferWrite{VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT};
 
-// Copies one edge^3 block out of a grid with x-major rows into tightly packed staging memory.
-void packBlock(std::span<const uint8_t> source, glm::uvec3 gridSize, glm::uvec3 origin, uint32_t edge, std::byte* out) {
-    for (uint32_t z = 0; z < edge; ++z) {
-        for (uint32_t y = 0; y < edge; ++y) {
-            const std::size_t row =
-                origin.x + std::size_t(gridSize.x) * ((origin.y + y) + std::size_t(gridSize.y) * (origin.z + z));
-            std::memcpy(out, &source[row], edge);
-            out += edge;
-        }
-    }
-}
-
-VkBufferImageCopy blockRegion(VkDeviceSize bufferOffset, glm::uvec3 origin, uint32_t edge) {
-    VkBufferImageCopy region{};
-    region.bufferOffset = bufferOffset;
-    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    region.imageOffset = {int32_t(origin.x), int32_t(origin.y), int32_t(origin.z)};
-    region.imageExtent = {edge, edge, edge};
-    return region;
+// The cells of a chunk brick by brick, as shaders/include/dda.glsl reads them: what a ray visits is close together.
+void packCells(const Chunk& chunk, std::byte* out) {
+    using gpu::kBrick, gpu::kChunk;
+    for (uint32_t bz = 0; bz < kChunk; bz += kBrick)
+        for (uint32_t by = 0; by < kChunk; by += kBrick)
+            for (uint32_t bx = 0; bx < kChunk; bx += kBrick)
+                for (uint32_t z = bz; z < bz + kBrick; ++z)
+                    for (uint32_t y = by; y < by + kBrick; ++y, out += kBrick)
+                        std::memcpy(out, &chunk.cells[bx + kChunk * (y + kChunk * z)], kBrick);
 }
 
 // Descriptor set 0, in binding order (design v2 6.2).
-struct Binding {
-    VkDescriptorType type;
-    uint32_t count = 1;
+constexpr VkDescriptorType kBindings[]{
+    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  // 0 scene image
+    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,  // 1 accumulation
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, // 2 cells of all chunks
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, // 3 bricks of all chunks
+    VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, // 4 scene
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, // 5 point lights
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, // 6 instances
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, // 7 palettes
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, // 8 materials
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, // 9 pick results
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, // 10 chunk tables
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, // 11 tree over the instances
+    VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, // 12 selected cells
 };
-constexpr Binding kBindings[]{
-    {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE},                           // 0 scene image
-    {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE},                           // 1 accumulation
-    {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, gpu::kMaxModels}, // 2 voxel cells
-    {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, gpu::kMaxModels}, // 3 voxel occupancy
-    {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER},                          // 4 scene
-    {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER},                          // 5 point lights
-    {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER},                          // 6 model instances
-    {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER},                          // 7 palettes
-    {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER},                          // 8 materials
-    {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER},                          // 9 pick results
-};
-
-struct ChunkCopies {
-    std::vector<VkBufferImageCopy> cells, occupancy;
-
-    void add(const ModelView& volume, ChunkCoord chunk, VkDeviceSize offset, std::byte* memory) {
-        const glm::uvec3 c{chunk.x, chunk.y, chunk.z};
-        packBlock(volume.cells, volume.capacity, c * kEditChunk, kEditChunk, memory);
-        packBlock(volume.occupancy, volume.capacity / kBrick, c * kBricksPerChunk, kBricksPerChunk, memory + kChunkBytes);
-        cells.push_back(blockRegion(offset, c * kEditChunk, kEditChunk));
-        occupancy.push_back(blockRegion(offset + kChunkBytes, c * kBricksPerChunk, kBricksPerChunk));
-    }
-    void record(VkCommandBuffer cmd, VkBuffer source, const gpu::Image& cellImage, const gpu::Image& occupancyImage) const {
-        vkCmdCopyBufferToImage(cmd, source, cellImage.handle(), VK_IMAGE_LAYOUT_GENERAL, uint32_t(cells.size()), cells.data());
-        vkCmdCopyBufferToImage(cmd, source, occupancyImage.handle(), VK_IMAGE_LAYOUT_GENERAL, uint32_t(occupancy.size()),
-                               occupancy.data());
-    }
-};
-
-bool isChunkEmpty(const ModelView& volume, ChunkCoord chunk) {
-    std::array<std::byte, kChunkOccupancyBytes> bricks;
-    packBlock(volume.occupancy, volume.capacity / kBrick,
-              glm::uvec3{chunk.x, chunk.y, chunk.z} * kBricksPerChunk, kBricksPerChunk, bricks.data());
-    return std::all_of(bricks.begin(), bricks.end(), [](std::byte b) { return b == std::byte{0}; });
-}
 
 template <class T> bool sameBytes(const T& a, const T& b) {
     return std::memcmp(&a, &b, sizeof(T)) == 0;
-}
-
-// Uploads the part of `now` that differs from `before`. vkCmdUpdateBuffer takes at most 64 KiB.
-template <class T> void updateChanged(VkCommandBuffer cmd, const gpu::Buffer& buffer, const std::vector<T>& before, const std::vector<T>& now) {
-    std::size_t begin = 0, end = now.size();
-    while (begin < end && sameBytes(before[begin], now[begin])) ++begin;
-    while (end > begin && sameBytes(before[end - 1], now[end - 1])) --end;
-    if (begin < end) vkCmdUpdateBuffer(cmd, buffer.handle(), begin * sizeof(T), (end - begin) * sizeof(T), &now[begin]);
-}
-
-template <class T> bool sameContents(const std::vector<T>& a, const std::vector<T>& b) {
-    return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin(), sameBytes<T>);
 }
 
 // Sub-pixel camera offset of sample i. The first sample goes through the pixel centre.
@@ -127,59 +74,43 @@ glm::vec2 jitterFor(uint32_t sample) {
 Renderer::Renderer(gpu::Context& context, const RendererDesc& desc)
     : context_(context),
       shaderPath_(desc.shaderDir / (desc.debugPrintf ? "trace.printf.comp.spv" : "trace.comp.spv")),
-      extent_(desc.extent), settings_(desc.settings), staging_(context, kUploadBudgetPerFrame) {
+      extent_(desc.extent), settings_(desc.settings), staging_(context, kUploadPerFrame) {
     createPipelineLayout();
     pipelines_[0] = createPipeline(false);
     shaderTime_ = std::filesystem::last_write_time(shaderPath_);
 
-    const auto deviceBuffer = [&](VkDeviceSize size, VkBufferUsageFlags usage, const char* name) {
-        return gpu::Buffer(context_, {.size = size,
-                                      .usage = usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                                      .memory = gpu::Memory::Device,
-                                      .name = name});
+    const auto mirror = [&]<class T>(Mirror<T>& m, const char* name, std::size_t count = 1, VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) {
+        m.name = name;
+        m.usage = usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        update(m, std::vector<T>(count));
     };
-    sceneBuffer_ = deviceBuffer(sizeof(gpu::Scene), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, "scene");
-    lightBuffer_ = deviceBuffer(sizeof(gpu::PointLight) * gpu::kMaxPointLights, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, "point lights");
-    modelBuffer_ = deviceBuffer(sizeof(gpu::ModelInstance) * gpu::kMaxModels, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, "model instances");
-    uploadedPalettes_.resize(std::size_t(gpu::kMaxModels) * gpu::kPaletteSize);
-    uploadedMaterials_.resize(gpu::kMaxMaterials);
-    paletteBuffer_ = deviceBuffer(uploadedPalettes_.size() * sizeof(uint32_t), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, "palettes");
-    materialBuffer_ = deviceBuffer(sizeof(gpu::Material) * gpu::kMaxMaterials, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, "materials");
+    mirror(scene_, "scene", 1, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+    mirror(lights_, "point lights", gpu::kMaxPointLights);
+    mirror(materials_, "materials", gpu::kMaxMaterials);
+    mirror(instances_, "instances", 64);
+    mirror(nodes_, "tree", 128);
+    mirror(palettes_, "palettes", std::size_t(gpu::kPaletteSize) * 16);
+    mirror(tables_, "chunk tables", 1024);
+    mirror(selection_, "selected cells", 1024);
     pickBuffer_ = gpu::Buffer(context_, {.size = sizeof(gpu::PickResult) * gpu::kFramesInFlight,
                                          .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                                          .memory = gpu::Memory::Readback,
                                          .name = "pick results"});
-    context_.submitImmediate([&](VkCommandBuffer cmd) {
-        for (const gpu::Buffer* buffer : {&sceneBuffer_, &lightBuffer_, &modelBuffer_, &paletteBuffer_, &materialBuffer_})
-            vkCmdFillBuffer(cmd, buffer->handle(), 0, VK_WHOLE_SIZE, 0);
-        gpu::memoryBarrier(cmd, kTransferWrite, kComputeRead);
-    });
-
+    makeRoom(256);
     createRenderImages();
-    std::tie(emptyCells_, emptyOccupancy_) = createVolumeImages(glm::uvec3(kBrick), "empty");
+    uploadNow();
     writeDescriptors();
+    buffersReplaced_ = false;
 }
 
 void Renderer::createPipelineLayout() {
     const VkDevice device = context_.device();
 
-    VkSamplerCreateInfo samplerInfo{.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-    samplerInfo.magFilter = VK_FILTER_NEAREST;
-    samplerInfo.minFilter = VK_FILTER_NEAREST;
-    samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-    samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    VkSampler sampler = VK_NULL_HANDLE;
-    gpu::check(vkCreateSampler(device, &samplerInfo, nullptr, &sampler), "create sampler");
-    sampler_ = gpu::UniqueSampler(device, sampler);
-    context_.setName(VK_OBJECT_TYPE_SAMPLER, sampler, "voxel sampler");
-
     std::vector<VkDescriptorSetLayoutBinding> bindings;
     std::vector<VkDescriptorPoolSize> poolSizes;
-    for (const Binding& binding : kBindings) {
-        bindings.push_back({static_cast<uint32_t>(bindings.size()), binding.type, binding.count, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
-        poolSizes.push_back({binding.type, binding.count});
+    for (const VkDescriptorType type : kBindings) {
+        bindings.push_back({static_cast<uint32_t>(bindings.size()), type, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
+        poolSizes.push_back({type, 1});
     }
     VkDescriptorSetLayoutCreateInfo setInfo{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     setInfo.bindingCount = static_cast<uint32_t>(bindings.size());
@@ -243,55 +174,25 @@ void Renderer::createRenderImages() {
     resetAccumulation_ = true;
 }
 
-std::pair<gpu::Image, gpu::Image> Renderer::createVolumeImages(glm::uvec3 capacity, const std::string& name) {
-    const auto volumeImage = [&](glm::uvec3 size, const std::string& label) {
-        return gpu::Image(context_, {.extent = {size.x, size.y, size.z},
-                                     .type = VK_IMAGE_TYPE_3D,
-                                     .format = VK_FORMAT_R8_UINT,
-                                     .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                                     .name = label.c_str()});
-    };
-    std::pair<gpu::Image, gpu::Image> images{volumeImage(capacity, "cells: " + name),
-                                             volumeImage(capacity / kBrick, "occupancy: " + name)};
-    context_.submitImmediate([&](VkCommandBuffer cmd) {
-        const VkClearColorValue zero{};
-        const VkImageSubresourceRange all{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        for (const gpu::Image* image : {&images.first, &images.second}) {
-            vkCmdClearColorImage(cmd, image->handle(), VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &all);
-            gpu::imageBarrier(cmd, image->handle(), kTransferWrite, kComputeRead);
-        }
-    });
-    return images;
-}
-
 void Renderer::writeDescriptors() {
-    const auto imageInfo = [](VkSampler sampler, const gpu::Image& image) {
-        return VkDescriptorImageInfo{sampler, image.view(), VK_IMAGE_LAYOUT_GENERAL};
-    };
-    std::vector<VkDescriptorImageInfo> images{imageInfo(VK_NULL_HANDLE, sceneImage_), imageInfo(VK_NULL_HANDLE, accumulation_)};
-    for (const Volume& volume : volumes_) images.push_back(imageInfo(sampler_.get(), volume.cells.view() ? volume.cells : emptyCells_));
-    for (const Volume& volume : volumes_) images.push_back(imageInfo(sampler_.get(), volume.occupancy.view() ? volume.occupancy : emptyOccupancy_));
+    const std::array<VkDescriptorImageInfo, 2> images{{{VK_NULL_HANDLE, sceneImage_.view(), VK_IMAGE_LAYOUT_GENERAL},
+                                                       {VK_NULL_HANDLE, accumulation_.view(), VK_IMAGE_LAYOUT_GENERAL}}};
     std::vector<VkDescriptorBufferInfo> buffers;
-    for (const gpu::Buffer* buffer : {&sceneBuffer_, &lightBuffer_, &modelBuffer_, &paletteBuffer_, &materialBuffer_, &pickBuffer_})
+    for (const gpu::Buffer* buffer : {&cells_, &bricks_, &scene_.buffer, &lights_.buffer, &instances_.buffer, &palettes_.buffer, &materials_.buffer,
+                                      &pickBuffer_, &tables_.buffer, &nodes_.buffer, &selection_.buffer})
         buffers.push_back({buffer->handle(), 0, VK_WHOLE_SIZE});
 
     std::vector<VkWriteDescriptorSet> writes;
     const VkDescriptorImageInfo* nextImage = images.data();
     const VkDescriptorBufferInfo* nextBuffer = buffers.data();
-    for (const Binding& binding : kBindings) {
+    for (const VkDescriptorType type : kBindings) {
         VkWriteDescriptorSet write{.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
         write.dstSet = set_;
         write.dstBinding = static_cast<uint32_t>(writes.size());
-        write.descriptorCount = binding.count;
-        write.descriptorType = binding.type;
-        const bool isImage = binding.type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE || binding.type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        if (isImage) {
-            write.pImageInfo = nextImage;
-            nextImage += binding.count;
-        } else {
-            write.pBufferInfo = nextBuffer;
-            nextBuffer += binding.count;
-        }
+        write.descriptorCount = 1;
+        write.descriptorType = type;
+        if (type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE) write.pImageInfo = nextImage++;
+        else write.pBufferInfo = nextBuffer++;
         writes.push_back(write);
     }
     vkUpdateDescriptorSets(context_.device(), static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
@@ -317,205 +218,335 @@ void Renderer::apply(const RenderSettings& settings) {
     pipelines_ = {}; // record() makes the one it needs
 }
 
-void Renderer::uploadWholeVolume(const Volume& volume, const ModelView& model) {
-    constexpr VkDeviceSize kSlot = kChunkBytes + kChunkOccupancyBytes;
-    constexpr uint32_t kChunksPerBatch = static_cast<uint32_t>(kWholeVolumeBatch / kSlot);
-    std::vector<ChunkCoord> chunks; // only those with content: the images were cleared before
-    const glm::uvec3 count = model.capacity / kEditChunk;
-    for (uint32_t z = 0; z < count.z; ++z)
-        for (uint32_t y = 0; y < count.y; ++y)
-            for (uint32_t x = 0; x < count.x; ++x)
-                if (!isChunkEmpty(model, {x, y, z})) chunks.push_back({x, y, z});
-    if (chunks.empty()) return;
+// ---- the scene on the GPU ------------------------------------------------------------------------
 
-    const gpu::Buffer staging(context_, {.size = std::min<VkDeviceSize>(chunks.size(), kChunksPerBatch) * kSlot,
-                                         .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                                         .memory = gpu::Memory::Upload,
-                                         .name = "volume upload"});
-    for (std::size_t begin = 0; begin < chunks.size(); begin += kChunksPerBatch) {
-        const std::size_t end = std::min(chunks.size(), begin + kChunksPerBatch);
-        ChunkCopies copies;
-        for (std::size_t i = begin; i < end; ++i) {
-            const VkDeviceSize offset = (i - begin) * kSlot;
-            copies.add(model, chunks[i], offset, staging.mapped() + offset);
+void Renderer::waitBeforeChange() {
+    if (!buffersReplaced_) context_.waitIdle();
+    buffersReplaced_ = true; // the descriptor set has to be written again
+}
+
+template <class T> bool Renderer::update(Mirror<T>& mirror, std::vector<T> now) {
+    if (now.size() * sizeof(T) > mirror.buffer.size()) {
+        waitBeforeChange();
+        const VkDeviceSize size = std::max<VkDeviceSize>(now.size() * sizeof(T), mirror.buffer.size() * 2);
+        mirror.buffer = {}; // both may not fit
+        mirror.buffer = gpu::Buffer(context_, {.size = size, .usage = mirror.usage, .memory = gpu::Memory::Device, .name = mirror.name});
+        mirror.contents.clear();
+    }
+    const std::size_t common = std::min(now.size(), mirror.contents.size());
+    std::size_t begin = 0, end = now.size();
+    while (begin < common && sameBytes(mirror.contents[begin], now[begin])) ++begin;
+    if (now.size() == mirror.contents.size())
+        while (end > begin && sameBytes(mirror.contents[end - 1], now[end - 1])) --end;
+    const bool changed = begin < end || now.size() != mirror.contents.size();
+    mirror.contents = std::move(now);
+    if (begin < end) writes_.push_back({&mirror.buffer, begin * sizeof(T), (end - begin) * sizeof(T), &mirror.contents[begin]});
+    return changed;
+}
+
+void Renderer::makeRoom(uint32_t chunks) {
+    const VkDeviceSize limit = std::min<VkDeviceSize>(context_.limits().maxStorageBufferRange / kChunkBytes, 1u << 19); // what the shader can count
+    const auto most = static_cast<uint32_t>(limit);
+    const uint32_t needed = std::min(chunks, most);
+    if (needed <= poolSize_) return;
+    for (const uint32_t size : {std::min(std::max(needed, poolSize_ * 2), most), needed}) { // room for more if possible
+        try {
+            constexpr VkBufferUsageFlags kUsage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+            gpu::Buffer cells(context_, {.size = size * kChunkBytes, .usage = kUsage, .memory = gpu::Memory::Device, .name = "chunk cells"});
+            gpu::Buffer bricks(context_, {.size = size * kBrickBytes, .usage = kUsage, .memory = gpu::Memory::Device, .name = "chunk bricks"});
+            waitBeforeChange();
+            if (poolUsed_ > 0) {
+                context_.submitImmediate([&](VkCommandBuffer cmd) {
+                    const VkBufferCopy oldCells{0, 0, poolUsed_ * kChunkBytes}, oldBricks{0, 0, poolUsed_ * kBrickBytes};
+                    vkCmdCopyBuffer(cmd, cells_.handle(), cells.handle(), 1, &oldCells);
+                    vkCmdCopyBuffer(cmd, bricks_.handle(), bricks.handle(), 1, &oldBricks);
+                    gpu::memoryBarrier(cmd, kTransferWrite, {kComputeRead.stage | kTransferWrite.stage, kComputeRead.access | kTransferWrite.access});
+                });
+            }
+            cells_ = std::move(cells);
+            bricks_ = std::move(bricks);
+            poolSize_ = size;
+            return;
+        } catch (const gpu::Error& error) { // most likely out of memory
+            log::warn("no room for {} chunks of voxels: {}", size, error.what());
+        }
+    }
+}
+
+void Renderer::release(GpuModel& model) {
+    for (const auto& [coord, slot] : model.chunks) poolFree_.push_back(slot);
+    model.chunks.clear();
+}
+
+bool Renderer::updateChunks(const SceneView& view) {
+    bool moved = false;
+    for (auto& [id, model] : models_) model.isPresent = false;
+    for (const ModelView& m : view.models) {
+        const auto known = models_.find(m.asset);
+        if (known != models_.end()) known->second.isPresent = known->second.handle == m.handle;
+    }
+    const std::size_t freeBefore = poolFree_.size();
+    for (auto it = models_.begin(); it != models_.end();) {
+        if (it->second.isPresent) {
+            ++it;
+            continue;
+        }
+        release(it->second);
+        it = models_.erase(it);
+        moved = true;
+    }
+
+    struct Wanted {
+        GpuModel* model;
+        ChunkCoord coord;
+        const Chunk* chunk;
+    };
+    std::vector<Wanted> added;
+    const auto write = [&](uint32_t slot, const Chunk& chunk) {
+        writes_.push_back({&cells_, slot * kChunkBytes, kChunkBytes, nullptr, &chunk});
+        writes_.push_back({&bricks_, slot * kBrickBytes, kBrickBytes, &chunk.bricks});
+    };
+    for (const ModelView& m : view.models) {
+        const auto [entry, isNew] = models_.try_emplace(m.asset);
+        GpuModel& model = entry->second;
+        if (isNew) {
+            model.handle = m.handle;
+            for (const auto& [coord, chunk] : m.model->chunks) added.push_back({&model, coord, &chunk});
+            moved = true;
+            continue;
+        }
+        for (const ChunkCoord coord : m.dirtyChunks) {
+            const auto now = m.model->chunks.find(coord);
+            const auto stored = model.chunks.find(coord);
+            if (now == m.model->chunks.end()) {
+                if (stored == model.chunks.end()) continue;
+                poolFree_.push_back(stored->second);
+                model.chunks.erase(stored);
+                moved = true;
+            } else if (stored != model.chunks.end()) {
+                write(stored->second, now->second);
+            } else {
+                added.push_back({&model, coord, &now->second});
+            }
+        }
+    }
+    if (chunksLeftOut_ > 0 && poolFree_.size() > freeBefore) { // perhaps everything fits now: start again
+        models_.clear();
+        poolFree_.clear();
+        poolUsed_ = chunksLeftOut_ = 0;
+        writes_.clear();
+        updateChunks(view);
+        return true;
+    }
+    if (added.empty()) return moved;
+
+    const std::size_t used = poolUsed_ - poolFree_.size();
+    makeRoom(static_cast<uint32_t>(used + added.size()));
+    for (const Wanted& wanted : added) {
+        uint32_t slot = 0;
+        if (!poolFree_.empty()) {
+            slot = poolFree_.back();
+            poolFree_.pop_back();
+        } else if (poolUsed_ < poolSize_) {
+            slot = poolUsed_++;
+        } else {
+            ++chunksLeftOut_;
+            continue;
+        }
+        wanted.model->chunks.emplace(wanted.coord, slot);
+        write(slot, *wanted.chunk);
+    }
+    return true;
+}
+
+// Palettes, tables and boxes.
+void Renderer::updateModels(const SceneView& view, bool chunksMoved) {
+    const Assets& assets = *view.assets;
+    bool palettesChanged = chunksMoved;
+    for (const ModelView& m : view.models) {
+        GpuModel& model = models_.at(m.asset);
+        if (model.revision == m.revision && model.materialsRevision == assets.materialsRevision) continue;
+        if (model.revision != m.revision) model.box = solidBounds(*m.model).value_or(CellBox{});
+        model.revision = m.revision;
+        model.materialsRevision = assets.materialsRevision;
+        model.transparent = false;
+        model.materials.fill(assets.materials.find(kDefaultMaterial).index);
+        for (uint32_t slot = 1; slot < gpu::kPaletteSize; ++slot) {
+            if (m.model->palette[slot].isNull()) continue;
+            const AssetHandle<MaterialAsset> handle = assets.materials.find(m.model->palette[slot]);
+            const MaterialAsset* material = assets.materials.get(handle);
+            if (!material) continue;
+            model.materials[slot] = handle.index;
+            model.transparent |= m.model->usage[slot] > 0 && material->transmission > 0.0f && material->metallic < 1.0f;
+        }
+        palettesChanged = true;
+    }
+    if (palettesChanged) {
+        std::vector<uint32_t> palettes;
+        palettes.reserve(models_.size() * gpu::kPaletteSize);
+        for (auto& [id, model] : models_) {
+            model.palette = static_cast<uint32_t>(palettes.size());
+            palettes.insert(palettes.end(), model.materials.begin(), model.materials.end());
+        }
+        update(palettes_, std::move(palettes));
+    }
+    if (!chunksMoved) return;
+    std::vector<uint32_t> tables;
+    for (auto& [id, model] : models_) {
+        if (model.chunks.empty()) continue;
+        glm::ivec3 lo(kReach), hi(-kReach);
+        for (const auto& [coord, slot] : model.chunks) {
+            lo = glm::min(lo, glm::ivec3(coord.x, coord.y, coord.z));
+            hi = glm::max(hi, glm::ivec3(coord.x, coord.y, coord.z) + 1);
+        }
+        model.table = static_cast<uint32_t>(tables.size());
+        model.tableLo = lo;
+        model.tableSize = glm::uvec3(hi - lo);
+        const auto place = [&](ChunkCoord c) {
+            const glm::uvec3 at(glm::ivec3(c.x, c.y, c.z) - lo);
+            return model.table + at.x + std::size_t(model.tableSize.x) * (at.y + std::size_t(model.tableSize.y) * at.z);
+        };
+        tables.resize(tables.size() + std::size_t(model.tableSize.x) * model.tableSize.y * model.tableSize.z);
+        for (const auto& [coord, slot] : model.chunks) tables[place(coord)] = slot + 1;
+    }
+    update(tables_, std::move(tables));
+}
+
+void Renderer::updateInstances(const SceneView& view, gpu::Scene& scene) {
+    std::vector<gpu::Instance> instances;
+    drawnEntities_.clear();
+    hasTransparency_ = false;
+    scene.selectedInstance = gpu::kNone;
+    for (const InstanceView& instance : view.instances) {
+        const auto found = models_.find(instance.model);
+        if (found == models_.end() || found->second.chunks.empty()) continue;
+        const GpuModel& model = found->second;
+        // Chunks may be left out for lack of memory: stay inside the table.
+        const glm::ivec3 tableLo = model.tableLo * int(gpu::kChunk), tableHi = tableLo + glm::ivec3(model.tableSize * gpu::kChunk);
+        gpu::Instance out{};
+        out.origin = instance.origin;
+        out.palette = model.palette;
+        out.lo = instance.origin + glm::max(model.box.lo, tableLo);
+        out.table = model.table;
+        out.hi = instance.origin + glm::min(model.box.hi, tableHi);
+        out.tableLo = model.tableLo;
+        out.tableSize = model.tableSize;
+        if (instance.entity == view.selection.entity) scene.selectedInstance = static_cast<uint32_t>(instances.size());
+        instances.push_back(out);
+        drawnEntities_.push_back(instance.entity);
+        hasTransparency_ |= model.transparent;
+    }
+    if (update(instances_, std::move(instances))) update(nodes_, buildTree(instances_.contents));
+    scene.nodeCount = static_cast<uint32_t>(nodes_.contents.size());
+    if (instances_.contents.empty()) scene.nodeCount = 0;
+}
+
+// See isSelected() in shaders/include/dda.glsl.
+void Renderer::updateSelection(const SceneView& view) {
+    const SelectionView& selection = view.selection;
+    if (selection.entity == selectionEntity_ && selection.revision == selectionRevision_) return;
+    selectionEntity_ = selection.entity;
+    selectionRevision_ = selection.revision;
+    std::vector<uint32_t> words(7);
+    if (selection.cells && !selection.cells->empty()) {
+        glm::ivec3 lo(kReach), hi(-kReach);
+        for (const auto& [coord, bits] : selection.cells->chunks()) {
+            lo = glm::min(lo, glm::ivec3(coord.x, coord.y, coord.z));
+            hi = glm::max(hi, glm::ivec3(coord.x, coord.y, coord.z) + 1);
+        }
+        const glm::ivec3 size = hi - lo;
+        for (int i = 0; i < 3; ++i) {
+            words[std::size_t(i)] = static_cast<uint32_t>(lo[i]);
+            words[std::size_t(3 + i)] = static_cast<uint32_t>(size[i]);
+        }
+        words.resize(6 + std::size_t(size.x) * std::size_t(size.y) * std::size_t(size.z));
+        for (const auto& [coord, bits] : selection.cells->chunks()) {
+            const glm::ivec3 at = glm::ivec3(coord.x, coord.y, coord.z) - lo;
+            words[6 + std::size_t(at.x) + std::size_t(size.x) * (std::size_t(at.y) + std::size_t(size.y) * std::size_t(at.z))] = static_cast<uint32_t>(words.size());
+            words.insert(words.end(), bits.begin(), bits.end());
+        }
+    }
+    update(selection_, std::move(words));
+}
+
+void Renderer::prepare(const SceneView& view) {
+    assert(writes_.empty()); // record() or skip() came after the last call
+    updateModels(view, updateChunks(view));
+    updateSelection(view);
+    gpu::Scene scene = view.scene;
+    scene.maxSteps = settings_.maxSteps;
+    scene.maxTransparentSurfaces = settings_.maxTransparentSurfaces;
+    updateInstances(view, scene);
+    update(scene_, {scene});
+    update(lights_, {view.pointLights.begin(), view.pointLights.end()});
+    std::vector<gpu::Material> materials(gpu::kMaxMaterials);
+    std::copy(view.materials.begin(), view.materials.end(), materials.begin());
+    update(materials_, std::move(materials));
+    problem_ = chunksLeftOut_ == 0 ? std::string() : std::format("The memory of the GPU is full: {} of {} chunks of voxels are not shown.",
+                                                                 chunksLeftOut_, chunksLeftOut_ + poolUsed_);
+
+    if (!writes_.empty()) resetAccumulation_ = true;
+    VkDeviceSize size = 0;
+    for (const Write& write : writes_) size += write.size + 16; // for the alignment
+    if (size > kUploadPerFrame) uploadNow();
+    if (std::exchange(buffersReplaced_, false)) writeDescriptors();
+}
+
+void Renderer::uploadNow() {
+    const gpu::Buffer staging(context_, {.size = kUploadBatch, .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT, .memory = gpu::Memory::Upload, .name = "large upload"});
+    std::size_t next = 0;
+    VkDeviceSize done = 0; // of writes_[next]
+    while (next < writes_.size()) {
+        struct Copy {
+            VkBuffer target;
+            VkBufferCopy region;
+        };
+        std::vector<Copy> copies;
+        for (VkDeviceSize used = 0; next < writes_.size();) {
+            const Write& write = writes_[next];
+            VkDeviceSize size = write.size - done;
+            if (used + size > kUploadBatch) {
+                if (write.chunk || used == kUploadBatch) break; // chunks are not divided
+                size = kUploadBatch - used;
+            }
+            if (write.chunk) packCells(*write.chunk, staging.mapped() + used);
+            else std::memcpy(staging.mapped() + used, static_cast<const std::byte*>(write.source) + done, size);
+            copies.push_back({write.target->handle(), {used, write.offset + done, size}});
+            used += size;
+            done += size;
+            if (done == write.size) {
+                ++next;
+                done = 0;
+            }
         }
         staging.flush(0, VK_WHOLE_SIZE);
         context_.submitImmediate([&](VkCommandBuffer cmd) {
-            gpu::memoryBarrier(cmd, {VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_NONE}, kTransferWrite);
-            copies.record(cmd, staging.handle(), volume.cells, volume.occupancy);
-            gpu::memoryBarrier(cmd, kTransferWrite, kComputeRead);
+            gpu::memoryBarrier(cmd, kComputeRead, kTransferWrite);
+            for (const Copy& copy : copies) vkCmdCopyBuffer(cmd, staging.handle(), copy.target, 1, &copy.region);
+            gpu::memoryBarrier(cmd, kTransferWrite, {kComputeRead.stage | kTransferWrite.stage, kComputeRead.access | kTransferWrite.access});
         });
     }
+    writes_.clear();
 }
 
-Renderer::Volume* Renderer::volumeOf(Uuid asset) {
-    const auto it = std::find_if(volumes_.begin(), volumes_.end(), [&](const Volume& v) { return v.asset == asset; });
-    return it == volumes_.end() ? nullptr : &*it;
+void Renderer::skip() {
+    if (!writes_.empty()) uploadNow();
 }
 
-// A free array element, or else the one that has not been needed for the longest time.
-Renderer::Volume& Renderer::freeVolume(uint64_t now) {
-    Volume* best = nullptr;
-    for (Volume& volume : volumes_) {
-        if (volume.asset.isNull()) return volume;
-        if (volume.lastUsed != now && (!best || volume.lastUsed < best->lastUsed)) best = &volume;
-    }
-    return *best; // exists: at most kMaxModels instances are visible, and this one has no volume yet
-}
-
-void Renderer::createVolume(Volume& volume, const ModelView& model) {
-    volume = {}; // free the old images first: both may not fit at once
-    volume.asset = model.asset;
-    volume.capacity = model.capacity;
-    volume.dims = model.dims;
-    const uint32_t limit = context_.limits().maxImageDimension3D;
-    try {
-        if (glm::any(glm::greaterThan(model.capacity, glm::uvec3(limit))))
-            throw gpu::Error(std::format("this GPU supports 3D images up to {} per side", limit));
-        std::tie(volume.cells, volume.occupancy) = createVolumeImages(model.capacity, toString(model.asset));
-        uploadWholeVolume(volume, model);
-    } catch (const gpu::Error& error) {
-        // Most likely out of memory. Keep running and say what is not shown.
-        volume.cells = {};
-        volume.occupancy = {};
-        volume.problem = std::format("cannot show a {} x {} x {} model: {}", model.dims.x, model.dims.y, model.dims.z, error.what());
-        log::error("{}", volume.problem);
-    }
-}
-
-void Renderer::prepare(SceneView& view) {
-    const uint64_t now = ++prepareCount_;
-    bool imagesChanged = false;
-    const auto beforeImageChange = [&] {
-        if (!imagesChanged) context_.waitIdle(); // the images and the descriptor set may be in use
-        imagesChanged = true;
-    };
-
-    // Models that are on the GPU: queue what changed, drop those that are gone or have another size.
-    for (Volume& volume : volumes_) {
-        if (volume.asset.isNull()) continue;
-        const auto model = std::find_if(view.models.begin(), view.models.end(), [&](const ModelView& m) { return m.asset == volume.asset; });
-        if (model == view.models.end() || model->capacity != volume.capacity || model->dims != volume.dims) {
-            beforeImageChange();
-            volume = {};
-        } else if (volume.problem.empty() && !model->dirtyChunks.empty()) {
-            std::vector<ChunkCoord> merged;
-            std::set_union(volume.pending.begin(), volume.pending.end(), model->dirtyChunks.begin(), model->dirtyChunks.end(),
-                           std::back_inserter(merged));
-            volume.pending = std::move(merged);
-        }
-    }
-    for (const InstanceView& instance : view.instances) {
-        if (Volume* volume = volumeOf(view.models[instance.model].asset)) volume->lastUsed = now;
-    }
-    for (const InstanceView& instance : view.instances) {
-        const ModelView& model = view.models[instance.model];
-        if (volumeOf(model.asset)) continue;
-        beforeImageChange();
-        Volume& volume = freeVolume(now);
-        createVolume(volume, model);
-        volume.lastUsed = now;
-    }
-    if (!imagesChanged) return;
-    writeDescriptors();
-    resetAccumulation_ = true;
-}
-
-bool Renderer::uploadsPending() const {
-    return std::any_of(volumes_.begin(), volumes_.end(), [](const Volume& v) { return !v.pending.empty(); });
-}
-
-std::string Renderer::problem() const {
-    for (const Volume& volume : volumes_)
-        if (!volume.problem.empty() && volume.lastUsed == prepareCount_) return volume.problem;
-    return {};
-}
-
-bool Renderer::recordUploads(VkCommandBuffer cmd, uint32_t frameSlot, const SceneView& view) {
+void Renderer::recordUploads(VkCommandBuffer cmd, uint32_t frameSlot) {
+    if (writes_.empty()) return;
     staging_.beginFrame(frameSlot);
-    struct Upload {
-        Volume* volume;
-        ChunkCopies copies;
-    };
-    std::vector<Upload> uploads;
-    bool full = false;
-    for (Volume& volume : volumes_) {
-        if (volume.pending.empty() || full) continue;
-        const auto model = std::find_if(view.models.begin(), view.models.end(), [&](const ModelView& m) { return m.asset == volume.asset; });
-        if (model == view.models.end()) continue;
-        Upload upload{&volume, {}};
-        std::size_t done = 0;
-        for (; done < volume.pending.size(); ++done) {
-            const auto slice = staging_.allocate(kChunkBytes + kChunkOccupancyBytes);
-            full = !slice; // over budget: the rest goes into the next frame
-            if (full) break;
-            upload.copies.add(*model, volume.pending[done], slice->offset, slice->data);
-        }
-        volume.pending.erase(volume.pending.begin(), volume.pending.begin() + static_cast<std::ptrdiff_t>(done));
-        if (done > 0) uploads.push_back(std::move(upload));
-    }
-    if (uploads.empty()) return false;
-    staging_.endFrame();
-
-    const auto forEachImage = [&](gpu::Access before, gpu::Access after) {
-        for (const Upload& upload : uploads)
-            for (const gpu::Image* image : {&upload.volume->cells, &upload.volume->occupancy})
-                gpu::imageBarrier(cmd, image->handle(), before, after);
-    };
-    forEachImage(kComputeRead, kTransferWrite);
-    for (const Upload& upload : uploads) upload.copies.record(cmd, staging_.buffer(), upload.volume->cells, upload.volume->occupancy);
-    forEachImage(kTransferWrite, kComputeRead);
-    return true;
-}
-
-bool Renderer::recordBufferUpdates(VkCommandBuffer cmd, const SceneView& view) {
-    std::vector<gpu::ModelInstance> models;
-    std::vector<uint32_t> palettes = uploadedPalettes_;
-    drawnEntities_.clear();
-    for (const InstanceView& instance : view.instances) {
-        const ModelView& model = view.models[instance.model];
-        const Volume* volume = volumeOf(model.asset);
-        if (!volume || !volume->problem.empty()) continue;
-        const auto slot = static_cast<uint32_t>(volume - volumes_.data());
-        gpu::ModelInstance out{};
-        out.worldFromLocal = glm::translate(glm::mat4(1.0f), instance.origin);
-        out.localFromWorld = glm::translate(glm::mat4(1.0f), -instance.origin);
-        out.dims = model.dims;
-        out.imageIndex = slot;
-        out.paletteOffset = slot * gpu::kPaletteSize;
-        models.push_back(out);
-        drawnEntities_.push_back(instance.entity);
-        std::copy(model.materials.begin(), model.materials.end(), palettes.begin() + out.paletteOffset);
-    }
-    std::vector<gpu::Material> materials = uploadedMaterials_;
-    std::copy(view.materials.begin(), view.materials.end(), materials.begin());
-    gpu::Scene scene = view.scene;
-    scene.modelCount = static_cast<uint32_t>(models.size());
-    scene.maxSteps = settings_.maxSteps;
-    scene.maxTransparentSurfaces = settings_.maxTransparentSurfaces;
-
-    const bool sceneChanged = !sameBytes(scene, uploadedScene_);
-    const bool lightsChanged = !sameBytes(view.pointLights, uploadedLights_);
-    const bool modelsChanged = !sameContents(models, uploadedModels_);
-    const bool palettesChanged = palettes != uploadedPalettes_;
-    const bool materialsChanged = !sameContents(materials, uploadedMaterials_);
-    if (!sceneChanged && !lightsChanged && !modelsChanged && !palettesChanged && !materialsChanged) return false;
-
     gpu::memoryBarrier(cmd, kComputeRead, kTransferWrite); // the previous frame may still be reading
-    if (sceneChanged) vkCmdUpdateBuffer(cmd, sceneBuffer_.handle(), 0, sizeof(scene), &scene);
-    if (lightsChanged) vkCmdUpdateBuffer(cmd, lightBuffer_.handle(), 0, sizeof(view.pointLights), view.pointLights.data());
-    if (modelsChanged && !models.empty())
-        vkCmdUpdateBuffer(cmd, modelBuffer_.handle(), 0, models.size() * sizeof(gpu::ModelInstance), models.data());
-    updateChanged(cmd, paletteBuffer_, uploadedPalettes_, palettes);
-    updateChanged(cmd, materialBuffer_, uploadedMaterials_, materials);
+    for (const Write& write : writes_) {
+        const std::optional<gpu::StagingRing::Slice> slice = staging_.allocate(write.size); // prepare() made sure that all fit
+        if (write.chunk) packCells(*write.chunk, slice->data);
+        else std::memcpy(slice->data, write.source, write.size);
+        const VkBufferCopy region{slice->offset, write.offset, write.size};
+        vkCmdCopyBuffer(cmd, staging_.buffer(), write.target->handle(), 1, &region);
+    }
+    staging_.endFrame();
     gpu::memoryBarrier(cmd, kTransferWrite, kComputeRead);
-
-    uploadedScene_ = scene;
-    uploadedLights_ = view.pointLights;
-    uploadedModels_ = std::move(models);
-    uploadedPalettes_ = std::move(palettes);
-    uploadedMaterials_ = std::move(materials);
-    return true;
+    writes_.clear();
 }
 
 std::optional<Pick> Renderer::collectPick(uint32_t frameSlot) {
@@ -527,22 +558,21 @@ std::optional<Pick> Renderer::collectPick(uint32_t frameSlot) {
     Pick pick{.request = asked->request};
     if (result.hit == 0 || result.instance >= asked->entities.size()) return pick;
     pick.entity = asked->entities[result.instance];
-    pick.voxel = glm::ivec3(result.voxel);
+    pick.voxel = result.voxel;
     pick.normal[static_cast<int>(result.face / 2)] = result.face % 2 == 1 ? 1 : -1;
     return pick;
 }
 
 void Renderer::record(VkCommandBuffer cmd, uint32_t frameSlot, const SceneView& view, gpu::GpuTimer& timer,
                       std::optional<PickRequest> pick) {
-    gpu::UniquePipeline& pipeline = pipelines_[view.hasTransparency ? 1 : 0];
-    if (!pipeline.get()) pipeline = createPipeline(view.hasTransparency);
+    gpu::UniquePipeline& pipeline = pipelines_[hasTransparency_ ? 1 : 0];
+    if (!pipeline.get()) pipeline = createPipeline(hasTransparency_);
 
     // a. upload
-    const bool chunksChanged = recordUploads(cmd, frameSlot, view);
-    const bool buffersChanged = recordBufferUpdates(cmd, view);
+    recordUploads(cmd, frameSlot);
     timer.endPass(cmd, frameSlot, "upload");
 
-    if (chunksChanged || buffersChanged || view.camera != lastCamera_) resetAccumulation_ = true;
+    if (view.camera != lastCamera_) resetAccumulation_ = true;
     lastCamera_ = view.camera;
     if (resetAccumulation_) sampleCount_ = 0;
 
@@ -559,7 +589,7 @@ void Renderer::record(VkCommandBuffer cmd, uint32_t frameSlot, const SceneView& 
     frame.sampleIndex = sampleCount_;
     frame.resetAccum = resetAccumulation_ ? 1u : 0u;
     frame.jitter = jitterFor(sampleCount_);
-    frame.cursor = glm::uvec2(gpu::kNoPick);
+    frame.cursor = glm::uvec2(gpu::kNone);
     frame.pickSlot = frameSlot;
     if (pick && pick->pixel.x < extent_.width && pick->pixel.y < extent_.height) {
         frame.cursor = pick->pixel;

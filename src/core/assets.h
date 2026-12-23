@@ -8,6 +8,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -16,6 +17,7 @@
 #include <vector>
 
 #include <glm/glm.hpp>
+#include <glm/gtc/type_precision.hpp>
 
 namespace vx {
 
@@ -25,11 +27,6 @@ template <class T> struct AssetHandle {
 
     bool operator==(const AssetHandle&) const = default;
     bool isValid() const { return index != ~0u; } // may still be stale: get() decides
-};
-
-struct ChunkCoord { // in units of kEditChunk
-    uint32_t x = 0, y = 0, z = 0;
-    auto operator<=>(const ChunkCoord&) const = default;
 };
 
 // ---- materials (design v2 4.2, ADR-0026) --------------------------------------------------------
@@ -48,22 +45,39 @@ static_assert(sizeof(MaterialAsset) == sizeof(gpu::Material));
 // Always exists and cannot be deleted; unassigned palette slots show it.
 inline constexpr Uuid kDefaultMaterial{0xdefa017000004000ull, 0x8000000000000001ull};
 
-// ---- voxel models -------------------------------------------------------------------------------
-inline constexpr uint32_t kDefaultModelDim = 64;
-inline constexpr uint32_t kMaxModelDim = 512; // per axis; 512^3 is 128 MiB of cells
+// ---- voxel models (ADR-0032) --------------------------------------------------------------------
+// The voxels of one group, or the loose voxels. They have no size: cells exist wherever something is drawn.
+inline constexpr int kReach = 2048;           // cells -kReach .. kReach - 1 per axis
+inline constexpr uint32_t kChunkCells = gpu::kChunk * gpu::kChunk * gpu::kChunk;
+inline constexpr uint32_t kBricksPerChunk = gpu::kChunk / gpu::kBrick; // per axis
+
+struct ChunkCoord { // in units of kChunk
+    int x = 0, y = 0, z = 0;
+    auto operator<=>(const ChunkCoord&) const = default;
+};
+
+struct Chunk {
+    std::array<uint8_t, kChunkCells> cells{}; // x + 32 * (y + 32 * z); 0 = air, 1..255 = palette slot
+
+    // Derived from the cells:
+    uint64_t bricks = 0;       // which kBrick^3 bricks contain something: bit bx + 4 * (by + 4 * bz)
+    uint32_t solid = 0;        // cells that are not air
+    glm::u8vec3 lo{0}, hi{0};  // all of them lie in [lo, hi)
+};
 
 struct VoxelModel {
-    // Capacity is dims rounded up to whole chunks. Index: x + capX * (y + capY * z).
-    std::vector<uint8_t> cells; // 0 = air, 1..255 = palette slot
-    glm::uvec3 capacity{0}, dims{0};
-    glm::ivec3 pivot{0};        // the corner of this cell sits at the entity's position
+    std::map<ChunkCoord, Chunk> chunks; // only those that contain something
     std::array<Uuid, gpu::kPaletteSize> palette{}; // null = unassigned; slot 0 is unused
 
     // Derived from the cells:
-    std::vector<uint8_t> occupancy; // one byte per kBrick^3 brick, 0 = empty
     std::array<uint32_t, gpu::kPaletteSize> usage{}; // cells per slot; usage[0] stays 0
-    std::vector<ChunkCoord> dirtyChunks; // sorted and unique; drained by World::takeDirtyChunks()
+    std::vector<ChunkCoord> dirtyChunks; // changed, new or gone; sorted and unique; drained by World::takeDirtyChunks()
 };
+
+// Always exist: the voxels that belong to no group, and the entity that shows them. It stands at the origin
+// of the world and cannot be moved, deleted or copied.
+inline constexpr Uuid kLooseVoxels{0x100c017000004000ull, 0x8000000000000001ull};
+inline constexpr Uuid kLooseModel{0x100c017000004000ull, 0x8000000000000002ull};
 
 // ---- registry -----------------------------------------------------------------------------------
 struct AssetInfo {
@@ -149,6 +163,7 @@ private:
 struct Assets {
     AssetTable<VoxelModel> models;
     AssetTable<MaterialAsset> materials; // at most gpu::kMaxMaterials; the slot index is the GPU index
+    uint64_t materialsRevision = 0;      // changes when any material does, or when one comes or goes
 };
 
 } // namespace vx

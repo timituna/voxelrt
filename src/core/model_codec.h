@@ -14,14 +14,14 @@
 
 namespace vx {
 
-inline constexpr uint32_t kModelFormatVersion = 1;
+inline constexpr uint32_t kModelFormatVersion = 2;
 
 // Shared, because commands are copied around while the bytes never change.
 using EncodedModel = std::shared_ptr<const std::vector<std::byte>>;
 
 EncodedModel encodeModel(const VoxelModel& model);
 
-// Checks everything it reads. On failure returns nullopt and says why.
+// Reads every version. Checks everything it reads. On failure returns nullopt and says why.
 std::optional<VoxelModel> decodeModel(std::span<const std::byte> bytes, std::string& error);
 
 } // namespace vx

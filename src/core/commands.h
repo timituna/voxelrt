@@ -14,7 +14,7 @@
 namespace vx {
 
 struct VoxelRun { // `length` cells starting at (x, y, z), along +x; one voxel by default
-    uint16_t x, y, z;
+    int16_t x, y, z;
     uint8_t material; // palette slot; 0 = erase
     uint16_t length = 1;
     bool operator==(const VoxelRun&) const = default;
@@ -42,12 +42,6 @@ struct SetVoxels { // inverse = previous values
     Uuid model;
     std::vector<VoxelRun> runs;
 };
-struct ResizeModel { // old cell c becomes c + offset; the contents keep their place in the world
-    Uuid model;
-    glm::uvec3 dims;
-    glm::ivec3 offset{0};
-    std::vector<VoxelRun> restored; // filled in an inverse: the cells the original resize cut off
-};
 struct SetPaletteSlot { // inverse = previous material
     Uuid model;
     uint32_t slot;  // 1..255
@@ -55,7 +49,7 @@ struct SetPaletteSlot { // inverse = previous material
 };
 
 // ---- assets and project (design v2 5.1) -----------------------------------------------------------
-struct CreateModel { // new, duplicated, imported, loaded or brought back by undo
+struct CreateModel { // new, duplicated, imported, loaded or brought back by undo. Replaces kLooseModel
     Uuid id;
     std::string name;
     EncodedModel model; // null = the file is missing: a placeholder that keeps references alive
@@ -83,7 +77,7 @@ struct SetVoxelSize { // how large one voxel is; changes no other number (design
     float metres;
 };
 
-using Command = std::variant<CreateEntity, DestroyEntity, SetComponent, RemoveComponent, SetVoxels, ResizeModel,
+using Command = std::variant<CreateEntity, DestroyEntity, SetComponent, RemoveComponent, SetVoxels,
                              SetPaletteSlot, CreateModel, DestroyModel, CreateMaterial, DestroyMaterial, SetMaterial,
                              RenameAsset, SetVoxelSize>;
 

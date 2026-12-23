@@ -23,19 +23,21 @@ void propagateTransforms(World& world) {
     const auto stale = registry.view<WorldTransform>(entt::exclude<Transform>);
     registry.remove<WorldTransform>(stale.begin(), stale.end());
 
+    registry.clear<Hidden>();
     struct Item {
         Entity entity;
         glm::mat4 parent;
+        bool hidden;
     };
     const ChildIndex children = buildChildIndex(registry);
     std::vector<Item> stack;
-    const auto pushChildren = [&](Uuid parent, const glm::mat4& worldFromParent) {
+    const auto pushChildren = [&](Uuid parent, const glm::mat4& worldFromParent, bool hidden) {
         const auto it = children.find(parent);
         if (it == children.end()) return;
-        for (const Entity child : it->second) stack.push_back({child, worldFromParent});
+        for (const Entity child : it->second) stack.push_back({child, worldFromParent, hidden});
     };
 
-    pushChildren(Uuid{}, glm::mat4(1.0f));
+    pushChildren(Uuid{}, glm::mat4(1.0f), false);
     while (!stack.empty()) {
         const Item item = stack.back();
         stack.pop_back();
@@ -44,7 +46,9 @@ void propagateTransforms(World& world) {
             worldFromLocal = item.parent * toMatrix(*local);
             registry.emplace_or_replace<WorldTransform>(item.entity, worldFromLocal);
         }
-        pushChildren(idOf(registry, item.entity), worldFromLocal);
+        const bool hidden = item.hidden || registry.all_of<Disabled>(item.entity);
+        if (hidden) registry.emplace<Hidden>(item.entity);
+        pushChildren(idOf(registry, item.entity), worldFromLocal, hidden);
     }
 }
 
@@ -65,6 +69,14 @@ std::vector<Entity> sceneOrder(const entt::registry& registry) {
     return order;
 }
 
+std::optional<glm::ivec3> gridOrigin(const entt::registry& registry, Entity entity) {
+    if (idOf(registry, entity) == kLooseVoxels) return glm::ivec3(0);
+    const WorldTransform* pose = registry.try_get<WorldTransform>(entity);
+    if (!pose) return std::nullopt;
+    constexpr float kFarthest = 1e6f; // beyond it, floats cannot tell cells apart
+    return glm::ivec3(glm::round(glm::clamp(glm::vec3(pose->worldFromLocal[3]), -kFarthest, kFarthest)));
+}
+
 glm::mat4 parentMatrix(const entt::registry& registry, Entity entity) {
     const Hierarchy* h = registry.try_get<Hierarchy>(entity);
     Uuid up = h ? h->parent : Uuid{};
@@ -81,7 +93,7 @@ glm::mat4 parentMatrix(const entt::registry& registry, Entity entity) {
 Entity renderedSun(const World& world) {
     const entt::registry& registry = world.registry();
     for (const Entity entity : sceneOrder(registry)) {
-        if (registry.all_of<SunLight, Transform>(entity) && !registry.all_of<Disabled>(entity)) return entity;
+        if (registry.all_of<SunLight, Transform>(entity) && !registry.all_of<Hidden>(entity)) return entity;
     }
     return entt::null;
 }

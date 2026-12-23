@@ -4,6 +4,7 @@
 #include "core/systems.h"
 #include "io/json_visit.h"
 
+#include <algorithm>
 #include <format>
 #include <map>
 #include <set>
@@ -73,7 +74,6 @@ Json readJson(const fs::path& file) {
         throw std::runtime_error(std::format("{} is damaged", file.string()));
     if (version->get<double>() > kProjectFormatVersion)
         throw std::runtime_error(std::format("{} was written by a newer version of this program", file.string()));
-    // Older versions are upgraded here, once there are any.
     return root;
 }
 
@@ -106,6 +106,7 @@ public:
         readMaterials();
         readModels(project);
         readScene(project);
+        showUnusedModels();
     }
 
 private:
@@ -151,13 +152,19 @@ private:
         if (!models) throw std::runtime_error(std::format("{} is damaged", (folder_ / kProjectFileName).string()));
         for (const Json& entry : *models) {
             const std::optional<Uuid> id = idIn(entry);
-            if (!id || world_.assets().models.find(*id).isValid()) {
+            if (!id || (world_.assets().models.find(*id).isValid() && !(*id == kLooseModel && !looseSeen_))) {
                 warn("A model without a valid id was skipped.");
                 continue;
             }
+            const bool isLoose = *id == kLooseModel;
+            looseSeen_ |= isLoose;
             const std::string name = nameIn(entry, "Model");
             const fs::path file = folder_ / modelFile(*id);
             std::string error;
+            if (std::error_code ignored; isLoose && !fs::exists(file, ignored)) {
+                warn(std::format("The file with the loose voxels is gone: {}", file.string()));
+                continue;
+            }
             try {
                 if (createModel(*id, name, readFile(file), error)) {
                     out_.saved[*id] = world_.assets().models.info(*id)->revision;
@@ -166,7 +173,8 @@ private:
             } catch (const std::runtime_error& failure) {
                 error = failure.what();
             }
-            warn(std::format("Model \"{}\" cannot be shown. File: {} ({})", name, file.string(), error));
+            warn(std::format("\"{}\" cannot be shown. File: {} ({})", name, file.string(), error));
+            if (isLoose) warn("Voxels can only be drawn inside groups until that file is repaired or deleted.");
             apply(CreateModel{*id, name, nullptr}); // a placeholder: references and the file stay as they are
         }
     }
@@ -180,7 +188,7 @@ private:
             material = kDefaultMaterial;
             unknown = true;
         }
-        if (unknown) warn(std::format("Model \"{}\" uses unknown materials; they are shown as Default.", name));
+        if (unknown) warn(std::format("\"{}\" uses unknown materials; they are shown as Default.", name));
         const EncodedModel encoded = unknown ? encodeModel(*model) : std::make_shared<const std::vector<std::byte>>(std::move(bytes));
         return apply(CreateModel{id, name, encoded}, &error);
     }
@@ -192,6 +200,20 @@ private:
         bool hasHierarchy = false;
         bool visited = false;
     };
+
+    // Version 1 had a list of models apart from the scene. What no entity uses would be out of reach now, so it
+    // becomes a hidden group. Nothing else needs an upgrade: the entities with a model are the groups.
+    void showUnusedModels() {
+        std::vector<Uuid> unused;
+        world_.assets().models.forEach([&](AssetHandle<VoxelModel>, const AssetInfo& info, const VoxelModel&) {
+            if (info.id != kLooseModel && entitiesUsing(world_, info.id).empty()) unused.push_back(info.id);
+        });
+        if (unused.empty()) return;
+        const Uuid parent = generateUuid();
+        apply(CreateEntity{parent, {Name{"Unused models"}, Hierarchy{{}, 1u << 20}, Transform{}, Disabled{}}});
+        for (uint32_t i = 0; i < unused.size(); ++i)
+            apply(CreateEntity{generateUuid(), {Name{world_.assets().models.info(unused[i])->name}, Hierarchy{parent, i}, Transform{}, VoxelModelRef{unused[i]}}});
+    }
 
     void readScene(const Json& project) {
         const Json* scenes = arrayIn(project, "scenes");
@@ -269,6 +291,11 @@ private:
     }
 
     void createEntity(Uuid id, const EntityEntry& entry) {
+        if (id == kLooseVoxels) { // always exists
+            const auto isDisabled = [](const AnyComponent& c) { return std::holds_alternative<Disabled>(c); };
+            if (std::any_of(entry.components.begin(), entry.components.end(), isDisabled)) apply(SetComponent{id, Disabled{}});
+            return;
+        }
         std::vector<AnyComponent> basics{Name{entry.name}};
         if (entry.hasHierarchy) basics.push_back(entry.hierarchy);
         std::string error;
@@ -281,6 +308,7 @@ private:
         }
     }
 
+    bool looseSeen_ = false;
     fs::path folder_;
     LoadedProject& out_;
     World& world_;

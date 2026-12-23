@@ -7,8 +7,8 @@
   #include <cstdint>
   #include <glm/glm.hpp>
   namespace vx::gpu {
-  using vec2 = glm::vec2; using vec3 = glm::vec3; using vec4 = glm::vec4;
-  using uvec2 = glm::uvec2; using uvec3 = glm::uvec3; using mat4 = glm::mat4; using uint = std::uint32_t;
+  using vec2 = glm::vec2; using vec3 = glm::vec3; using vec4 = glm::vec4; using ivec3 = glm::ivec3;
+  using uvec2 = glm::uvec2; using uvec3 = glm::uvec3; using uint = std::uint32_t;
   #define VX_CONST inline constexpr
 #else
   #define VX_CONST const
@@ -16,12 +16,12 @@
 
 VX_CONST uint kPaletteSize    = 256u;  // slots per model; slot 0 is air
 VX_CONST uint kMaxMaterials   = 1024u; // per project
-VX_CONST uint kEditChunk      = 32u;   // edge of a dirty-tracking / upload / allocation chunk, in cells
-VX_CONST uint kBrick          = 8u;    // edge of a coarse occupancy brick, in cells
+VX_CONST uint kChunk          = 32u;   // edge of a chunk, in cells: what is stored, uploaded and skipped as one
+VX_CONST uint kBrick          = 8u;    // edge of a brick, in cells: what is skipped inside a chunk
 VX_CONST uint kMaxPointLights = 4u;
-VX_CONST uint kMaxModels      = 32u;   // visible instances, and models on the GPU
+VX_CONST uint kMaxInstances   = 4096u; // visible groups
 VX_CONST uint kLocalSize      = 8u;
-VX_CONST uint kNoPick         = 0xFFFFFFFFu;
+VX_CONST uint kNone           = 0xFFFFFFFFu;
 
 // All lengths are in voxels (design v2 4.4).
 struct Material {                      // 32 B, the same fields as MaterialAsset
@@ -36,18 +36,28 @@ struct Scene {                         // uniform buffer
     vec3 sunColor;     uint  pointLightCount;
     vec3 skyTop;       float ambient;
     vec3 skyBottom;    uint  maxSteps;
-    uint modelCount;   uint  maxTransparentSurfaces; uint _r0; uint _r1;
+    uint nodeCount;    uint  maxTransparentSurfaces;
+    uint selectedInstance; uint _r0;   // whose selected cells are highlighted; kNone = nobody's
 };
 
-struct ModelInstance {                 // storage buffer, one per visible entity with a model; 160 B
-    mat4  localFromWorld;              // ray -> cells; the origin is the corner of cell (0,0,0)
-    mat4  worldFromLocal;              // translation only, so far
-    uvec3 dims;        uint imageIndex;         // into voxelCells[] and voxelOccupancy[]
-    uint  paletteOffset; uint _r0; uint _r1; uint _r2;
+// One visible group of voxels. All cells of all groups lie on the grid of the world, so where two of them
+// share a face, rays reach both at exactly the same distance.
+struct Instance {
+    ivec3 origin;    uint palette;     // the world cell of its cell (0, 0, 0); first entry in palettes[]
+    ivec3 lo;        uint table;       // everything solid lies in the world cells [lo, hi); first entry in chunkTable[]
+    ivec3 hi;        uint _r0;
+    ivec3 tableLo;   uint _r1;         // the table covers tableSize chunks from this one on
+    uvec3 tableSize; uint _r2;
+};
+
+// The instances' boxes as a tree in depth-first order. `next` is the node after everything below this one.
+struct Node {
+    vec3 lo; uint next;
+    vec3 hi; uint instance;            // kNone: an inner node
 };
 
 struct PickResult {                    // what the ray through the cursor pixel hit first
-    uvec3 voxel; uint face;            // face = 2 * axis + (1 if the normal points up the axis)
+    ivec3 voxel; uint face;            // face = 2 * axis + (1 if the normal points up the axis)
     uint  instance; uint hit;
 };
 
@@ -57,15 +67,15 @@ struct Frame {                         // push constants, 96 B
     vec3 camUp;      uint  frameIndex;
     vec3 camForward; uint  sampleIndex;
     vec2 jitter;     uint  resetAccum;  float maxDistance;
-    uvec2 cursor;    uint  pickSlot;    uint _r0;       // cursor.x = kNoPick: nobody asks
+    uvec2 cursor;    uint  pickSlot;    uint _r0;       // cursor.x = kNone: nobody asks
 };
 
 #ifdef __cplusplus
   static_assert(sizeof(Material) == 32 && sizeof(PointLight) == 32);
   static_assert(sizeof(Scene) == 80);
-  static_assert(sizeof(ModelInstance) == 160 && sizeof(PickResult) == 24);
+  static_assert(sizeof(Instance) == 80 && sizeof(Node) == 32 && sizeof(PickResult) == 24);
   static_assert(sizeof(Frame) == 96);
-  static_assert(kEditChunk % kBrick == 0);
+  static_assert(kChunk % kBrick == 0);
   }  // namespace vx::gpu
 #endif
 #endif

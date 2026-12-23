@@ -28,7 +28,7 @@ public:
             // The free space below the tree: drop here to make an entity a root, click to deselect.
             const ImVec2 rest = ImGui::GetContentRegionAvail();
             ImGui::InvisibleButton("##rest", ImVec2(std::max(1.0f, rest.x), std::max(24.0f, rest.y)));
-            if (ImGui::IsItemClicked()) c_.state.selection = {};
+            if (ImGui::IsItemClicked()) selectEntity(c_, {});
             acceptDrop(Uuid{});
             handleKeys();
         }
@@ -46,25 +46,21 @@ private:
 
     void create(const char* name, std::vector<AnyComponent> components, Uuid parent) {
         const Uuid id = generateUuid();
-        components.insert(components.begin(), {Name{name}, Hierarchy{parent, nextOrder(c_.world, parent)}});
-        c_.act("Add " + quoted(name), {CreateEntity{id, std::move(components)}});
+        const std::string unused = unusedEntityName(c_.world, name);
+        components.insert(components.begin(), {Name{unused}, Hierarchy{parent, nextOrder(c_.world, parent)}});
+        c_.act("Add " + quoted(unused), {CreateEntity{id, std::move(components)}});
+        selectVoxels(c_, {}, {});
         c_.state.selection = id;
     }
 
     void addMenuItems(Uuid parent) {
         const Transform pose = parent.isNull() ? inFrontOfCamera(c_.world, 40.0f) : Transform{};
-        if (ImGui::MenuItem("Empty")) create("Empty", {Transform{}}, parent);
-        if (ImGui::BeginMenu("Voxel model")) {
-            c_.world.assets().models.forEach([&](AssetHandle<VoxelModel> handle, const AssetInfo& info, const VoxelModel&) {
-                ImGui::PushID(static_cast<int>(handle.index));
-                if (ImGui::MenuItem(info.name.c_str()))
-                    create(info.name.c_str(), {parent.isNull() ? onSurfaceInView(c_.world) : Transform{}, VoxelModelRef{info.id}}, parent);
-                ImGui::PopID();
-            });
-            ImGui::Separator();
-            if (ImGui::MenuItem("New model...")) c_.state.newModel = {.open = true, .name = unusedModelName(c_.world, "Model")};
-            ImGui::EndMenu();
+        if (ImGui::MenuItem("Group")) { // empty, and open: the next voxels go in there
+            create("Group", {Transform{}}, parent);
+            c_.state.openGroup = c_.state.selection;
+            c_.state.tools.active = Tool::Place;
         }
+        ImGui::SetItemTooltip("An empty group. The voxels that you draw next belong to it.");
         if (ImGui::MenuItem("Camera")) {
             Transform cameraPose = parent.isNull() ? inFrontOfCamera(c_.world, 0.0f) : Transform{};
             const auto cameras = registry_.view<const ActiveCamera, const WorldTransform>();
@@ -89,30 +85,22 @@ private:
             ImGui::EndPopup();
         }
         ImGui::SameLine();
-        ImGui::BeginDisabled(c_.state.selection.isNull() || holdsActiveCamera(c_.world, c_.state.selection));
+        ImGui::BeginDisabled(c_.state.selection.isNull() || c_.state.selection == kLooseVoxels || holdsActiveCamera(c_.world, c_.state.selection));
         if (ImGui::Button("Delete")) deleteSelection(c_);
         ImGui::EndDisabled();
         ImGui::SameLine();
         ImGui::TextDisabled("(?)");
-        helpTooltip("Drag an entity onto another to make it a child. F2 or double-click: rename. Ctrl+D: duplicate. "
-                    "Delete: delete with children. The check box enables or disables one entity, not its children.");
+        helpTooltip("Voxels are loose until you make a group of them: select some in the image and press Ctrl+G. "
+                    "Drag an entity onto another to put it in there; they then move together. "
+                    "F2 or double-click: rename. The check box hides an entity with everything below it.");
     }
 
     // ---- deleting and moving ----------------------------------------------------------------
 
-    bool isInside(Uuid id, Uuid ancestor) const {
-        while (!id.isNull()) {
-            if (id == ancestor) return true;
-            const Hierarchy* h = registry_.try_get<Hierarchy>(c_.world.find(id));
-            id = h ? h->parent : Uuid{};
-        }
-        return false;
-    }
-
     // Keeps the entity where it is in the world.
     void reparent(Uuid id, Uuid parent) {
         const Entity entity = c_.world.find(id);
-        if (entity == entt::null || isInside(parent, id)) return;
+        if (entity == entt::null || isBelow(c_.world, parent, id)) return;
         const Hierarchy* old = registry_.try_get<Hierarchy>(entity);
         if ((old ? old->parent : Uuid{}) == parent) return;
         std::vector<Command> commands{SetComponent{id, Hierarchy{parent, nextOrder(c_.world, parent)}}};
@@ -149,7 +137,7 @@ private:
 
     void handleKeys() {
         const Uuid selection = c_.state.selection;
-        if (selection.isNull() || !c_.state.renaming.isNull() || c_.world.find(selection) == entt::null) return;
+        if (selection.isNull() || selection == kLooseVoxels || !c_.state.renaming.isNull() || c_.world.find(selection) == entt::null) return;
         if (!ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) || ImGui::GetIO().WantTextInput) return;
         if (ImGui::IsKeyPressed(ImGuiKey_F2)) startRename(selection);
     }
@@ -171,13 +159,21 @@ private:
 
     void drawContextMenu(Entity entity, Uuid id) {
         if (!ImGui::BeginPopupContextItem("context")) return;
-        c_.state.selection = id;
+        if (c_.state.selection != id || hasSelectedVoxels(c_.state)) selectEntity(c_, id);
+        const bool isGroup = registry_.all_of<Transform>(entity) && !registry_.any_of<Camera, SunLight, PointLight>(entity);
+        if (isGroup) {
+            if (ImGui::MenuItem("Open")) openGroup(c_, id);
+            ImGui::SetItemTooltip("Then new voxels belong to it, and its voxels can be selected and changed.\nThe same as a double-click in the image.");
+            if (ImGui::MenuItem("Ungroup", "Ctrl+Shift+G", false, canUngroup(c_))) ungroupSelection(c_);
+            ImGui::Separator();
+        }
         if (ImGui::BeginMenu("Add child")) {
             addMenuItems(id);
             ImGui::EndMenu();
         }
         if (ImGui::MenuItem("Rename", "F2")) startRename(id);
-        if (ImGui::MenuItem("Duplicate", "Ctrl+D")) duplicateSelection(c_);
+        if (ImGui::MenuItem("Duplicate", "Ctrl+D")) duplicateSelection(c_, false);
+        if (ImGui::MenuItem("Duplicate linked", "Ctrl+Shift+D")) duplicateSelection(c_, true);
         const Hierarchy* h = registry_.try_get<Hierarchy>(entity);
         if (ImGui::MenuItem("Move to root", nullptr, false, h && !h->parent.isNull())) reparent(id, Uuid{});
         if (registry_.all_of<Camera>(entity) &&
@@ -192,7 +188,8 @@ private:
     void drawNode(Entity entity) {
         const Uuid id = idOf(registry_, entity);
         const std::vector<Entity>& children = childrenOf(id);
-        const bool disabled = registry_.all_of<Disabled>(entity);
+        const bool disabled = registry_.all_of<Disabled>(entity), hidden = registry_.all_of<Hidden>(entity); // hidden: also by a parent
+        const bool isLoose = id == kLooseVoxels; // always there, and cannot be anything but hidden
         ImGui::PushID(static_cast<int>(entt::to_integral(entity)));
 
         bool enabled = !disabled;
@@ -211,19 +208,21 @@ private:
                                        ImGuiTreeNodeFlags_SpanAvailWidth;
             if (children.empty()) flags |= ImGuiTreeNodeFlags_Leaf;
             if (c_.state.selection == id) flags |= ImGuiTreeNodeFlags_Selected;
-            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(disabled ? ImGuiCol_TextDisabled : ImGuiCol_Text));
-            const bool active = registry_.all_of<ActiveCamera>(entity);
-            const bool open = ImGui::TreeNodeEx("node", flags, "%s%s", nameOf(registry_, entity).c_str(), active ? "  (active)" : "");
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(hidden || disabled ? ImGuiCol_TextDisabled : ImGuiCol_Text));
+            const char* mark = registry_.all_of<ActiveCamera>(entity) ? "  (active)" : c_.state.openGroup == id ? "  (open)" : "";
+            const bool open = ImGui::TreeNodeEx("node", flags, "%s%s", nameOf(registry_, entity).c_str(), mark);
             ImGui::PopStyleColor();
-            if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) c_.state.selection = id;
-            if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) startRename(id);
-            if (ImGui::BeginDragDropSource()) {
-                ImGui::SetDragDropPayload(kDragType, &id, sizeof(id));
-                ImGui::TextUnformatted(nameOf(registry_, entity).c_str());
-                ImGui::EndDragDropSource();
+            if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) selectEntity(c_, id, ImGui::GetIO().KeyCtrl); // Ctrl: a group for the selected voxels
+            if (!isLoose) {
+                if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) startRename(id);
+                if (ImGui::BeginDragDropSource()) {
+                    ImGui::SetDragDropPayload(kDragType, &id, sizeof(id));
+                    ImGui::TextUnformatted(nameOf(registry_, entity).c_str());
+                    ImGui::EndDragDropSource();
+                }
+                acceptDrop(id);
+                drawContextMenu(entity, id);
             }
-            acceptDrop(id);
-            drawContextMenu(entity, id);
             if (open) {
                 for (const Entity child : children) drawNode(child);
                 ImGui::TreePop();
@@ -238,21 +237,6 @@ private:
 };
 
 } // namespace
-
-void deleteSelection(const PanelContext& c) {
-    const Entity entity = c.world.find(c.state.selection);
-    if (entity == entt::null) return;
-    if (holdsActiveCamera(c.world, c.state.selection)) return c.notify("The active camera cannot be deleted. Make another camera active first.");
-    c.act("Delete " + quoted(nameOf(c.world.registry(), entity)), deleteEntity(c.world, c.state.selection));
-}
-
-void duplicateSelection(const PanelContext& c) {
-    const Entity entity = c.world.find(c.state.selection);
-    if (entity == entt::null) return;
-    Creation copy = duplicateEntity(c.world, c.state.selection);
-    c.act("Duplicate " + quoted(nameOf(c.world.registry(), entity)), std::move(copy.commands));
-    c.state.selection = copy.id;
-}
 
 void drawScenePanel(const PanelContext& c) {
     if (ImGui::Begin(kSceneWindow)) SceneTree(c).draw();

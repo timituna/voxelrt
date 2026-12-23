@@ -18,7 +18,7 @@
 
 namespace vx::io {
 
-inline constexpr int kProjectFormatVersion = 1;
+inline constexpr int kProjectFormatVersion = 2; // 1: models had a size, and there were no loose voxels
 inline constexpr const char* kProjectFileName = "project.vxproj";
 
 // Which model contents are on disk already, so that saving writes only what changed.

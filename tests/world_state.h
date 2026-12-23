@@ -22,7 +22,7 @@ struct WorldState {
     struct Model {
         std::string name;
         bool missing;
-        std::vector<std::byte> contents; // encoded: size, pivot, palette and cells
+        std::vector<std::byte> contents; // encoded: palette and cells
         bool operator==(const Model&) const = default;
     };
     std::map<Uuid, std::vector<AnyComponent>> entities;
@@ -39,7 +39,11 @@ inline WorldState capture(const World& world) {
     world.assets().models.forEach([&](AssetHandle<VoxelModel>, const AssetInfo& info, const VoxelModel& model) {
         VoxelModel copy = model; // derived data must be what the cells say, whatever happened before
         rebuildDerived(copy);
-        CHECK(copy.occupancy == model.occupancy && copy.usage == model.usage);
+        CHECK(copy.usage == model.usage && copy.chunks.size() == model.chunks.size()); // and no empty chunks are kept
+        for (const auto& [coord, chunk] : model.chunks) {
+            const Chunk& fresh = copy.chunks.at(coord);
+            CHECK(chunk.bricks == fresh.bricks && chunk.solid == fresh.solid && chunk.lo == fresh.lo && chunk.hi == fresh.hi);
+        }
         state.models[info.id] = {info.name, info.missing, info.missing ? std::vector<std::byte>{} : *encodeModel(model)};
     });
     world.assets().materials.forEach([&](AssetHandle<MaterialAsset>, const AssetInfo& info, const MaterialAsset& material) {
@@ -66,13 +70,21 @@ inline Uuid addMaterial(World& world, std::string name, MaterialAsset value = {}
     mustApply(world, CreateMaterial{id, std::move(name), value});
     return id;
 }
-inline Uuid addModel(World& world, const VoxelModel& model, std::string name = "model") {
+inline Uuid addModel(World& world, const VoxelModel& model = {}, std::string name = "model") {
     const Uuid id = generateUuid();
     mustApply(world, CreateModel{id, std::move(name), encodeModel(model)});
     return id;
 }
-inline Uuid addModel(World& world, glm::uvec3 dims) {
-    return addModel(world, makeVoxelModel(dims));
+inline void fillBox(VoxelModel& model, glm::ivec3 lo, glm::ivec3 hi, uint32_t slot) { // [lo, hi)
+    std::vector<VoxelRun> runs;
+    for (int z = lo.z; z < hi.z; ++z)
+        for (int y = lo.y; y < hi.y; ++y) runs.push_back(runAt({lo.x, y, z}, slot, hi.x - lo.x));
+    applySetVoxels(model, runs);
+}
+inline VoxelModel solidBox(glm::ivec3 size, uint32_t slot = 1) {
+    VoxelModel model;
+    fillBox(model, glm::ivec3(0), size, slot);
+    return model;
 }
 inline const VoxelModel& modelOf(const World& world, Uuid id) {
     return *world.assets().models.get(id);
@@ -96,19 +108,15 @@ public:
         case 6: return RemoveComponent{entity, rng_() % kComponentTypeCount};
         case 7: {
             SetVoxels edit{model, {}};
-            const VoxelModel* m = world_.assets().models.get(model);
-            const glm::uvec3 dims = m ? m->dims : glm::uvec3(1);
-            for (int i = 0; i < 20; ++i) {
-                const uint16_t x = coord(dims.x);
-                edit.runs.push_back({x, coord(dims.y), coord(dims.z), uint8_t(rng_() % 6), uint16_t(1 + rng_() % (dims.x - x))});
-            }
+            const glm::ivec3 place = rng_() % 4 ? glm::ivec3(-30) : glm::ivec3(coord(999), -int(coord(999)), 0);
+            for (int i = 0; i < 20; ++i)
+                edit.runs.push_back(runAt(place + glm::ivec3(coord(60), coord(60), coord(60)), uint32_t(rng_() % 6), 1 + coord(40)));
             return edit;
         }
         case 8:
-            return ResizeModel{.model = model, .dims = {1u + coord(70), 1u + coord(70), 1u + coord(70)},
-                               .offset = {int(coord(30)) - 15, int(coord(30)) - 15, int(coord(30)) - 15}};
+            return CreateModel{kLooseModel, "loose", encodeModel(solidBox({1 + coord(40), 2, 3}))}; // replaces them
         case 9: return SetPaletteSlot{model, 1u + coord(5), rng_() % 4 ? material : Uuid{}};
-        case 10: return CreateModel{generateUuid(), "new", encodeModel(makeVoxelModel({1u + coord(40), 3, 40}))};
+        case 10: return CreateModel{generateUuid(), "new", encodeModel(solidBox({1 + coord(40), 3, 40}))};
         case 11: return DestroyModel{model};
         case 12: return CreateMaterial{generateUuid(), "new", {.roughness = 0.5f}};
         case 13: return DestroyMaterial{material};
