@@ -56,14 +56,18 @@ that the GPU needs. Many groups, all with the same script and one character amon
 | 2026-12-23 | the same | `test` | 720p | 260, 265 and 270 ms | 276, 277 and 281 ms |
 
 **Version 0.5.1** crosses the empty part of a brick at once ([ADR-0036](adr/0036-chunk-pool.md)). Both versions in turns,
-three times each, 5 samples each time. Not measured on the RTX 4080 yet:
+three times each, 5 samples each time. The same scene varies by up to 40 % here, so this shows only that nothing became
+slower. Not measured on the RTX 4080 yet:
 
 | Date | Device | Scene | Resolution | 0.5.0, trace median | 0.5.1, trace median |
 |---|---|---|---|---|---|
-| 2026-12-23 | lavapipe on 4 cores | `test` | 720p | 166, 166 and 168 ms | 166, 167 and 169 ms |
-| 2026-12-23 | the same | `models` | 720p | 211, 214 and 215 ms | 190, 191 and 195 ms |
-| 2026-12-23 | the same | `village` | 720p | 709, 721 and 728 ms | 685, 699 and 701 ms |
-| 2026-12-23 | the same | `glass` | 720p | 507, 520 and 531 ms | 479, 482 and 485 ms |
+| 2026-12-23 | lavapipe on 4 cores | `test` | 720p | 223, 236 and 248 ms | 167, 203 and 234 ms |
+| 2026-12-23 | the same | `models` | 720p | 214, 218 and 304 ms | 196, 203 and 243 ms |
+| 2026-12-23 | the same | `village` | 720p | 719, 766 and 834 ms | 696, 718 and 727 ms |
+| 2026-12-23 | the same | `glass` | 720p | 529, 555 and 657 ms | 489, 493 and 496 ms |
+
+The program compiles only the variant of the shader that the scene needs. Until the first picture of the scene `glass`,
+in a very small image and without a cache of the driver, it takes 1.3 s instead of 1.6 s there.
 
 The time that the editor needs for one frame while many groups are selected that are not linked:
 

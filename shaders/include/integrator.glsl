@@ -14,22 +14,24 @@ float attenuation(float distance, float range) {
 
 vec3 sunAndLights(Hit hit, Surface surface, vec3 v) {
     vec3 radiance = vec3(0.0);
-    const vec3 towardsSun = -scene.sunDirection;
-    if (scene.sunIntensity > 0.0 && dot(hit.normal, towardsSun) > 0.0) {
-        const vec3 light = lightThrough(hit, towardsSun, kFar);
-        if (light != vec3(0.0)) radiance += light * evaluateBrdf(surface, hit.normal, v, towardsSun) * scene.sunColor * scene.sunIntensity;
-    }
-    for (uint i = 0u; i < scene.lightCount; ++i) {
-        const vec3 offset = lights[i].position - hit.rayOrigin;
-        const float distance = length(offset);
-        const vec3 l = offset / max(distance, 1e-6);
-        if (distance >= lights[i].range || dot(hit.normal, l) <= 0.0) continue;
-        const float cone = clamp(dot(-l, lights[i].direction) * lights[i].coneScale + lights[i].coneOffset, 0.0, 1.0);
-        if (cone == 0.0) continue; // beside the beam of a spotlight
+    // The sun, then the lights. One loop, because the compiler makes a copy of all that a shadow ray needs for every
+    // place that has one.
+    for (uint i = 0u; i <= scene.lightCount; ++i) {
+        vec3 l = -scene.sunDirection, color = scene.sunColor;
+        float distance = kFar, intensity = scene.sunIntensity;
+        if (i > 0u) {
+            const Light lamp = lights[i - 1u];
+            const vec3 offset = lamp.position - hit.rayOrigin;
+            distance = length(offset);
+            if (distance >= lamp.range) continue;
+            l = offset / max(distance, 1e-6);
+            const float cone = clamp(dot(-l, lamp.direction) * lamp.coneScale + lamp.coneOffset, 0.0, 1.0);
+            color = lamp.color;
+            intensity = lamp.intensity * attenuation(distance, lamp.range) * cone * cone; // 0 beside the beam of a spotlight
+        }
+        if (intensity <= 0.0 || dot(hit.normal, l) <= 0.0) continue;
         const vec3 light = lightThrough(hit, l, distance);
-        if (light == vec3(0.0)) continue;
-        radiance += light * evaluateBrdf(surface, hit.normal, v, l) * lights[i].color *
-                    (lights[i].intensity * attenuation(distance, lights[i].range) * cone * cone);
+        if (light != vec3(0.0)) radiance += light * evaluateBrdf(surface, hit.normal, v, l) * color * intensity;
     }
     return radiance;
 }

@@ -114,7 +114,7 @@ Renderer::Renderer(gpu::Context& context, const RendererDesc& desc)
       shaderPath_(desc.shaderDir / (desc.debugPrintf ? "trace.printf.comp.spv" : "trace.comp.spv")),
       extent_(desc.extent), settings_(desc.settings), decodeImage_(desc.decodeImage), staging_(context, kUploadPerFrame), uploadPerFrame_(kUploadPerFrame) {
     createPipelineLayout();
-    pipelines_[0] = createPipeline(0);
+    gpu::loadShaderModule(context_, shaderPath_); // if it is missing or broken, say so now. record() makes the pipeline
     createSamplers();
     shaderTime_ = std::filesystem::last_write_time(shaderPath_);
 

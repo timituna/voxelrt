@@ -74,6 +74,7 @@ bool isFromCamera = false;
 // something transparent has to ask: it is in the cell already.
 bool isCovered(ivec3 cell, uint priority) {
     const vec3 middle = vec3(cell) + 0.5;
+    const uint without = kWater | kTurned | (isFromCamera ? kNotForCamera : 0u);
     for (uint n = 0u; n < scene.nodeCount;) {
         const Node node = nodes[n];
         if (any(lessThan(middle, node.lo)) || any(greaterThan(middle, node.hi))) {
@@ -81,10 +82,8 @@ bool isCovered(ivec3 cell, uint priority) {
             continue;
         }
         ++n;
-        if (node.instance == kNone || instances[node.instance].priority <= priority) continue;
-        const uint flags = instances[node.instance].flags;
-        if ((flags & (kWater | kTurned)) != 0u || (isFromCamera && (flags & kNotForCamera) != 0u)) continue;
-        if (materialAt(node.instance, cell - ivec3(instances[node.instance].worldFromLocal[3].xyz)) != 0u) return true;
+        if (node.instance != kNone && instances[node.instance].priority > priority && (instances[node.instance].flags & without) == 0u &&
+            materialAt(node.instance, cell - ivec3(instances[node.instance].worldFromLocal[3].xyz)) != 0u) return true;
     }
     return false;
 }
@@ -172,8 +171,9 @@ bool traceVolume(Node node, GridRay ray, float tMax, uint medium, out GridHit hi
             size = int(kBrick);
             if (((brick < 32u ? bricks.x >> brick : bricks.y >> (brick - 32u)) & 1u) != 0u) {
                 const uvec3 p = uvec3(local) & 7u;
-                const uvec3 first = uvec3(chunkBricks[stored - 1u].filled[brick]) >> uvec3(0u, 3u, 6u) & 7u;
-                const uvec3 last = uvec3(chunkBricks[stored - 1u].filled[brick]) >> uvec3(9u, 12u, 15u) & 7u;
+                const uint filled = chunkBricks[stored - 1u].filled[brick];
+                const uvec3 first = uvec3(filled) >> uvec3(0u, 3u, 6u) & 7u;
+                const uvec3 last = uvec3(filled) >> uvec3(9u, 12u, 15u) & 7u;
                 const bvec3 isBefore = lessThan(p, first), isAfter = greaterThan(p, last);
                 if (any(isBefore) || any(isAfter)) {
                     // Flat ground is the most frequent reason: look at y first.
