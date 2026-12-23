@@ -308,6 +308,7 @@ void saveProject(const fs::path& folder, const World& world, const std::string& 
         }
     }
     for (const fs::path& path : leftovers) storage.remove(path);
+    fs::remove(folder / "models", error); // only if nothing is left in it
 }
 
 LoadedProject loadProject(const fs::path& folder) {

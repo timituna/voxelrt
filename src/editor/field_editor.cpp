@@ -111,12 +111,7 @@ void FieldEditor::operator()(const char* name, uint32_t& value, Range range) {
     end(ImGui::DragScalar(id, ImGuiDataType_U32, &value, 2.0f, &lo, &hi, "%u", ImGuiSliderFlags_AlwaysClamp));
 }
 
-void FieldEditor::operator()(const char* name, Uuid& value, EntityRef) {
-    const char* id = begin(name);
-    end(world_ && entityCombo(id, *world_, value, entity_));
-}
-
-void FieldEditor::operator()(const char*, Uuid&, AssetRef) {} // voxels are drawn, not chosen: see the inspector
+void FieldEditor::operator()(const char*, Uuid&, AssetRef) {} // what a group contains is drawn, not chosen: see the inspector
 
 void FieldEditor::choice(const char* name, int& index, Choices choices) {
     const char* id = begin(name);

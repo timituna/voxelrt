@@ -26,7 +26,7 @@ public:
     using Unavailable = std::map<std::string, std::string, std::less<>>;
 
     FieldEditor() = default;
-    FieldEditor(const World& world, Uuid entity, EulerCache& euler) : world_(&world), entity_(entity), euler_(&euler) {}
+    FieldEditor(Uuid entity, EulerCache& euler) : entity_(entity), euler_(&euler) {}
 
     bool changed = false; // the visited copy differs from the original
     const Unavailable* unavailable = nullptr;
@@ -43,7 +43,6 @@ public:
     void operator()(const char* name, float& value, Angle range);
     void operator()(const char* name, uint32_t& value);
     void operator()(const char* name, uint32_t& value, Range range);
-    void operator()(const char* name, Uuid& value, EntityRef);
     void operator()(const char* name, Uuid& value, AssetRef);
     template <class E> void operator()(const char* name, E& value, Choices choices) {
         int index = static_cast<int>(value);
@@ -56,7 +55,6 @@ private:
     const char* begin(const char* name); // label, id and greying out; every begin() needs an end()
     void end(bool edited);
 
-    const World* world_ = nullptr; // only needed for references
     Uuid entity_;
     EulerCache* euler_ = nullptr;
     std::string id_;

@@ -90,14 +90,27 @@ std::optional<Session::Recovery> Session::newerRecovery(const fs::path& folder) 
     return Recovery{saved, recovered};
 }
 
-bool Session::autosaveIfDue(std::chrono::steady_clock::time_point now, io::Storage& storage) {
+bool Session::autosaveIfDue(std::chrono::steady_clock::time_point now, io::Storage& storage, const std::optional<Edit>& unfinished) {
     if (!hasUnsavedChanges() || recoveredState_ == history_.state() || now - lastAutosave_ < kAutosaveInterval) return false;
     lastAutosave_ = now;
-    autosave(storage);
+    autosave(storage, unfinished);
     return true;
 }
 
-void Session::autosave(io::Storage& storage) {
+void Session::autosave(io::Storage& storage, const std::optional<Edit>& unfinished) {
+    struct Performed { // until the end of this function, also after an error
+        World& world;
+        std::vector<Command> inverses;
+        ~Performed() {
+            while (!inverses.empty()) {
+                world.apply(inverses.back());
+                inverses.pop_back();
+            }
+        }
+    } performed{world(), {}};
+    if (unfinished)
+        for (const Command& command : unfinished->commands)
+            if (ApplyResult result = world().apply(command); result.ok) performed.inverses.push_back(std::move(result.inverse));
     io::saveProject(folder_ / kRecoveryFolder, world(), project_.name, recovered_, storage);
     recoveredState_ = history_.state();
 }

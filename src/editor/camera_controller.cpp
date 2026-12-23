@@ -38,9 +38,7 @@ void updateFlyCamera(const PanelContext& c, bool imageHovered, bool viewportFocu
     const auto cameras =
         registry.view<const Transform, const Camera, const ActiveCamera, const WorldTransform>(entt::exclude<Disabled>);
     for (const Entity entity : cameras) { // at most one
-        const Transform& transform = cameras.get<const Transform>(entity);
-        const glm::mat4 parent = parentMatrix(registry, entity);
-        Transform pose = toTransform(parent * toMatrix(transform));
+        Transform pose = cameras.get<const Transform>(entity); // it is in no group
 
         const glm::quat yaw = glm::angleAxis(-look.x * kRadiansPerPixel, glm::vec3(0, 1, 0));
         const glm::quat pitch = glm::angleAxis(-look.y * kRadiansPerPixel, glm::vec3(1, 0, 0));
@@ -55,8 +53,7 @@ void updateFlyCamera(const PanelContext& c, bool imageHovered, bool viewportFocu
         }
 
         // Looking at the scene is not a change to it: no undo step, no unsaved changes (design v2 5.2).
-        const Transform local = toTransform(glm::inverse(parent) * toMatrix(pose));
-        c.out.edits.push_back({"Move camera", {SetComponent{idOf(registry, entity), local}}, 0, false});
+        c.out.edits.push_back({"Move camera", {SetComponent{idOf(registry, entity), pose}}, 0, false});
     }
 }
 

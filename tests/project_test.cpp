@@ -541,7 +541,7 @@ VX_TEST("project.old_projects_become_groups") {
     const auto old = filesIn(folder);
     session->save(storage);
     const fs::path backup = folder / io::backupFolder(2);
-    CHECK(filesIn(backup) == old && !fs::exists(folder / "models" / (id(10) + ".vxm")));
+    CHECK(filesIn(backup) == old && !fs::exists(folder / "models"));
     CHECK(app::Session::open(folder)->warnings().empty() && capture(app::Session::open(folder)->world()) == capture(world));
     setVoxels(world, {}, {runAt({0, 0, 0}, 1)});
     session->save(storage);

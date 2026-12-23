@@ -20,6 +20,7 @@ void buildDefaultLayout(ImGuiID dockspace) {
     ImGui::DockBuilderSplitNode(right, ImGuiDir_Down, 0.36f, &rightBottom, &right);
     ImGui::DockBuilderDockWindow(kSceneWindow, left);
     ImGui::DockBuilderDockWindow(kMaterialsWindow, leftBottom);
+    ImGui::DockBuilderDockWindow(kBlueprintsWindow, leftBottom);
     ImGui::DockBuilderDockWindow(kVoxelWindow, leftBottom);
     ImGui::DockBuilderDockWindow(kInspectorWindow, right);
     ImGui::DockBuilderDockWindow(kSettingsWindow, right);
@@ -30,7 +31,7 @@ void buildDefaultLayout(ImGuiID dockspace) {
 
 // A layout that was stored before a panel existed would leave that panel floating over the others.
 bool isLayoutComplete() {
-    for (const char* name : {kSceneWindow, kMaterialsWindow, kVoxelWindow, kInspectorWindow, kSettingsWindow, kStatsWindow, kViewportWindow})
+    for (const char* name : {kSceneWindow, kMaterialsWindow, kBlueprintsWindow, kVoxelWindow, kInspectorWindow, kSettingsWindow, kStatsWindow, kViewportWindow})
         if (!ImGui::FindWindowSettingsByID(ImHashStr(name))) return false;
     return true;
 }
@@ -46,7 +47,22 @@ uint64_t currentGesture(Editor::State& state) {
     return active == 0 ? 0 : state.gesture;
 }
 
+void PanelContext::act(std::string name, std::vector<Command> commands) const {
+    if (commands.empty()) return;
+    putDown(*this); // comes first: the move is a step of its own
+    out.edits.push_back({std::move(name), std::move(commands), 0, true});
+}
+bool PanelContext::act(std::string name, Plan plan) const {
+    if (!plan.problem.empty()) notify("Not possible: " + plan.problem + ".");
+    else act(std::move(name), std::move(plan.commands));
+    return plan.problem.empty();
+}
+void PanelContext::request(Request r) const {
+    if (r == Request::Save || r == Request::CloseProject || r == Request::Quit) putDown(*this);
+    out.requests.push_back(r);
+}
 void PanelContext::change(std::string name, std::vector<Command> commands) const {
+    putDown(*this);
     out.edits.push_back({std::move(name), std::move(commands), currentGesture(state), true});
 }
 
@@ -57,7 +73,7 @@ Output Editor::draw(const World& world, const FrameInfo& frame) {
     Output out;
     const PanelContext context{world, frame, *state_, out};
     currentGesture(*state_); // notices that a widget was released since the last frame
-    refreshSelection(context);
+    refresh(context);
 
     ImGuizmo::BeginFrame();
     drawMenuBar(context);
@@ -72,12 +88,14 @@ Output Editor::draw(const World& world, const FrameInfo& frame) {
 
     drawScenePanel(context);
     drawMaterialsPanel(context);
+    drawBlueprintsPanel(context);
     drawVoxelPanel(context);
     drawInspectorPanel(context);
     drawSettingsPanel(context);
     drawStatsPanel(context);
     drawViewportPanel(context);
     drawDialogs(context);
+    if (out.openProject || out.importVox || out.unsavedAnswer) putDown(context);
     return out;
 }
 
@@ -111,16 +129,38 @@ void Editor::onVoxFileChosen(std::string path) {
 }
 
 void Editor::onEntityDestroyed(const EntityDestroyed& event) {
-    if (state_->selection == event.id) state_->selection = {};
-    if (state_->openGroup == event.id) state_->openGroup = {};
     if (state_->renaming == event.id) state_->renaming = {};
 }
 
+void Editor::onEditRefused(const Edit& edit, const std::string& reason) {
+    showMessage("Not possible: " + reason);
+    std::optional<Floating>& floating = state_->floating;
+    if (state_->tools.move && state_->tools.move->gesture == edit.gesture) state_->tools.move->isRefused = true;
+    if (!floating || floating->gesture != edit.gesture) return;
+    if (floating->isLanding) { // nothing is lost: they float on
+        floating->isLanding = false;
+        state_->deferred = nullptr;
+    } else if (!floating->isLifted) { // they are still in the world
+        if (floating->isCopy) state_->selection = {};
+        floating.reset();
+        state_->isShownCurrent = false;
+    }
+}
+
 bool isBusy(const Editor::State& state) {
-    return ImGui::IsAnyItemActive() || state.tools.stroke || state.tools.click || state.tools.usingGizmo;
+    return ImGui::IsAnyItemActive() || state.tools.stroke || state.tools.click || state.tools.usingGizmo || state.deferred;
 }
 bool Editor::isBusy() const {
     return editor::isBusy(*state_);
+}
+
+std::optional<Edit> Editor::unfinishedMove(const World& world) const {
+    return landing(world, *state_);
+}
+std::optional<Edit> Editor::finishMove(const World& world) {
+    std::optional<Edit> edit = landing(world, *state_);
+    if (edit) state_->floating->isLanding = true;
+    return edit;
 }
 
 glm::uvec2 Editor::viewportPixels() const {
@@ -128,23 +168,19 @@ glm::uvec2 Editor::viewportPixels() const {
 }
 
 void Editor::select(Uuid entity) {
-    state_->selection = entity;
     state_->openGroup = {};
-    state_->tools.selected = {.entity = {}, .cells = {}, .revision = state_->tools.selected.revision + 1};
+    state_->selection = {{}, {entity}};
+    state_->floating.reset();
+    state_->isShownCurrent = false;
 }
 
-Highlight Editor::highlight() const {
-    const ToolState& tools = state_->tools;
-    const CellSet& cells = tools.preview ? *tools.preview : tools.selected.cells;
-    Highlight result{.front = state_->openGroup, .entity = {}, .revision = tools.selected.revision};
-    if (cells.empty()) return result;
-    result.entity = tools.preview ? home(*state_) : tools.selected.entity;
-    result.cells = &cells;
+ViewAdditions Editor::additions(const World& world) {
+    ViewAdditions result{.openGroup = state_->openGroup};
+    const std::optional<Level> level = levelOf(world, state_->openGroup);
+    if (!level || state_->shown.chunks.empty()) return result;
+    result.selection = &state_->shown;
+    result.selectionOrigin = level->origin + (state_->floating ? state_->floating->offset : glm::ivec3(0));
     return result;
-}
-
-Uuid Editor::selection() const {
-    return state_->selection;
 }
 
 } // namespace vx::editor

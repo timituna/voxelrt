@@ -17,9 +17,9 @@ std::size_t entityCount(const World& world) {
 } // namespace
 
 GuiTest::GuiTest(present::Window& window, Session& session, const render::Renderer& renderer, const present::Display& display)
-    : window_(window), session_(session), world_(session.world()), renderer_(renderer), display_(display), entitiesAtStart_(entityCount(world_)) {
-    world_.assets().models.forEach([&](AssetHandle<VoxelModel>, const AssetInfo& info, const VoxelModel&) {
-        if (info.id != kLooseModel) model_ = info.id;
+    : window_(window), session_(session), world_(session.world()), renderer_(renderer), display_(display), material_(world_.nextMaterialNumber()), entitiesAtStart_(entityCount(world_)) {
+    world_.assets().groups.forEach([&](AssetHandle<GroupDefinition>, const AssetInfo& info, const GroupDefinition& group) {
+        if (!group.voxels.chunks.empty()) group_ = info.id;
     });
 }
 
@@ -37,7 +37,7 @@ void GuiTest::whileHidden() {
 
 bool GuiTest::step(const Actions& a) {
     if (++frame_ % kFramesPerStep != 0) return true;
-    const auto model = [&]() -> const VoxelModel& { return *world_.assets().models.get(model_); };
+    const auto group = [&]() -> const VoxelVolume& { return *world_.volume(group_); };
     const auto isExtent = [](VkExtent2D e, uint32_t w, uint32_t h) { return e.width == w && e.height == h; };
     const auto swapchainFitsWindow = [&] {
         const VkExtent2D size = window_.pixelSize();
@@ -77,28 +77,29 @@ bool GuiTest::step(const Actions& a) {
         [&] {
             expect(world_.find(lamp_) != entt::null, "an entity can be added");
             std::vector<VoxelRun> runs;
-            for (int i = 0; i < 20; ++i) runs.push_back(runAt({i, i + 3, i}, 11));
-            edit({SetVoxels{model_, runs}});
+            for (int i = 0; i < 20; ++i) runs.push_back(runAt({i, i + 3, i}, material_));
+            edit({CreateMaterial{generateUuid(), "Test", material_, {}}});
+            a.edits.push_back({"Test", {voxelEdit(world_, group_, runs)}, 0, true});
         },
         [&] {
-            expect(cellAt(model(), {5, 8, 5}) == 11 && model().dirtyChunks.empty(), "voxel edits are applied and uploaded");
+            expect(cellAt(group(), {5, 8, 5}) == material_ && group().dirtyChunks.empty(), "voxel edits are applied and uploaded");
             expect(renderer_.samples() <= kFramesPerStep, "an edit restarts accumulation");
             memory_ = renderer_.voxelMemory();
             std::vector<VoxelRun> runs; // a slab of 512 x 32 x 512: 256 chunks, more than there is room for
             for (int z = -256; z < 256; ++z)
-                for (int y = -40; y < -8; ++y) runs.push_back(runAt({-256, y, z}, 1, 512));
-            edit({SetPaletteSlot{kLooseModel, 1, kDefaultMaterial}, SetVoxels{kLooseModel, runs}});
+                for (int y = -40; y < -8; ++y) runs.push_back(runAt({-256, y, z}, y % 2 == 0 ? kDefaultNumber : material_, 512)); // chunks of only one take none
+            edit({voxelEdit(world_, {}, runs)});
         },
         [&] {
             expect(renderer_.voxelMemory() > memory_ && renderer_.problem().empty(), "large edits get more memory");
-            edit({SetVoxels{kLooseModel, {runAt({-2048, 0, -2048}, 1), runAt({2047, 0, 2047}, 1)}}});
+            edit({voxelEdit(world_, {}, std::array{runAt(kWorldLo, 1), runAt(kWorldHi - 1, 1)})});
         },
         [&] {
-            expect(renderer_.problem().empty(), "voxels can be far apart");
+            expect(renderer_.problem().empty(), "voxels can be anywhere in the world");
             pick_ = render::PickRequest{{renderer_.extent().width / 2, renderer_.extent().height / 2}, 7};
         },
         [&] {
-            expect(picked_ && picked_->request.id == 7 && !picked_->entity.isNull(), "the pixel in the middle shows an entity");
+            expect(picked_ && picked_->request.id == 7 && picked_->hit && !picked_->entity.isNull(), "the pixel in the middle shows an entity");
             pick_.reset();
             edit({DestroyEntity{lamp_}});
             edit({DestroyEntity{lamp_}}); // rejected: it is gone by then
@@ -108,7 +109,7 @@ bool GuiTest::step(const Actions& a) {
             while (session_.history().canUndo()) session_.history().undo(session_.world());
         },
         [&] {
-            expect(world_.assets().models.get(kLooseModel)->chunks.empty() && cellAt(model(), {5, 8, 5}) != 11, "everything can be undone");
+            expect(world_.looseVoxels().chunks.empty() && cellAt(group(), {5, 8, 5}) != material_, "everything can be undone");
             settings_.render.resolution = RenderResolution::R720p;
             a.changeSettings(settings_);
         },

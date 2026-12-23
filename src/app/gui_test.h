@@ -46,7 +46,8 @@ private:
     GraphicsSettings settings_;
     std::optional<render::PickRequest> pick_;
     std::optional<render::Pick> picked_;
-    Uuid lamp_, model_;
+    Uuid lamp_, group_;       // group_: a definition
+    MaterialNumber material_; // one that the group does not consist of
     std::size_t entitiesAtStart_ = 0;
     VkDeviceSize memory_ = 0;
     int waitsWhileHidden_ = 0;

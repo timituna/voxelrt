@@ -1,4 +1,4 @@
-// The arrows that move what is selected and the rings that turn the sun (design v2 6.5, ADR-0033).
+// The arrows that move what is selected and the rings that turn the sun (design v2 6.5, v2.5 5).
 #include "editor/panels.h"
 
 #include <ImGuizmo.h>
@@ -21,10 +21,10 @@ bool manipulate(const PanelContext& c, const ViewportImage& image, ImGuizmo::OPE
     ImGuizmo::AllowAxisFlip(false); // the arrows always point to +x, +y and +z
     const glm::mat4 projection = glm::perspective(image.fovY, image.aspect(), 0.1f, 10000.0f);
     // Keep the mouse away from the handles when something else has it, or when the click is for what is behind
-    // them: Ctrl+click adds to the selection and a double-click opens a group. Disabling them would turn them grey.
+    // them: with a key it changes the selection, and a double-click opens a group. Disabling them would turn them grey.
     ImVec2& mouse = ImGui::GetIO().MousePos;
     const ImVec2 actual = mouse;
-    const bool isFree = image.hovered && !ImGui::GetIO().KeyCtrl && !ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
+    const bool isFree = image.hovered && combineByKeys() == Combine::Replace && !ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !tools.choosesGroup;
     if (!isFree && !tools.usingGizmo) mouse = {-1e6f, -1e6f};
     ImGuizmo::Manipulate(glm::value_ptr(image.cameraFromWorld), glm::value_ptr(projection), operation, ImGuizmo::WORLD, glm::value_ptr(matrix));
     tools.overGizmo = isFree && ImGuizmo::IsOver();
@@ -35,34 +35,47 @@ bool manipulate(const PanelContext& c, const ViewportImage& image, ImGuizmo::OPE
     return tools.usingGizmo;
 }
 
-// The arrows of a group are in the middle of its voxels, wherever its position is.
-void moveEntity(const PanelContext& c, const ViewportImage& image, Entity entity, const WorldTransform& pose) {
-    const glm::vec3 position(pose.worldFromLocal[3]);
-    const std::optional<CellBox> box = boundsOf(c.world, c.state.selection);
-    const glm::vec3 offset = box ? glm::vec3(box->lo + box->hi) * 0.5f - position : glm::vec3(0.0f);
-    glm::mat4 matrix = glm::translate(glm::mat4(1.0f), position + offset);
-    if (!manipulate(c, image, ImGuizmo::TRANSLATE, matrix)) return;
-    const Transform moved = movedTo(c.world, c.state.selection, glm::vec3(matrix[3]) - offset);
-    if (moved == c.world.registry().get<Transform>(entity)) return;
-    c.out.edits.push_back({"Move " + quoted(nameOf(c.world.registry(), entity)), {SetComponent{c.state.selection, moved}}, c.state.tools.gizmoGesture, true});
+bool isMovable(const PanelContext& c, const ViewportImage& image, Uuid id) {
+    const Entity entity = c.world.find(id);
+    return entity != entt::null && id != image.cameraEntity && c.world.registry().all_of<Transform>(entity) && !c.world.registry().all_of<SunLight>(entity);
 }
 
-// Shows where the selected voxels would go. They move when the button is released: on the way they would
-// replace everything they pass.
-void moveVoxelSelection(const PanelContext& c, const ViewportImage& image) {
-    ToolState& tools = c.state.tools;
-    const std::optional<PlacedVoxels> placed = placedVoxels(c.world, tools.selected.entity);
-    const std::optional<CellBox> box = tools.selected.cells.bounds();
-    if (!placed || !box) return;
-    const glm::vec3 middle = glm::vec3(box->lo + box->hi) * 0.5f + glm::vec3(placed->origin);
-    glm::mat4 matrix = glm::translate(glm::mat4(1.0f), middle + glm::vec3(tools.shift.value_or(glm::ivec3(0))));
-    if (manipulate(c, image, ImGuizmo::TRANSLATE, matrix)) {
-        tools.shift = glm::ivec3(glm::round(glm::vec3(matrix[3]) - middle));
-        return;
+// Everything that would move, as it is now.
+std::optional<Move> beginMove(const PanelContext& c, const ViewportImage& image) {
+    const Editor::State& state = c.state;
+    Selection moved{state.selection.cells, {}};
+    Move move;
+    move.isWhole = !moved.cells.empty();
+    if (state.floating) move.offset = state.floating->offset;
+    for (const Uuid id : state.selection.entities) {
+        if (!isMovable(c, image, id)) continue;
+        moved.entities.push_back(id);
+        move.entities.emplace_back(id, c.world.registry().get<Transform>(c.world.find(id)));
+        move.isWhole |= isGroup(c.world, id);
     }
-    const glm::ivec3 shift = std::exchange(tools.shift, std::nullopt).value_or(glm::ivec3(0));
-    if (shift == glm::ivec3(0) || !c.act("Move voxels", shiftVoxels(c.world, tools.selected, shift))) return;
-    selectVoxels(c, tools.selected.entity, tools.selected.cells.movedBy(shift), true);
+    if (moved.empty()) return std::nullopt;
+    if (!moved.cells.empty() && move.offset != glm::ivec3(0)) moved.cells = moved.cells.movedBy(move.offset);
+    const std::optional<CellBox> box = boundsOf(c.world, c.level(), moved);
+    if (!box) return std::nullopt;
+    move.box = *box;
+    move.middle = glm::vec3(box->lo + box->hi) * 0.5f;
+    if (moved.cells.empty() && moved.entities.size() == 1 && !isGroup(c.world, moved.entities[0])) // exactly on its position
+        move.middle = glm::vec3(c.world.registry().get<WorldTransform>(c.world.find(moved.entities[0])).worldFromLocal[3]);
+    return move;
+}
+
+// The arrows are in the middle of what is selected.
+void moveSelection(const PanelContext& c, const ViewportImage& image, std::optional<Move> now) {
+    ToolState& tools = c.state.tools;
+    const Move& shown = tools.move ? *tools.move : *now;
+    glm::mat4 matrix = glm::translate(glm::mat4(1.0f), shown.middle + shown.delta);
+    if (!manipulate(c, image, ImGuizmo::TRANSLATE, matrix)) return tools.move.reset();
+    if (!tools.move) {
+        tools.move = std::move(*now);
+        // Voxels that float already keep their step until they are put down.
+        tools.move->gesture = c.state.floating ? c.state.floating->gesture : tools.gizmoGesture;
+    }
+    moveSelected(c, *tools.move, glm::vec3(matrix[3]) - tools.move->middle);
 }
 
 // The middle of the scene, or a point in front of the camera while that is not in view.
@@ -79,9 +92,10 @@ glm::vec3 middleOfView(const PanelContext& c, const ViewportImage& image) {
 
 // The sun is infinitely far away: it has a direction but no position. The rings around the middle of the
 // scene turn it, and an arrow shows where the light comes from.
-void turnSun(const PanelContext& c, const ViewportImage& image, Entity entity, const WorldTransform& pose) {
+void turnSun(const PanelContext& c, const ViewportImage& image, Uuid id) {
+    const Entity entity = c.world.find(id);
     const glm::vec3 middle = middleOfView(c, image);
-    const glm::vec3 towards = glm::normalize(glm::vec3(pose.worldFromLocal[2]));
+    const glm::vec3 towards = glm::normalize(glm::vec3(c.world.registry().get<WorldTransform>(entity).worldFromLocal[2]));
     const float depth = std::max(1.0f, -(image.cameraFromWorld * glm::vec4(middle, 1.0f)).z);
     const float length = depth * std::tan(image.fovY * 0.5f) * 0.5f;
 
@@ -107,30 +121,30 @@ void turnSun(const PanelContext& c, const ViewportImage& image, Entity entity, c
     const bool turned = manipulate(c, image, ImGuizmo::ROTATE_X | ImGuizmo::ROTATE_Y | ImGuizmo::ROTATE_Z, matrix);
     ImGuizmo::SetGizmoSizeClipSpace(0.1f); // the default
     if (!turned || glm::dot(glm::normalize(glm::vec3(matrix[2])), towards) > 0.9999999f) return;
-    const Transform next = sunTurnedTo(c.world, c.state.selection, sunAngles(glm::vec3(matrix[2])));
-    c.out.edits.push_back({"Turn " + quoted(nameOf(c.world.registry(), entity)), {SetComponent{c.state.selection, next}}, c.state.tools.gizmoGesture, true});
+    Transform next = c.world.registry().get<Transform>(entity);
+    next.rotation = sunRotation(sunAngles(glm::vec3(matrix[2])));
+    const EntityKey key = keyOf(c.world.registry(), entity);
+    c.out.edits.push_back({"Turn " + c.name(id), {SetComponent{key.id, next, key.owner}}, c.state.tools.gizmoGesture, true});
 }
 
 } // namespace
 
 void updateGizmo(const PanelContext& c, const ViewportImage& image) {
     ToolState& tools = c.state.tools;
+    const Selection& selection = c.state.selection;
     const entt::registry& registry = c.world.registry();
-    const Entity entity = c.world.find(c.state.selection);
-    const WorldTransform* pose = entity == entt::null ? nullptr : registry.try_get<WorldTransform>(entity);
-    const bool isPossible = isSelecting(tools.active) && image.hasCamera && !tools.stroke;
-    const bool movesVoxels = isPossible && hasSelectedVoxels(c.state);
-    const bool movesEntity = isPossible && !movesVoxels && pose && registry.all_of<Transform>(entity) && c.state.selection != image.cameraEntity &&
-                             c.state.selection != kLooseVoxels;
-    if (!movesVoxels && !movesEntity) {
+    const bool isPossible = isSelecting(tools.active) && image.hasCamera && !tools.stroke && !(c.state.floating && c.state.floating->isLanding);
+    const Entity only = selection.cells.empty() && selection.entities.size() == 1 ? c.world.find(selection.entities[0]) : Entity{entt::null};
+    const bool isSun = isPossible && only != entt::null && registry.all_of<SunLight, WorldTransform>(only);
+    std::optional<Move> now = isPossible && !isSun ? beginMove(c, image) : std::nullopt;
+    if (!isSun && !now) {
         tools.usingGizmo = tools.overGizmo = false;
-        tools.shift.reset();
+        tools.move.reset();
         return;
     }
     ImGui::GetWindowDrawList()->PushClipRect(image.min, image.max, true);
-    if (movesVoxels) moveVoxelSelection(c, image);
-    else if (registry.all_of<SunLight>(entity)) turnSun(c, image, entity, *pose);
-    else moveEntity(c, image, entity, *pose);
+    if (isSun) turnSun(c, image, selection.entities[0]);
+    else moveSelection(c, image, std::move(now));
     ImGui::GetWindowDrawList()->PopClipRect();
 }
 

@@ -29,6 +29,7 @@ public:
     const std::string& name() const { return project_.name; }
     const std::filesystem::path& folder() const { return folder_; } // empty: built-in
     const std::vector<std::string>& warnings() const { return project_.warnings; }
+    int format() const { return project_.format; } // of the files that it was read from
 
     bool hasUnsavedChanges() const { return !folder_.empty() && history_.hasUnsavedChanges(); }
     void save(io::Storage& storage); // throws std::runtime_error; the previous save is then still there
@@ -43,9 +44,10 @@ public:
     static std::optional<Recovery> newerRecovery(const std::filesystem::path& folder);
 
     // Writes the copy if there is something new in it and the last one is old enough. Returns whether it
-    // did; throws std::runtime_error, and then tries again after the next interval.
-    bool autosaveIfDue(std::chrono::steady_clock::time_point now, io::Storage& storage);
-    void autosave(io::Storage& storage);
+    // did; throws std::runtime_error, and then tries again after the next interval. `unfinished`: what the user
+    // is in the middle of doing; it is in the copy but not in the World.
+    bool autosaveIfDue(std::chrono::steady_clock::time_point now, io::Storage& storage, const std::optional<Edit>& unfinished = {});
+    void autosave(io::Storage& storage, const std::optional<Edit>& unfinished = {});
     void discardRecovery(); // when the project is left on purpose
 
 private:
