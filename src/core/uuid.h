@@ -20,6 +20,7 @@ struct Uuid {
 };
 
 Uuid generateUuid();                          // random (version 4), never null
+Uuid combine(Uuid a, Uuid b);                 // the same two always give the same one
 std::string toString(Uuid id);                // "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
 std::optional<Uuid> parseUuid(std::string_view text);
 

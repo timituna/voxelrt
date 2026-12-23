@@ -7,6 +7,7 @@
 #include <bitset>
 #include <cmath>
 #include <format>
+#include <set>
 #include <utility>
 
 namespace vx {
@@ -29,7 +30,6 @@ struct FieldValidator {
     void operator()(const char*, const std::string&) {}
     void operator()(const char*, uint32_t) {}
     void operator()(const char*, bool) {}
-    void operator()(const char*, Uuid, EntityRef) {}
     void operator()(const char*, Uuid, AssetRef) {}
     void operator()(const char* field, const glm::vec3& v) {
         if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z)) reject(field, "is not finite");
@@ -64,29 +64,31 @@ template <class T> Entity holderOf(const entt::registry& registry) {
     return view.begin() == view.end() ? Entity{entt::null} : *view.begin();
 }
 
-bool hasChildren(const entt::registry& registry, Uuid id) {
-    for (const auto [entity, hierarchy] : registry.view<const Hierarchy>().each()) {
-        if (hierarchy.parent == id) return true;
-    }
-    return false;
+void replaceIn(std::vector<AnyComponent>& components, const AnyComponent& value) { // keeps them in AnyComponent order
+    const auto at = std::lower_bound(components.begin(), components.end(), value.index(),
+                                     [](const AnyComponent& c, std::size_t type) { return c.index() < type; });
+    if (at != components.end() && at->index() == value.index()) *at = value;
+    else components.insert(at, value);
+}
+
+template <class List, class Id> auto findById(List& list, const Id& id) {
+    return std::find_if(list.begin(), list.end(), [&](const auto& item) { return item.id == id; });
 }
 
 } // namespace
 
-World::World() {
+World::World() : materialIds_(2), numbersUsed_(2, true) {
     registry_.on_construct<PersistentId>().connect<&World::onIdAdded>(*this);
     registry_.on_destroy<PersistentId>().connect<&World::onIdRemoved>(*this);
 
     // What every World contains.
-    assets_.materials.create({}, {.id = kDefaultMaterial, .name = "Default"});
-    AssetInfo info{.id = kLooseModel, .name = "Loose voxels"};
-    touch(info);
-    assets_.materialsRevision = ++revision_;
-    assets_.models.create({}, std::move(info));
+    assets_.materials.create({}, {.id = kDefaultMaterial, .name = "Default", .number = kDefaultNumber});
+    materialIds_[kDefaultNumber] = kDefaultMaterial;
+    loose_.identity = loose_.revision = ++revision_;
+    materialsRevision_ = structure_ = ++revision_;
     const Entity loose = registry_.create();
     registry_.emplace<PersistentId>(loose, kLooseVoxels);
     registry_.emplace<Name>(loose, "Loose voxels");
-    registry_.emplace<VoxelModelRef>(loose, kLooseModel);
 }
 
 World::~World() {
@@ -107,77 +109,156 @@ Entity World::find(Uuid id) const {
     return it == index_.end() ? Entity{entt::null} : it->second;
 }
 
+Entity World::findInScene(Uuid id) const {
+    const Entity entity = find(id);
+    return entity == entt::null || registry_.all_of<Derived>(entity) ? Entity{entt::null} : entity;
+}
+
+const VoxelVolume* World::volume(Uuid owner) const {
+    if (owner.isNull()) return &loose_;
+    const AssetHandle<GroupDefinition> handle = assets_.groups.find(owner);
+    const AssetInfo* info = assets_.groups.info(handle);
+    return info && !info->missing ? &assets_.groups.get(handle)->voxels : nullptr;
+}
+
+GroupDefinition* World::editableGroup(Uuid id) {
+    const AssetHandle<GroupDefinition> handle = assets_.groups.find(id);
+    const AssetInfo* info = assets_.groups.info(handle);
+    return info && !info->missing ? assets_.groups.get(handle) : nullptr;
+}
+
+VoxelVolume* World::editableVolume(Uuid owner) {
+    if (owner.isNull()) return &loose_;
+    GroupDefinition* group = editableGroup(owner);
+    return group ? &group->voxels : nullptr;
+}
+
 ApplyResult World::apply(const Command& command) {
     return std::visit([this](const auto& c) { return applyOne(c); }, command);
 }
 
-std::string World::check(Uuid id, const AnyComponent& component) const {
+// ---- entities -----------------------------------------------------------------------------------
+
+std::string World::check(Uuid owner, Uuid id, const AnyComponent& component) const {
     FieldValidator fields;
     AnyComponent copy = component; // visit() takes a mutable reference
     std::visit([&](auto& c) { visit(c, fields); }, copy);
     if (!fields.error.empty()) return fields.error;
 
-    // Whatever moves them or gives them children would only be in the way of drawing (ADR-0032).
     if (id == kLooseVoxels && !std::holds_alternative<Disabled>(component)) return "the loose voxels can only be hidden";
-    if (const auto* h = std::get_if<Hierarchy>(&component); h && !h->parent.isNull()) {
-        if (find(h->parent) == entt::null) return "parent does not exist";
-        if (h->parent == kLooseVoxels) return "the loose voxels cannot have children";
-        for (Uuid ancestor = h->parent; !ancestor.isNull();) {
-            if (ancestor == id) return "an entity cannot be its own ancestor";
-            const Entity entity = find(ancestor);
-            const Hierarchy* up = entity == entt::null ? nullptr : registry_.try_get<Hierarchy>(entity);
-            ancestor = up ? up->parent : Uuid{};
-        }
+    if (const auto* ref = std::get_if<GroupRef>(&component)) {
+        if (!assets_.groups.find(ref->definition).isValid()) return "the group definition does not exist";
+        if (!owner.isNull() && containsDefinition(*this, ref->definition, owner)) return "a group cannot contain a copy of itself";
     }
-    if (const auto* ref = std::get_if<VoxelModelRef>(&component)) {
-        if (!ref->model.isNull() && !assets_.models.find(ref->model).isValid()) return "voxel model does not exist";
-        if (ref->model == kLooseModel) return "the loose voxels belong to no group";
-    }
-    if (std::holds_alternative<Environment>(component)) {
+    if (!owner.isNull()) {
+        if (std::holds_alternative<ActiveCamera>(component)) return "only a camera outside of groups can be the one that is used";
+        if (std::holds_alternative<Environment>(component)) return "the Environment belongs to the scene, not to a group";
+    } else if (std::holds_alternative<Environment>(component)) {
         const Entity holder = holderOf<Environment>(registry_);
         if (holder != entt::null && holder != find(id)) return "the scene already has an Environment";
     }
     return {};
 }
 
-ApplyResult World::applyOne(const CreateEntity& c) {
-    if (c.id.isNull()) return fail("CreateEntity: the id is null");
-    if (find(c.id) != entt::null) return fail("CreateEntity: the id is already in use");
+std::string World::check(Uuid owner, const EntityRecord& entity) const {
+    if (entity.id.isNull()) return "the id is null";
     std::bitset<kComponentTypeCount> seen;
-    for (const AnyComponent& component : c.components) {
+    for (const AnyComponent& component : entity.components) {
         const std::string_view name = componentName(component.index());
-        if (seen.test(component.index())) return fail(std::format("CreateEntity: {} given twice", name));
+        if (seen.test(component.index())) return std::format("{} given twice", name);
         seen.set(component.index());
-        if (const std::string error = check(c.id, component); !error.empty())
-            return fail(std::format("CreateEntity: {}: {}", name, error));
+        if (const std::string error = check(owner, entity.id, component); !error.empty()) return std::format("{}: {}", name, error);
     }
-    if (!seen.test(componentIndex<Name>())) return fail("CreateEntity: a Name is required");
-    if (seen.test(componentIndex<ActiveCamera>()) && holderOf<ActiveCamera>(registry_) != entt::null)
-        return fail("CreateEntity: another entity is the active camera");
+    if (!seen.test(componentIndex<Name>())) return "a Name is required";
+    if (seen.test(componentIndex<ActiveCamera>()) && holderOf<ActiveCamera>(registry_) != entt::null) return "another entity is the active camera";
+    return {};
+}
 
-    const Entity entity = registry_.create();
-    registry_.emplace<PersistentId>(entity, c.id);
-    for (const AnyComponent& component : c.components) emplace(registry_, entity, component);
-    return done(DestroyEntity{c.id});
+ApplyResult World::applyOne(const CreateEntity& c) {
+    GroupDefinition* group = c.owner.isNull() ? nullptr : editableGroup(c.owner);
+    if (!c.owner.isNull() && !group) return fail("CreateEntity: the group definition does not exist");
+    const bool isUsed = group ? findById(group->children, c.id) != group->children.end() : find(c.id) != entt::null;
+    if (isUsed) return fail("CreateEntity: the id is already in use");
+    EntityRecord record{c.id, c.components};
+    if (const std::string error = check(c.owner, record); !error.empty()) return fail("CreateEntity: " + error);
+
+    if (group) {
+        std::sort(record.components.begin(), record.components.end(), [](const AnyComponent& a, const AnyComponent& b) { return a.index() < b.index(); });
+        const std::size_t index = std::min<std::size_t>(c.index, group->children.size());
+        group->children.insert(group->children.begin() + std::ptrdiff_t(index), std::move(record));
+        changed(*group);
+    } else {
+        const Entity entity = registry_.create();
+        registry_.emplace<PersistentId>(entity, c.id);
+        for (const AnyComponent& component : c.components) emplace(registry_, entity, component);
+        order_.insert(order_.begin() + std::ptrdiff_t(std::min<std::size_t>(c.index, order_.size())), c.id);
+        structure_ = ++revision_;
+    }
+    return done(DestroyEntity{c.id, c.owner});
 }
 
 ApplyResult World::applyOne(const DestroyEntity& c) {
-    const Entity entity = find(c.id);
-    if (entity == entt::null) return fail("DestroyEntity: the entity does not exist");
+    if (!c.owner.isNull()) {
+        GroupDefinition* group = editableGroup(c.owner);
+        if (!group) return fail("DestroyEntity: the group definition does not exist");
+        const auto record = findById(group->children, c.id);
+        if (record == group->children.end()) return fail("DestroyEntity: the entity does not exist");
+        CreateEntity inverse{c.id, std::move(record->components), c.owner, uint32_t(record - group->children.begin())};
+        group->children.erase(record);
+        changed(*group);
+        return done(std::move(inverse));
+    }
     if (c.id == kLooseVoxels) return fail("the loose voxels are always there");
-    if (hasChildren(registry_, c.id)) return fail("DestroyEntity: the entity still has children");
-
-    CreateEntity inverse{c.id, snapshot(registry_, entity)};
+    const Entity entity = findInScene(c.id);
+    if (entity == entt::null) return fail("DestroyEntity: the entity does not exist");
+    const auto place = std::find(order_.begin(), order_.end(), c.id);
+    CreateEntity inverse{c.id, snapshot(registry_, entity), {}, uint32_t(place - order_.begin())};
+    order_.erase(place);
     registry_.destroy(entity);
+    structure_ = ++revision_;
     events_.enqueue(EntityDestroyed{c.id});
     return done(std::move(inverse));
 }
 
+ApplyResult World::applyOne(const MoveEntity& c) {
+    const auto move = [&](auto& list, auto from) {
+        const auto old = uint32_t(from - list.begin());
+        auto item = std::move(*from);
+        list.erase(from);
+        list.insert(list.begin() + std::ptrdiff_t(std::min<std::size_t>(c.index, list.size())), std::move(item));
+        return done(MoveEntity{c.id, old, c.owner});
+    };
+    if (c.owner.isNull()) {
+        const auto place = std::find(order_.begin(), order_.end(), c.id);
+        if (place == order_.end()) return fail("MoveEntity: the entity does not exist");
+        structure_ = ++revision_;
+        return move(order_, place);
+    }
+    GroupDefinition* group = editableGroup(c.owner);
+    if (!group) return fail("MoveEntity: the group definition does not exist");
+    const auto record = findById(group->children, c.id);
+    if (record == group->children.end()) return fail("MoveEntity: the entity does not exist");
+    changed(*group);
+    return move(group->children, record);
+}
+
 ApplyResult World::applyOne(const SetComponent& c) {
-    const Entity entity = find(c.id);
-    if (entity == entt::null) return fail("SetComponent: the entity does not exist");
-    if (const std::string error = check(c.id, c.value); !error.empty())
-        return fail(std::format("SetComponent: {}: {}", componentName(c.value.index()), error));
+    const auto refuse = [&](std::string_view error) { return fail(std::format("SetComponent: {}: {}", componentName(c.value.index()), error)); };
+    if (!c.owner.isNull()) {
+        GroupDefinition* group = editableGroup(c.owner);
+        const auto record = group ? findById(group->children, c.id) : std::vector<EntityRecord>::iterator{};
+        if (!group || record == group->children.end()) return refuse("the entity does not exist");
+        if (const std::string error = check(c.owner, c.id, c.value); !error.empty()) return refuse(error);
+        Command inverse = RemoveComponent{c.id, c.value.index(), c.owner};
+        for (const AnyComponent& old : record->components)
+            if (old.index() == c.value.index()) inverse = SetComponent{c.id, old, c.owner};
+        replaceIn(record->components, c.value);
+        changed(*group);
+        return done(std::move(inverse));
+    }
+    const Entity entity = findInScene(c.id);
+    if (entity == entt::null) return refuse("the entity does not exist");
+    if (const std::string error = check({}, c.id, c.value); !error.empty()) return refuse(error);
 
     // Exactly one active camera: setting the tag moves it, and moving it back is the inverse.
     if (std::holds_alternative<ActiveCamera>(c.value)) {
@@ -190,103 +271,143 @@ ApplyResult World::applyOne(const SetComponent& c) {
 
     std::optional<AnyComponent> previous = getComponent(registry_, entity, c.value.index());
     emplace(registry_, entity, c.value);
+    if (std::holds_alternative<GroupRef>(c.value)) structure_ = ++revision_;
     if (previous) return done(SetComponent{c.id, std::move(*previous)});
     return done(RemoveComponent{c.id, c.value.index()});
 }
 
 ApplyResult World::applyOne(const RemoveComponent& c) {
-    const Entity entity = find(c.id);
-    if (entity == entt::null) return fail("RemoveComponent: the entity does not exist");
     if (c.type >= kComponentTypeCount) return fail("RemoveComponent: unknown component type");
     if (c.type == componentIndex<Name>()) return fail("RemoveComponent: every entity has a Name");
-    if (c.id == kLooseVoxels && c.type != componentIndex<Disabled>()) return fail("the loose voxels can only be hidden");
+    if (!c.owner.isNull()) {
+        GroupDefinition* group = editableGroup(c.owner);
+        const auto record = group ? findById(group->children, c.id) : std::vector<EntityRecord>::iterator{};
+        if (!group || record == group->children.end()) return fail("RemoveComponent: the entity does not exist");
+        const auto old = std::find_if(record->components.begin(), record->components.end(), [&](const AnyComponent& a) { return a.index() == c.type; });
+        if (old == record->components.end()) return fail(std::format("RemoveComponent: the entity has no {}", componentName(c.type)));
+        SetComponent inverse{c.id, std::move(*old), c.owner};
+        record->components.erase(old);
+        changed(*group);
+        return done(std::move(inverse));
+    }
+    const Entity entity = findInScene(c.id);
+    if (entity == entt::null) return fail("RemoveComponent: the entity does not exist");
     std::optional<AnyComponent> previous = getComponent(registry_, entity, c.type);
     if (!previous) return fail(std::format("RemoveComponent: the entity has no {}", componentName(c.type)));
 
     std::visit([&]<class T>(const T&) { registry_.remove<T>(entity); }, *previous);
+    if (std::holds_alternative<GroupRef>(*previous)) structure_ = ++revision_;
     return done(SetComponent{c.id, std::move(*previous)});
 }
 
 // ---- voxels -------------------------------------------------------------------------------------
 
-VoxelModel* World::editableModel(Uuid id) {
-    const AssetHandle<VoxelModel> handle = assets_.models.find(id);
-    const AssetInfo* info = assets_.models.info(handle);
-    return info && !info->missing ? assets_.models.get(handle) : nullptr;
+std::string World::checkMaterials(const Chunk& chunk) const {
+    std::string error;
+    MaterialNumber last = kAir;
+    forEachStretch(chunk, [&](uint32_t, uint32_t, MaterialNumber number) {
+        if (number == kAir || number == last || !error.empty()) return;
+        last = number;
+        if (materialId(number).isNull()) error = std::format("there is no material number {}", number);
+    });
+    return error;
 }
 
-ApplyResult World::applyOne(const SetVoxels& c) {
-    VoxelModel* model = editableModel(c.model);
-    if (!model) return fail("SetVoxels: the voxel model does not exist");
-    for (const VoxelRun& run : c.runs) {
-        if (!isInReach(run)) return fail(std::format("voxels can be at most {} cells away from the middle", kReach));
+ApplyResult World::applyOne(const EditVolume& c) {
+    VoxelVolume* volume = editableVolume(c.volume);
+    if (!volume) return fail("EditVolume: the group definition does not exist");
+    std::vector<Chunk> decoded; // everything is checked before anything changes
+    decoded.reserve(c.chunks.size());
+    for (std::size_t i = 0; i < c.chunks.size(); ++i) {
+        const ChunkChange& change = c.chunks[i];
+        if (!isInReach(firstCell(change.coord))) return fail("there is no room for voxels that far away");
+        if (i > 0 && !(c.chunks[i - 1].coord < change.coord)) return fail("EditVolume: the chunks are not in order");
+        std::optional<Chunk> chunk = change.contents ? decodeChunk(*change.contents) : Chunk{};
+        if (!chunk) return fail("EditVolume: damaged voxels");
+        if (const std::string error = checkMaterials(*chunk); !error.empty()) return fail("EditVolume: " + error);
+        decoded.push_back(std::move(*chunk));
     }
-    SetVoxels inverse{c.model, applySetVoxels(*model, c.runs)};
-    touch(*assets_.models.info(assets_.models.find(c.model)));
+    EditVolume inverse{c.volume, {}};
+    inverse.chunks.reserve(c.chunks.size());
+    for (std::size_t i = 0; i < decoded.size(); ++i) {
+        const ChunkCoord coord = c.chunks[i].coord;
+        const auto old = volume->chunks.find(coord);
+        inverse.chunks.push_back({coord, old == volume->chunks.end() ? nullptr : encodeChunk(old->second)});
+        if (old != volume->chunks.end() && !old->second.cells.empty()) --mixedChunks_;
+        if (!decoded[i].cells.empty()) ++mixedChunks_;
+        setChunk(*volume, coord, std::move(decoded[i]));
+    }
+    volume->revision = ++revision_;
     return done(std::move(inverse));
 }
 
-ApplyResult World::applyOne(const SetPaletteSlot& c) {
-    VoxelModel* model = editableModel(c.model);
-    if (!model) return fail("SetPaletteSlot: the voxel model does not exist");
-    if (c.slot < 1 || c.slot >= gpu::kPaletteSize) return fail("SetPaletteSlot: no such slot");
-    if (!c.material.isNull() && !assets_.materials.find(c.material).isValid())
-        return fail("SetPaletteSlot: the material does not exist");
-    SetPaletteSlot inverse{c.model, c.slot, std::exchange(model->palette[c.slot], c.material)};
-    touch(*assets_.models.info(assets_.models.find(c.model)));
-    return done(inverse);
+std::vector<ChunkCoord> World::takeDirtyChunks(Uuid owner) {
+    VoxelVolume* volume = editableVolume(owner);
+    return volume ? std::exchange(volume->dirtyChunks, {}) : std::vector<ChunkCoord>{};
 }
 
-std::vector<ChunkCoord> World::takeDirtyChunks(AssetHandle<VoxelModel> handle) {
-    VoxelModel* model = assets_.models.get(handle);
-    return model ? std::exchange(model->dirtyChunks, {}) : std::vector<ChunkCoord>{};
+// ---- groups -------------------------------------------------------------------------------------
+
+namespace {
+std::size_t countMixed(const VoxelVolume& volume) {
+    return std::size_t(std::count_if(volume.chunks.begin(), volume.chunks.end(), [](const auto& entry) { return !entry.second.cells.empty(); }));
 }
+} // namespace
 
-// ---- assets and project -------------------------------------------------------------------------
-
-ApplyResult World::applyOne(const CreateModel& c) {
-    if (c.id.isNull()) return fail("CreateModel: the id is null");
-    const AssetHandle<VoxelModel> existing = assets_.models.find(c.id);
-    if (existing.isValid() && c.id != kLooseModel) return fail("CreateModel: the id is already in use");
-    AssetInfo info{.id = c.id, .name = c.name, .revision = 0, .missing = !c.model};
-    VoxelModel model;
-    if (c.model) {
+ApplyResult World::applyOne(const CreateDefinition& c) {
+    if (c.id.isNull()) return fail("CreateDefinition: the id is null");
+    if (assets_.groups.find(c.id).isValid()) return fail("CreateDefinition: the id is already in use");
+    GroupDefinition group;
+    if (c.voxels) {
         std::string error;
-        std::optional<VoxelModel> decoded = decodeModel(*c.model, error);
-        if (!decoded) return fail("CreateModel: " + error);
-        model = std::move(*decoded);
+        std::optional<VoxelVolume> decoded = decodeVolume(*c.voxels, error);
+        if (!decoded) return fail("CreateDefinition: " + error);
+        group.voxels = std::move(*decoded);
+        for (const auto& [number, cells] : group.voxels.usage)
+            if (materialId(number).isNull()) return fail(std::format("CreateDefinition: there is no material number {}", number));
     }
-    for (const Uuid material : model.palette) {
-        if (!material.isNull() && !assets_.materials.find(material).isValid())
-            return fail("CreateModel: the palette names a material that does not exist");
+    group.children = c.children;
+    for (std::size_t i = 0; i < group.children.size(); ++i) {
+        EntityRecord& child = group.children[i];
+        if (const std::string error = check(c.id, child); !error.empty()) return fail("CreateDefinition: " + error);
+        for (std::size_t other = 0; other < i; ++other)
+            if (group.children[other].id == child.id) return fail("CreateDefinition: an entity is given twice");
+        std::sort(child.components.begin(), child.components.end(), [](const AnyComponent& a, const AnyComponent& b) { return a.index() < b.index(); });
     }
-    touch(info);
-    if (existing.isValid()) { // the loose voxels always exist, so this replaces their contents
-        VoxelModel& loose = *assets_.models.get(existing);
-        AssetInfo& looseInfo = *assets_.models.info(existing);
-        CreateModel inverse{c.id, looseInfo.name, looseInfo.missing ? nullptr : encodeModel(loose)};
-        model.dirtyChunks = std::move(loose.dirtyChunks);
-        for (const VoxelModel* m : {&loose, &model})
-            for (const auto& [coord, chunk] : m->chunks) model.dirtyChunks.push_back(coord);
-        std::sort(model.dirtyChunks.begin(), model.dirtyChunks.end());
-        model.dirtyChunks.erase(std::unique(model.dirtyChunks.begin(), model.dirtyChunks.end()), model.dirtyChunks.end());
-        loose = std::move(model);
-        looseInfo = std::move(info);
-        return done(std::move(inverse));
-    }
-    assets_.models.create(std::move(model), std::move(info));
-    return done(DestroyModel{c.id});
+    group.savedAsBlueprint = c.savedAsBlueprint;
+    group.voxels.identity = group.voxels.revision = ++revision_;
+    mixedChunks_ += countMixed(group.voxels);
+    changed(group);
+    assets_.groups.create(std::move(group), {.id = c.id, .name = c.name, .missing = !c.voxels});
+    return done(DestroyDefinition{c.id});
 }
 
-ApplyResult World::applyOne(const DestroyModel& c) {
-    const AssetHandle<VoxelModel> handle = assets_.models.find(c.id);
-    const AssetInfo* info = assets_.models.info(handle);
-    if (!info) return fail("DestroyModel: the voxel model does not exist");
-    if (!entitiesUsing(*this, c.id).empty()) return fail("DestroyModel: entities still use the model");
-    CreateModel inverse{c.id, info->name, info->missing ? nullptr : encodeModel(*assets_.models.get(handle))};
-    assets_.models.destroy(handle);
+ApplyResult World::applyOne(const DestroyDefinition& c) {
+    const AssetHandle<GroupDefinition> handle = assets_.groups.find(c.id);
+    const AssetInfo* info = assets_.groups.info(handle);
+    if (!info) return fail("DestroyDefinition: the group definition does not exist");
+    bool isUsed = false;
+    for (const auto [entity, ref] : registry_.view<const GroupRef>(entt::exclude<Derived>).each()) isUsed |= ref.definition == c.id;
+    assets_.groups.forEach([&](AssetHandle<GroupDefinition>, const AssetInfo&, const GroupDefinition& group) {
+        for (const EntityRecord& child : group.children)
+            if (const GroupRef* ref = componentOf<GroupRef>(child)) isUsed |= ref->definition == c.id;
+    });
+    if (isUsed) return fail("DestroyDefinition: groups still use it");
+    GroupDefinition& group = *assets_.groups.get(handle);
+    CreateDefinition inverse{c.id, info->name, info->missing ? nullptr : encodeVolume(group.voxels), std::move(group.children), group.savedAsBlueprint};
+    mixedChunks_ -= countMixed(group.voxels);
+    assets_.groups.destroy(handle);
+    structure_ = ++revision_;
     return done(std::move(inverse));
 }
+
+ApplyResult World::applyOne(const SaveBlueprint& c) {
+    GroupDefinition* group = assets_.groups.get(assets_.groups.find(c.id));
+    if (!group) return fail("SaveBlueprint: the group definition does not exist");
+    return done(SaveBlueprint{c.id, std::exchange(group->savedAsBlueprint, c.saved)});
+}
+
+// ---- materials and project ----------------------------------------------------------------------
 
 namespace {
 std::string checkMaterial(const MaterialAsset& value) {
@@ -297,16 +418,34 @@ std::string checkMaterial(const MaterialAsset& value) {
 }
 } // namespace
 
+Uuid World::materialId(MaterialNumber number) const {
+    return number < materialIds_.size() ? materialIds_[number] : Uuid{};
+}
+
+const MaterialAsset* World::material(MaterialNumber number) const {
+    return assets_.materials.get(materialId(number));
+}
+
+MaterialNumber World::nextMaterialNumber(uint32_t from) const {
+    while (from < numbersUsed_.size() && numbersUsed_[from]) ++from;
+    return from > 0xFFFF ? kAir : static_cast<MaterialNumber>(from);
+}
+
 ApplyResult World::applyOne(const CreateMaterial& c) {
     if (c.id.isNull()) return fail("CreateMaterial: the id is null");
     if (assets_.materials.find(c.id).isValid()) return fail("CreateMaterial: the id is already in use");
-    if (assets_.materials.count() >= gpu::kMaxMaterials)
-        return fail(std::format("a project can have at most {} materials", gpu::kMaxMaterials));
+    if (c.number == kAir) return fail("CreateMaterial: it has no number");
+    if (!materialId(c.number).isNull()) return fail(std::format("CreateMaterial: number {} is already in use", c.number));
+    if (assets_.materials.count() >= kMaxMaterials) return fail(std::format("a project can have at most {} materials", kMaxMaterials));
     if (const std::string error = checkMaterial(c.value); !error.empty()) return fail("CreateMaterial: " + error);
-    AssetInfo info{.id = c.id, .name = c.name};
-    touch(info);
-    assets_.materialsRevision = info.revision;
-    assets_.materials.create(c.value, std::move(info));
+    if (materialIds_.size() <= c.number) {
+        materialIds_.resize(std::size_t(c.number) + 1);
+        numbersUsed_.resize(std::size_t(c.number) + 1);
+    }
+    materialIds_[c.number] = c.id;
+    numbersUsed_[c.number] = true;
+    materialsRevision_ = ++revision_;
+    assets_.materials.create(c.value, {.id = c.id, .name = c.name, .number = c.number});
     return done(DestroyMaterial{c.id});
 }
 
@@ -315,29 +454,30 @@ ApplyResult World::applyOne(const DestroyMaterial& c) {
     const AssetInfo* info = assets_.materials.info(handle);
     if (!info) return fail("DestroyMaterial: the material does not exist");
     if (c.id == kDefaultMaterial) return fail("DestroyMaterial: the Default material is always needed");
-    if (!palettesUsing(*this, c.id).empty()) return fail("DestroyMaterial: palettes still use the material");
-    CreateMaterial inverse{c.id, info->name, *assets_.materials.get(handle)};
+    bool isUsed = loose_.usage.contains(info->number);
+    assets_.groups.forEach([&](AssetHandle<GroupDefinition>, const AssetInfo&, const GroupDefinition& group) { isUsed |= group.voxels.usage.contains(info->number); });
+    if (isUsed) return fail("DestroyMaterial: voxels still have the material");
+    CreateMaterial inverse{c.id, info->name, info->number, *assets_.materials.get(handle)};
+    materialIds_[info->number] = {}; // the number stays used: undo may bring back voxels that have it
     assets_.materials.destroy(handle);
-    assets_.materialsRevision = ++revision_;
+    materialsRevision_ = ++revision_;
     return done(std::move(inverse));
 }
 
 ApplyResult World::applyOne(const SetMaterial& c) {
-    const AssetHandle<MaterialAsset> handle = assets_.materials.find(c.id);
-    MaterialAsset* material = assets_.materials.get(handle);
+    MaterialAsset* material = assets_.materials.get(assets_.materials.find(c.id));
     if (!material) return fail("SetMaterial: the material does not exist");
     if (const std::string error = checkMaterial(c.value); !error.empty()) return fail("SetMaterial: " + error);
-    touch(*assets_.materials.info(handle));
-    assets_.materialsRevision = revision_;
+    materialsRevision_ = ++revision_;
     return done(SetMaterial{c.id, std::exchange(*material, c.value)});
 }
 
 ApplyResult World::applyOne(const RenameAsset& c) {
-    AssetInfo* info = assets_.models.info(assets_.models.find(c.id));
+    AssetInfo* info = assets_.groups.info(assets_.groups.find(c.id));
     if (!info) info = assets_.materials.info(assets_.materials.find(c.id));
     if (!info) return fail("RenameAsset: the asset does not exist");
     if (c.name.empty()) return fail("RenameAsset: a name is required");
-    return done(RenameAsset{c.id, std::exchange(info->name, c.name)}); // names are stored outside the model files
+    return done(RenameAsset{c.id, std::exchange(info->name, c.name)});
 }
 
 ApplyResult World::applyOne(const SetVoxelSize& c) {
@@ -347,21 +487,98 @@ ApplyResult World::applyOne(const SetVoxelSize& c) {
 
 // ---- read helpers -------------------------------------------------------------------------------
 
-std::vector<Uuid> entitiesUsing(const World& world, Uuid model) {
-    std::vector<Uuid> users;
-    for (const auto [entity, id, ref] : world.registry().view<const PersistentId, const VoxelModelRef>().each())
-        if (ref.model == model) users.push_back(id.value);
-    std::sort(users.begin(), users.end()); // not in storage order, which differs between runs
+EntityKey keyOf(const entt::registry& registry, Entity entity) {
+    if (const Derived* derived = registry.try_get<Derived>(entity)) return {derived->definition, derived->record};
+    return {{}, idOf(registry, entity)};
+}
+
+std::vector<EntityRecord> recordsOf(const World& world, Uuid owner) {
+    if (!owner.isNull()) {
+        const GroupDefinition* group = world.assets().groups.get(owner);
+        return group ? group->children : std::vector<EntityRecord>{};
+    }
+    std::vector<EntityRecord> records;
+    for (const Uuid id : world.sceneEntities()) records.push_back({id, snapshot(world.registry(), world.find(id))});
+    return records;
+}
+
+const EntityRecord* findRecord(const GroupDefinition& group, Uuid id) {
+    const auto record = findById(group.children, id);
+    return record == group.children.end() ? nullptr : &*record;
+}
+
+namespace {
+// f(id, definition) for every group directly in the scene (null) or in a definition.
+template <class F> void forEachGroupIn(const World& world, Uuid owner, F&& f) {
+    if (owner.isNull()) {
+        for (const Uuid id : world.sceneEntities())
+            if (const GroupRef* ref = world.registry().try_get<GroupRef>(world.find(id))) f(id, ref->definition);
+    } else if (const GroupDefinition* group = world.assets().groups.get(owner)) {
+        for (const EntityRecord& child : group->children)
+            if (const GroupRef* ref = componentOf<GroupRef>(child)) f(child.id, ref->definition);
+    }
+}
+} // namespace
+
+std::vector<Uuid> definitionsInUse(const World& world) {
+    std::set<Uuid> found;
+    std::vector<Uuid> waiting;
+    const auto add = [&](Uuid, Uuid definition) {
+        if (found.insert(definition).second) waiting.push_back(definition);
+    };
+    forEachGroupIn(world, {}, add);
+    world.assets().groups.forEach([&](AssetHandle<GroupDefinition>, const AssetInfo& info, const GroupDefinition& group) {
+        if (group.savedAsBlueprint) add({}, info.id);
+    });
+    while (!waiting.empty()) {
+        const Uuid next = waiting.back();
+        waiting.pop_back();
+        forEachGroupIn(world, next, add);
+    }
+    return {found.begin(), found.end()};
+}
+
+std::vector<EntityKey> groupsUsing(const World& world, Uuid definition) {
+    std::vector<EntityKey> users;
+    std::vector<Uuid> owners = definitionsInUse(world);
+    owners.insert(owners.begin(), Uuid{});
+    for (const Uuid owner : owners)
+        forEachGroupIn(world, owner, [&](Uuid id, Uuid used) {
+            if (used == definition) users.push_back({owner, id});
+        });
     return users;
 }
 
-std::vector<PaletteUse> palettesUsing(const World& world, Uuid material) {
-    std::vector<PaletteUse> uses;
-    world.assets().models.forEach([&](AssetHandle<VoxelModel>, const AssetInfo& info, const VoxelModel& model) {
-        for (uint32_t slot = 1; slot < gpu::kPaletteSize; ++slot)
-            if (model.palette[slot] == material) uses.push_back({info.id, slot});
-    });
-    return uses;
+bool containsDefinition(const World& world, Uuid definition, Uuid other) {
+    std::set<Uuid> seen{definition};
+    std::vector<Uuid> waiting{definition};
+    while (!waiting.empty()) {
+        const Uuid next = waiting.back();
+        waiting.pop_back();
+        if (next == other) return true;
+        forEachGroupIn(world, next, [&](Uuid, Uuid inner) {
+            if (seen.insert(inner).second) waiting.push_back(inner);
+        });
+    }
+    return false;
+}
+
+EditVolume voxelEdit(const World& world, Uuid owner, std::span<const VoxelRun> runs) {
+    VolumeDraft draft(world.volume(owner));
+    for (const VoxelRun& run : runs) draft.set(run);
+    return {owner, draft.changes()};
+}
+
+uint64_t voxelsWith(const World& world, MaterialNumber material) {
+    uint64_t count = 0;
+    const auto add = [&](const VoxelVolume* volume) {
+        if (!volume) return;
+        const auto used = volume->usage.find(material);
+        if (used != volume->usage.end()) count += used->second;
+    };
+    add(&world.looseVoxels());
+    for (const Uuid id : definitionsInUse(world)) add(world.volume(id));
+    return count;
 }
 
 Uuid idOf(const entt::registry& registry, Entity entity) {
@@ -404,22 +621,6 @@ std::vector<AnyComponent> snapshot(const entt::registry& registry, Entity entity
         if (auto component = getComponent(registry, entity, type)) components.push_back(std::move(*component));
     }
     return components;
-}
-
-ChildIndex buildChildIndex(const entt::registry& registry) {
-    ChildIndex children;
-    for (const auto [entity, id] : registry.view<const PersistentId>().each()) {
-        const Hierarchy* h = registry.try_get<Hierarchy>(entity);
-        children[h ? h->parent : Uuid{}].push_back(entity);
-    }
-    const auto key = [&](Entity entity) {
-        const Hierarchy* h = registry.try_get<Hierarchy>(entity);
-        return std::pair{h ? h->order : 0u, idOf(registry, entity)};
-    };
-    for (auto& [parent, siblings] : children) {
-        std::sort(siblings.begin(), siblings.end(), [&](Entity a, Entity b) { return key(a) < key(b); });
-    }
-    return children;
 }
 
 } // namespace vx

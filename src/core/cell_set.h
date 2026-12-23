@@ -1,4 +1,4 @@
-// A set of cells, one bit each: what is selected in the editor (ADR-0033).
+// A set of cells, one bit each: what is selected in the editor, or free for new voxels.
 #pragma once
 
 #include "core/voxel_ops.h"
@@ -15,11 +15,12 @@ namespace vx {
 
 class CellSet {
 public:
-    // Bit x of word y + 32 * z. The renderer reads the same layout.
+    // Bit x of word y + 32 * z.
     using Bits = std::array<uint32_t, gpu::kChunk * gpu::kChunk>;
 
     bool contains(glm::ivec3 cell) const;
     void add(glm::ivec3 cell, int length = 1); // along +x
+    void add(const CellBox& box);
     void add(const CellSet& other);
     void remove(const CellSet& other);
 
@@ -45,21 +46,18 @@ public:
     }
 
 private:
-    friend CellSet connectedCells(const VoxelModel&, glm::ivec3, bool);
+    friend CellSet connectedCells(const VoxelVolume&, glm::ivec3, bool);
     std::map<ChunkCoord, Bits> chunks_;
 };
 
-// The solid cells of the model in a box.
-CellSet solidCells(const VoxelModel& model, CellBox box);
+// The solid cells of the volume in a box.
+CellSet solidCells(const VoxelVolume& volume, CellBox box);
 
-// All solid cells that can be reached from `start` through shared faces: of the same palette slot only, or
+// All solid cells that can be reached from `start` through shared faces: of the same material only, or
 // whatever they are. Empty if there is nothing at `start`.
-CellSet connectedCells(const VoxelModel& model, glm::ivec3 start, bool sameSlot);
-
-// All cells with this palette slot.
-CellSet cellsWithSlot(const VoxelModel& model, uint8_t slot);
+CellSet connectedCells(const VoxelVolume& volume, glm::ivec3 start, bool sameMaterial);
 
 // The contents of these cells, without the empty ones.
-std::vector<VoxelRun> runsIn(const VoxelModel& model, const CellSet& cells);
+std::vector<VoxelRun> runsIn(const VoxelVolume& volume, const CellSet& cells);
 
 } // namespace vx

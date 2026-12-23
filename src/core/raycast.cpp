@@ -15,9 +15,9 @@ Ray cameraRay(const glm::mat4& worldFromCamera, float fovY, float aspect, glm::v
     return {glm::vec3(worldFromCamera[3]), glm::normalize(direction)};
 }
 
-std::optional<VoxelHit> raycast(const VoxelModel& model, const Ray& ray) {
+std::optional<VoxelHit> raycast(const VoxelVolume& volume, const Ray& ray) {
     constexpr float kInfinity = std::numeric_limits<float>::infinity();
-    const std::optional<CellBox> box = solidBounds(model);
+    const std::optional<CellBox> box = solidBounds(volume);
     if (!box) return std::nullopt;
     float enter = 0.0f, leave = kInfinity;
     int axis = -1; // of the last border that was crossed
@@ -42,20 +42,20 @@ std::optional<VoxelHit> raycast(const VoxelModel& model, const Ray& ray) {
     const glm::ivec3 step(glm::sign(ray.direction));
     float distance = enter;
     glm::ivec3 cell = glm::clamp(glm::ivec3(glm::floor(ray.origin + ray.direction * enter)), box->lo, box->hi - 1);
-    ChunkCoord coord{kReach, 0, 0}; // none
+    ChunkCoord coord{kReach.x, 0, 0}; // none
     const Chunk* chunk = nullptr;
     while (glm::all(glm::greaterThanEqual(cell, box->lo)) && glm::all(glm::lessThan(cell, box->hi))) {
         if (const ChunkCoord here = chunkOf(cell); here != coord) {
             coord = here;
-            const auto found = model.chunks.find(coord);
-            chunk = found == model.chunks.end() ? nullptr : &found->second;
+            const auto found = volume.chunks.find(coord);
+            chunk = found == volume.chunks.end() ? nullptr : &found->second;
         }
         int size = int(gpu::kChunk); // of the empty block around the cell
         if (chunk) {
             const glm::ivec3 brick = (cell - firstCell(coord)) / int(gpu::kBrick);
-            const bool isEmpty = (chunk->bricks >> (brick.x + int(kBricksPerChunk) * (brick.y + int(kBricksPerChunk) * brick.z)) & 1u) == 0;
+            const bool isEmpty = (chunk->occupancy >> (brick.x + int(kBricksPerChunk) * (brick.y + int(kBricksPerChunk) * brick.z)) & 1u) == 0;
             size = isEmpty ? int(gpu::kBrick) : 1;
-            if (!isEmpty && chunk->cells[indexInChunk(cell)] != 0) {
+            if (!isEmpty && chunk->at(indexInChunk(cell)) != kAir) {
                 VoxelHit hit{.cell = cell, .distance = distance};
                 if (axis >= 0) hit.normal[axis] = -step[axis];
                 return hit;

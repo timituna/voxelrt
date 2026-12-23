@@ -20,7 +20,7 @@ namespace vx {
 
 using Entity = entt::entity; // runtime only; never saved, never in commands
 
-// ---- identity and hierarchy (every entity has PersistentId + Name) ------------------------------
+// ---- identity (every entity has PersistentId + Name) ---------------------------------------------
 struct PersistentId {
     Uuid value;
 };
@@ -28,30 +28,33 @@ struct Name {
     std::string value;
     bool operator==(const Name&) const = default;
 };
-struct Hierarchy {
-    Uuid parent{}; // zero = root
-    uint32_t order = 0;
-    bool operator==(const Hierarchy&) const = default;
+struct Derived { // part of a copy of a group (ADR-0034): made by expandGroups(), never saved or changed by commands
+    Uuid definition, record; // what it shows
+    Uuid copy;               // the group it is in
+    uint64_t structure = 0;  // of the definition when this was brought up to date
+};
+struct TreeNode { // derived: where it is in SceneTree::nodes
+    uint32_t index = 0;
 };
 
 // ---- spatial ------------------------------------------------------------------------------------
-struct Transform { // local, relative to the parent; positions are in voxels (design v2 4.4)
+struct Transform { // relative to the group it is in; positions are in voxels (design v2 4.4)
     glm::vec3 position{0.0f};
-    glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f}; // voxels ignore it: they always lie on the world's grid
+    glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f}; // groups ignore it, and stand on whole voxels
     bool operator==(const Transform&) const = default;
 };
 struct WorldTransform { // derived in phase 6; never saved, never undone
     glm::mat4 worldFromLocal{1.0f};
 };
-struct Disabled { // tag: this entity and everything below it is not shown
+struct Disabled { // tag: this entity and everything in it is not shown
     bool operator==(const Disabled&) const = default;
 };
-struct Hidden {}; // derived in phase 6: the entity or one of its ancestors is Disabled
+struct Hidden {}; // derived in phase 6: the entity or a group it is in is Disabled
 
 // ---- content ------------------------------------------------------------------------------------
-struct VoxelModelRef { // makes the entity a group of voxels; linked copies share a model
-    Uuid model; // asset by persistent id; resolved to a handle at extract
-    bool operator==(const VoxelModelRef&) const = default;
+struct GroupRef { // makes the entity a group; linked copies share a definition
+    Uuid definition;
+    bool operator==(const GroupRef&) const = default;
 };
 struct Camera { // looks along -Z of its WorldTransform, +Y is up
     float fovY = 1.0472f;
@@ -79,8 +82,7 @@ struct Environment { // at most one entity ("Scene settings"), enforced by World
 };
 
 // The component types that are saved, undoable and shown in the inspector.
-using AnyComponent = std::variant<Name, Hierarchy, Transform, Disabled, VoxelModelRef, Camera, ActiveCamera,
-                                  SunLight, PointLight, Environment>;
+using AnyComponent = std::variant<Name, Transform, Disabled, GroupRef, Camera, ActiveCamera, SunLight, PointLight, Environment>;
 
 inline constexpr std::size_t kComponentTypeCount = std::variant_size_v<AnyComponent>;
 

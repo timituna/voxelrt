@@ -17,6 +17,22 @@ Uuid generateUuid() {
     return id;
 }
 
+Uuid combine(Uuid a, Uuid b) {
+    const auto mix = [](uint64_t x) { // the finalizer of SplitMix64
+        x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+        x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+        return x ^ (x >> 31);
+    };
+    const auto chain = [&](uint64_t seed) {
+        for (const uint64_t part : {a.hi, a.lo, b.hi, b.lo}) seed = mix(seed + 0x9E3779B97F4A7C15ull + part);
+        return seed;
+    };
+    Uuid id{chain(1), chain(2)};
+    id.hi = (id.hi & ~0xF000ull) | 0x8000ull; // version 8: made in a way of our own
+    id.lo = (id.lo & ~(0xC0ull << 56)) | (0x80ull << 56);
+    return id;
+}
+
 std::string toString(Uuid id) {
     return std::format("{:08x}-{:04x}-{:04x}-{:04x}-{:012x}", id.hi >> 32, (id.hi >> 16) & 0xFFFF,
                        id.hi & 0xFFFF, id.lo >> 48, id.lo & 0xFFFF'FFFF'FFFFull);

@@ -1,7 +1,11 @@
 #include "core/undo.h"
 
 #include "core/log.h"
+#include "core/systems.h"
 
+#include <algorithm>
+#include <format>
+#include <iterator>
 #include <optional>
 #include <tuple>
 #include <utility>
@@ -9,15 +13,25 @@
 namespace vx {
 namespace {
 
+std::size_t bytesOf(const std::vector<AnyComponent>& components) {
+    std::size_t size = components.size() * sizeof(AnyComponent);
+    for (const AnyComponent& component : components)
+        if (const Name* name = std::get_if<Name>(&component)) size += name->value.size();
+    return size;
+}
 struct ExtraBytes { // beyond sizeof(Command)
-    std::size_t operator()(const CreateEntity& c) const {
-        std::size_t size = c.components.size() * sizeof(AnyComponent);
-        for (const AnyComponent& component : c.components)
-            if (const Name* name = std::get_if<Name>(&component)) size += name->value.size();
+    std::size_t operator()(const CreateEntity& c) const { return bytesOf(c.components); }
+    std::size_t operator()(const EditVolume& c) const {
+        std::size_t size = c.chunks.capacity() * sizeof(ChunkChange);
+        for (const ChunkChange& change : c.chunks)
+            if (change.contents) size += sizeof(*change.contents) + 16 + change.contents->capacity(); // 16: shared_ptr's own
         return size;
     }
-    std::size_t operator()(const SetVoxels& c) const { return c.runs.capacity() * sizeof(VoxelRun); }
-    std::size_t operator()(const CreateModel& c) const { return c.name.size() + (c.model ? c.model->size() : 0); }
+    std::size_t operator()(const CreateDefinition& c) const {
+        std::size_t size = c.name.size() + (c.voxels ? c.voxels->size() : 0);
+        for (const EntityRecord& child : c.children) size += sizeof(child) + bytesOf(child.components);
+        return size;
+    }
     std::size_t operator()(const CreateMaterial& c) const { return c.name.size(); }
     std::size_t operator()(const RenameAsset& c) const { return c.name.size(); }
     std::size_t operator()(const auto&) const { return 0; }
@@ -28,17 +42,31 @@ std::size_t bytesOf(const Command& command) {
 
 // Commands that only overwrite one value and are valid whatever the others did: within one step, only the
 // first old value of each matters.
-using ValueKey = std::tuple<int, Uuid, std::size_t>;
+using ValueKey = std::tuple<int, Uuid, Uuid, std::size_t>;
 std::optional<ValueKey> valueKey(const Command& command) {
     if (const auto* c = std::get_if<SetComponent>(&command)) {
-        // These depend on other entities: one active camera, no cycles among parents.
-        if (std::holds_alternative<ActiveCamera>(c->value) || std::holds_alternative<Hierarchy>(c->value)) return std::nullopt;
-        return ValueKey{0, c->id, c->value.index()};
+        // These depend on others: there is one active camera, and no group may contain itself.
+        if (std::holds_alternative<ActiveCamera>(c->value) || std::holds_alternative<GroupRef>(c->value)) return std::nullopt;
+        return ValueKey{0, c->owner, c->id, c->value.index()};
     }
-    if (const auto* c = std::get_if<SetMaterial>(&command)) return ValueKey{1, c->id, 0};
-    if (const auto* c = std::get_if<RenameAsset>(&command)) return ValueKey{2, c->id, 0};
-    if (std::holds_alternative<SetVoxelSize>(command)) return ValueKey{3, {}, 0};
+    if (const auto* c = std::get_if<SetMaterial>(&command)) return ValueKey{1, {}, c->id, 0};
+    if (const auto* c = std::get_if<RenameAsset>(&command)) return ValueKey{2, {}, c->id, 0};
+    if (std::holds_alternative<SetVoxelSize>(command)) return ValueKey{3, {}, {}, 0};
+    if (const auto* c = std::get_if<EditVolume>(&command)) return ValueKey{4, {}, c->volume, 0};
     return std::nullopt;
+}
+
+// Adds the chunks that `first` does not have yet: what it has is older. Both are in order.
+void addMissing(EditVolume& first, EditVolume&& second) {
+    std::vector<ChunkChange> merged;
+    merged.reserve(first.chunks.size() + second.chunks.size());
+    auto a = first.chunks.begin();
+    for (ChunkChange& change : second.chunks) {
+        while (a != first.chunks.end() && a->coord < change.coord) merged.push_back(std::move(*a++));
+        if (a == first.chunks.end() || a->coord != change.coord) merged.push_back(std::move(change));
+    }
+    merged.insert(merged.end(), std::make_move_iterator(a), std::make_move_iterator(first.chunks.end()));
+    first.chunks = std::move(merged);
 }
 
 void addInverse(std::vector<Command>& inverses, Command inverse) {
@@ -46,7 +74,9 @@ void addInverse(std::vector<Command>& inverses, Command inverse) {
         for (std::size_t i = inverses.size(); i-- > 0;) {
             const auto other = valueKey(inverses[i]);
             if (!other) break; // the order relative to other kinds of commands matters
-            if (other == key) return; // an older value is already kept
+            if (other != key) continue;
+            if (auto* edit = std::get_if<EditVolume>(&inverses[i])) addMissing(*edit, std::move(std::get<EditVolume>(inverse)));
+            return; // the older value is kept
         }
     }
     inverses.push_back(std::move(inverse));
@@ -56,14 +86,24 @@ void addInverse(std::vector<Command>& inverses, Command inverse) {
 
 std::string UndoStack::perform(World& world, const Edit& edit) {
     std::vector<Command> inverses;
+    const auto rollBack = [&] {
+        for (std::size_t i = inverses.size(); i-- > 0;) world.apply(inverses[i]);
+        inverses.clear();
+    };
+    const std::size_t mixedBefore = world.mixedChunks();
     for (const Command& command : edit.commands) {
         ApplyResult result = world.apply(command);
-        if (result.ok) {
-            inverses.push_back(std::move(result.inverse));
-            continue;
+        if (!result.ok) {
+            rollBack();
+            return result.error;
         }
-        for (std::size_t i = inverses.size(); i-- > 0;) world.apply(inverses[i]);
-        return result.error;
+        inverses.push_back(std::move(result.inverse));
+    }
+    // The first test is a quick one: it also counts groups that only the undo history still knows.
+    if (world.mixedChunks() > std::max(chunkLimit_, mixedBefore) && mixedChunksInUse(world) > chunkLimit_) {
+        rollBack();
+        return std::format("That needs more memory for voxels than there is on the graphics card ({} MiB).",
+                           (chunkLimit_ * kChunkCells * sizeof(MaterialNumber)) >> 20);
     }
     if (inverses.empty() || !edit.undoable) return {};
 

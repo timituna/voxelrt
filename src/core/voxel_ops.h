@@ -1,10 +1,10 @@
-// Free functions over voxel models. World::apply calls the edit functions; nothing else that acts on
-// user intent may (design 5.4). Model builders use them before an asset is registered.
+// Free functions over voxel volumes. Changes that the user makes go through EditVolume commands (design 5.4);
+// the functions that change a volume directly are for building one before it belongs to the World.
 #pragma once
 
-#include "core/assets.h"
-#include "core/commands.h"
+#include "core/voxel_volume.h"
 
+#include <cstddef>
 #include <optional>
 #include <span>
 #include <vector>
@@ -13,7 +13,10 @@ namespace vx {
 
 // ---- cells and chunks ---------------------------------------------------------------------------
 inline bool isInReach(glm::ivec3 cell) {
-    return glm::all(glm::greaterThanEqual(cell, glm::ivec3(-kReach))) && glm::all(glm::lessThan(cell, glm::ivec3(kReach)));
+    return glm::all(glm::greaterThanEqual(cell, -kReach)) && glm::all(glm::lessThan(cell, kReach));
+}
+inline bool isInWorld(glm::ivec3 cell) {
+    return glm::all(glm::greaterThanEqual(cell, kWorldLo)) && glm::all(glm::lessThan(cell, kWorldHi));
 }
 inline ChunkCoord chunkOf(glm::ivec3 cell) { // shifts round down, also below zero
     static_assert(gpu::kChunk == 32);
@@ -26,42 +29,74 @@ inline uint32_t indexInChunk(glm::ivec3 cell) {
     const glm::uvec3 p = glm::uvec3(cell) & (gpu::kChunk - 1u);
     return p.x + gpu::kChunk * (p.y + gpu::kChunk * p.z);
 }
-inline uint8_t cellAt(const VoxelModel& m, glm::ivec3 cell) { // 0 where nothing is
-    const auto chunk = m.chunks.find(chunkOf(cell));
-    return chunk == m.chunks.end() ? uint8_t(0) : chunk->second.cells[indexInChunk(cell)];
-}
-inline VoxelRun runAt(glm::ivec3 cell, uint32_t slot, int length = 1) {
-    return {int16_t(cell.x), int16_t(cell.y), int16_t(cell.z), uint8_t(slot), uint16_t(length)};
-}
-inline bool isInReach(const VoxelRun& run) {
-    return run.length > 0 && isInReach(glm::ivec3(run.x, run.y, run.z)) && int(run.x) + int(run.length) <= kReach;
+inline MaterialNumber cellAt(const VoxelVolume& v, glm::ivec3 cell) { // kAir where nothing is
+    const auto chunk = v.chunks.find(chunkOf(cell));
+    return chunk == v.chunks.end() ? kAir : chunk->second.at(indexInChunk(cell));
 }
 
 struct CellBox { // the cells in [lo, hi)
     glm::ivec3 lo{0}, hi{0};
     glm::ivec3 size() const { return hi - lo; }
+    bool isEmpty() const { return glm::any(glm::lessThanEqual(hi, lo)); }
+    CellBox movedBy(glm::ivec3 offset) const { return {lo + offset, hi + offset}; }
     bool operator==(const CellBox&) const = default;
 };
-std::optional<CellBox> solidBounds(const VoxelModel& model); // nullopt: it is empty
+inline CellBox together(const CellBox& a, const CellBox& b) { return {glm::min(a.lo, b.lo), glm::max(a.hi, b.hi)}; }
+inline glm::ivec3 bottomCentre(const CellBox& box) { // where a new group has its origin (design v2.5 5)
+    const glm::ivec3 sum = box.lo + box.hi;
+    return {sum.x >> 1, box.lo.y, sum.z >> 1};
+}
+inline bool contains(const CellBox& outer, const CellBox& inner) {
+    return glm::all(glm::lessThanEqual(outer.lo, inner.lo)) && glm::all(glm::greaterThanEqual(outer.hi, inner.hi));
+}
+inline bool overlap(const CellBox& a, const CellBox& b) {
+    return glm::all(glm::lessThan(a.lo, b.hi)) && glm::all(glm::lessThan(b.lo, a.hi));
+}
+std::optional<CellBox> solidBounds(const VoxelVolume& volume); // nullopt: it is empty
 
-// ---- editing ------------------------------------------------------------------------------------
-// Updates cells and all derived data in one place. Runs must be in reach. Later runs win where they
-// overlap; applying the returned runs restores the previous contents.
-std::vector<VoxelRun> applySetVoxels(VoxelModel& model, std::span<const VoxelRun> runs);
+struct VoxelRun { // `length` cells starting at (x, y, z), along +x; one voxel by default
+    int16_t x = 0, y = 0, z = 0;
+    MaterialNumber material = kAir;
+    uint16_t length = 1;
 
-// Everything that is solid, chunk by chunk.
-std::vector<VoxelRun> allRuns(const VoxelModel& model);
+    glm::ivec3 cell() const { return {x, y, z}; }
+    bool operator==(const VoxelRun&) const = default;
+};
+inline VoxelRun runAt(glm::ivec3 cell, uint32_t material, int length = 1) {
+    return {int16_t(cell.x), int16_t(cell.y), int16_t(cell.z), MaterialNumber(material), uint16_t(length)};
+}
+inline bool isInReach(const VoxelRun& run) {
+    return run.length > 0 && isInReach(run.cell()) && int(run.x) + int(run.length) <= kReach.x;
+}
 
-void refreshDerived(Chunk& chunk); // after changing its cells by hand
+// ---- chunks -------------------------------------------------------------------------------------
+// f(uint32_t first, uint32_t length, MaterialNumber) for each stretch of equal cells, until the chunk is full.
+template <class F> void forEachStretch(const Chunk& chunk, F&& f) {
+    if (chunk.cells.empty()) return f(0u, kChunkCells, chunk.uniform);
+    const MaterialNumber* cells = chunk.cells.data();
+    for (uint32_t i = 0; i < kChunkCells;) {
+        const uint32_t start = i;
+        const MaterialNumber value = cells[i];
+        while (i < kChunkCells && cells[i] == value) ++i;
+        f(start, i - start, value);
+    }
+}
+MaterialNumber* writableCells(Chunk& chunk);  // gives a uniform chunk cells of its own; call settle() afterwards
+void settle(Chunk& chunk);                    // derived data, and one number if all cells are equal
+bool sameCells(const Chunk& a, const Chunk& b);
+
+// ---- volumes ------------------------------------------------------------------------------------
+// Puts a chunk (settled) in the place of what is there; an empty one removes it. Marks it as dirty.
+void setChunk(VoxelVolume& volume, ChunkCoord coord, Chunk chunk);
+
+// Runs must be in reach. Later ones win where they overlap.
+void applyRuns(VoxelVolume& volume, std::span<const VoxelRun> runs);
+
 // Recomputes everything that is derived, after filling chunks by hand, and drops the empty ones.
-void rebuildDerived(VoxelModel& model);
+void rebuildDerived(VoxelVolume& volume);
 
-// ---- palette ------------------------------------------------------------------------------------
-// A palette slot that can be given to a material: an unassigned one, or else one that no voxel uses; 0 = none.
-uint32_t freeSlot(const VoxelModel& model);
-uint32_t slotOf(const VoxelModel& model, Uuid material); // the first slot with this material; 0 = none
-
-bool sameContents(const VoxelModel& a, const VoxelModel& b); // palette and cells
-std::size_t countSolidCells(const VoxelModel& model);
+std::vector<VoxelRun> allRuns(const VoxelVolume& volume); // everything that is solid, chunk by chunk
+bool sameCells(const VoxelVolume& a, const VoxelVolume& b);
+uint64_t countVoxels(const VoxelVolume& volume);
 
 } // namespace vx

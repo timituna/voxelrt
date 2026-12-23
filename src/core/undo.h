@@ -24,6 +24,9 @@ class UndoStack {
 public:
     explicit UndoStack(std::size_t memoryLimit = std::size_t(512) << 20) : memoryLimit_(memoryLimit) {}
 
+    // Edits that need more than this many chunks of voxels are refused (design v2.5 7.1); no limit by default.
+    void setChunkLimit(std::size_t chunks) { chunkLimit_ = chunks; }
+
     // All commands or none. Returns the reason if one was rejected, otherwise an empty string.
     std::string perform(World& world, const Edit& edit);
 
@@ -59,6 +62,7 @@ private:
     std::size_t position_ = 0;
     uint64_t current_ = 0, saved_ = 0, lastState_ = 0; // every new state gets a number of its own
     std::size_t memoryLimit_, memoryUsed_ = 0;
+    std::size_t chunkLimit_ = ~std::size_t{0};
 };
 
 } // namespace vx
