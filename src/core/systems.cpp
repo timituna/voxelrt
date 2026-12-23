@@ -180,8 +180,7 @@ Entity renderedSun(const World& world) {
 std::size_t mixedChunksInUse(const World& world) {
     std::size_t count = 0;
     const auto add = [&](const VoxelVolume* volume) {
-        if (!volume) return;
-        for (const auto& [coord, chunk] : volume->chunks) count += chunk.cells.empty() ? 0 : 1;
+        if (volume) count += countMixed(*volume);
     };
     add(&world.looseVoxels());
     for (const Uuid id : definitionsInUse(world)) add(world.volume(id));

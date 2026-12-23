@@ -1,6 +1,8 @@
 #include "io/project_file.h"
 
 #include "core/systems.h"
+#include "core/volume_codec.h"
+#include "core/voxel_ops.h"
 #include "io/project_reader.h"
 
 #include <algorithm>
@@ -18,7 +20,6 @@ constexpr const char* kSceneFile = "scenes/main.vxscene";
 constexpr const char* kLooseFile = "scenes/main.vxm";
 constexpr const char* kGroupsFolder = "groups";
 constexpr const char* kTemporarySuffix = ".new";
-constexpr uint64_t kUnreadable = ~uint64_t{0}; // in SavedFiles: there is a file, but we could not read it
 
 std::string groupFile(Uuid id, const char* extension) {
     return std::format("{}/{}{}", kGroupsFolder, toString(id), extension);
@@ -94,9 +95,49 @@ public:
         if (!list) throwDamaged(folder_ / scene);
         readLooseVoxels();
         createEntities({}, *list);
+        if (!out_.warnings.empty()) readUnlistedGroups();
+        keepLostGroups();
+        out_.saved.keepGroups = !out_.warnings.empty();
     }
 
 private:
+    // The damage may have hidden some groups from us.
+    void readUnlistedGroups() {
+        std::error_code error;
+        std::vector<Uuid> found;
+        for (const fs::directory_entry& entry : fs::directory_iterator(folder_ / kGroupsFolder, error))
+            if (const auto id = parseUuid(entry.path().stem().string()); id && entry.path().extension() == ".json") found.push_back(*id);
+        std::sort(found.begin(), found.end());
+        for (const Uuid id : found) {
+            try {
+                readJson(folder_ / groupFile(id, ".json"));
+            } catch (const std::runtime_error&) {
+                continue; // nothing names it, and it says nothing
+            }
+            createGroup(id);
+        }
+    }
+
+    // Only groups that are used are in the list. If one is not, what used it was damaged, and it would be gone with
+    // the next save. As a blueprint it stays, and the user can place it again.
+    void keepLostGroups() {
+        const std::vector<Uuid> used = definitionsInUse(world_);
+        std::vector<Uuid> lost;
+        std::set<Uuid> inside; // of other lost ones: they stay with them
+        world_.assets().groups.forEach([&](AssetHandle<GroupDefinition>, const AssetInfo& info, const GroupDefinition& group) {
+            if (std::binary_search(used.begin(), used.end(), info.id)) return;
+            lost.push_back(info.id);
+            for (const EntityRecord& child : group.children)
+                if (const GroupRef* ref = componentOf<GroupRef>(child)) inside.insert(ref->definition);
+        });
+        for (const Uuid id : lost) {
+            if (inside.contains(id)) continue;
+            apply(SaveBlueprint{id, true});
+            warn(std::format("Nothing uses the group \"{}\" any more, probably because of the damage. It is now in the Blueprints panel.",
+                             world_.assets().groups.info(id)->name));
+        }
+    }
+
     // Reads the groups inside first, whether they are in the list or not. The outer ones that are being read
     // are in open_: meeting one of them again means that it contains itself.
     void createGroup(Uuid id) {
@@ -137,7 +178,7 @@ private:
         }
         apply(definition);
         for (const auto& [child, components] : entities) createEntity(id, child, components);
-        if (!isChanged) out_.saved[groupFile(id, ".vxm")] = world_.volume(id)->revision;
+        if (!isChanged) out_.saved.states[groupFile(id, ".vxm")] = world_.volume(id)->revision;
     }
 
     std::vector<std::pair<Uuid, std::vector<AnyComponent>>> readEntities(const Json& list) {
@@ -173,11 +214,12 @@ private:
     std::optional<VoxelVolume> readVolume(const fs::path& file, const std::string& name, bool& isChanged, std::string& error) {
         std::optional<VoxelVolume> volume;
         try {
-            volume = decodeVolume(readFile(file), error);
+            volume = decodeVolume(readFile(file), error, roomForChunks());
         } catch (const std::runtime_error& failure) {
             error = failure.what();
         }
         if (!volume) return std::nullopt;
+        mixed_ += countMixed(*volume);
         std::vector<MaterialNumber> numbers(0x10000);
         for (const auto& [number, cells] : volume->usage) {
             const bool isKnown = !world_.materialId(number).isNull();
@@ -195,19 +237,18 @@ private:
         const fs::path file = folder_ / kLooseFile;
         std::string error;
         bool isChanged = false;
-        const std::optional<VoxelVolume> volume = readVolume(file, "Loose voxels", isChanged, error);
+        std::optional<VoxelVolume> volume = readVolume(file, "Loose voxels", isChanged, error);
         if (!volume) {
             std::error_code ignored;
-            const bool exists = fs::exists(file, ignored);
-            if (exists) out_.saved[kLooseFile] = kUnreadable;
             warn(std::format("The loose voxels cannot be shown. File: {} ({}).{}", file.string(), error,
-                             exists ? " When you save, that file is kept with \".damaged\" added to its name." : ""));
+                             fs::exists(file, ignored) ? " When you save, that file is kept with \".damaged\" added to its name." : ""));
             return;
         }
         EditVolume fill;
         for (const auto& [coord, chunk] : volume->chunks) fill.chunks.push_back({coord, encodeChunk(chunk)});
+        volume.reset(); // there is not always room for all of it twice
         apply(fill);
-        if (!isChanged) out_.saved[kLooseFile] = world_.looseVoxels().revision;
+        if (!isChanged) out_.saved.states[kLooseFile] = world_.looseVoxels().revision;
     }
 
     std::map<Uuid, std::string> names_; // of the groups that the project lists
@@ -238,6 +279,20 @@ void keepOldProject(const fs::path& folder) {
         if (fs::exists(folder / part)) fs::copy(folder / part, unfinished / part, fs::copy_options::recursive);
     fs::rename(unfinished, backup);
 }
+
+// There are voxels in this file that we could not show. (Those of older versions are in the backup.)
+bool isUnreadable(const fs::path& file) {
+    std::error_code ignored;
+    if (!fs::exists(file, ignored)) return false;
+    try {
+        const std::vector<std::byte> bytes = readFile(file);
+        const uint32_t format = volumeFormatOf(bytes);
+        std::string error;
+        return format == 0 || (format >= kVolumeFormatVersion && !decodeVolume(bytes, error));
+    } catch (const std::runtime_error&) {
+        return true;
+    }
+}
 } // namespace
 
 void saveProject(const fs::path& folder, const World& world, const std::string& name, SavedFiles& saved, Storage& storage) {
@@ -254,11 +309,11 @@ void saveProject(const fs::path& folder, const World& world, const std::string& 
     }
 
     std::vector<std::string> written; // final names, relative; still under their temporary names
-    SavedFiles nowSaved;
+    SavedFiles nowSaved{.states = {}, .keepGroups = saved.keepGroups};
     const auto write = [&](const std::string& file, uint64_t state, const auto& contents) {
-        nowSaved[file] = state;
-        const auto known = saved.find(file);
-        if (known != saved.end() && known->second == state && fs::exists(folder / file, error)) return;
+        nowSaved.states[file] = state;
+        const auto known = saved.states.find(file);
+        if (known != saved.states.end() && known->second == state && fs::exists(folder / file, error)) return;
         written.push_back(file);
         storage.write((folder / file).concat(kTemporarySuffix), contents());
     };
@@ -290,9 +345,8 @@ void saveProject(const fs::path& folder, const World& world, const std::string& 
         for (const std::string& file : written) fs::remove((folder / file).concat(kTemporarySuffix), error);
         throw;
     }
-    const auto loose = saved.find(kLooseFile);
-    const bool keepDamaged = loose != saved.end() && loose->second == kUnreadable;
-    saved.clear(); // if a rename fails half-way, the next save writes everything
+    const bool keepDamaged = !saved.states.contains(kLooseFile) && isUnreadable(folder / kLooseFile);
+    saved.states.clear(); // if a rename fails half-way, the next save writes everything
     if (keepDamaged) storage.rename(folder / kLooseFile, (folder / kLooseFile).concat(".damaged"));
     for (const std::string& file : written) storage.rename((folder / file).concat(kTemporarySuffix), folder / file);
     saved = std::move(nowSaved);
@@ -300,7 +354,8 @@ void saveProject(const fs::path& folder, const World& world, const std::string& 
     // Groups that no longer belong to the project, and what older versions wrote. Files with other names are
     // not ours.
     std::vector<fs::path> leftovers;
-    for (const char* directory : {kGroupsFolder, "models"}) {
+    for (const std::string directory : {kGroupsFolder, "models"}) {
+        if (directory == kGroupsFolder && saved.keepGroups) continue;
         for (const fs::directory_entry& entry : fs::directory_iterator(folder / directory, error)) {
             const fs::path& path = entry.path();
             const bool isOurs = (path.extension() == ".vxm" || path.extension() == ".json") && parseUuid(path.stem().string());

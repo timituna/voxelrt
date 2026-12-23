@@ -206,7 +206,7 @@ private:
 
 std::unordered_map<void*, std::size_t> g_blocks;
 std::size_t g_allocated = 0;
-constexpr std::size_t kMostMemory = std::size_t(4) << 30;
+constexpr std::size_t kMostMemory = kMostMixedChunks * kChunkCells; // one byte per cell
 
 void* allocate(std::size_t size) {
     if (g_allocated + size > kMostMemory) throw std::runtime_error("the scene is too large");
@@ -325,7 +325,7 @@ bool isHidden(const ogt_vox_scene& scene, const ogt_vox_instance& instance) {
 
 } // namespace
 
-VoxImport importVox(std::span<const std::byte> bytes, const std::string& name, const World& world) {
+VoxImport importVox(std::span<const std::byte> bytes, const std::string& name, const World& world, std::size_t mostMixed) {
     const std::vector<uint8_t> checked = Checker().run(bytes);
     const VoxScene scene(checked);
     if (!scene.get() || scene->num_instances == 0) throw std::runtime_error("the file contains no voxels");
@@ -342,6 +342,7 @@ VoxImport importVox(std::span<const std::byte> bytes, const std::string& name, c
     std::map<std::pair<uint32_t, std::array<int, 9>>, Imported> models;
     std::vector<EntityRecord> objects;
     std::optional<CellBox> everything;
+    std::size_t mixed = world.mixedChunks(); // every rotation of a model is one more, so a small file can become very much
 
     for (uint32_t i = 0; i < scene->num_instances; ++i) {
         const ogt_vox_instance& instance = scene->instances[i];
@@ -366,6 +367,7 @@ VoxImport importVox(std::span<const std::byte> bytes, const std::string& name, c
             for (VoxelRun& run : runs) run = runAt(run.cell() - imported.origin, numbers[run.material], run.length);
             VoxelVolume moved;
             applyRuns(moved, runs);
+            if (mixed += countMixed(moved); mixed > mostMixed) throw std::runtime_error("the scene needs too much memory");
             definitions.push_back(CreateDefinition{imported.id, models.size() == 1 ? name : std::format("{} {}", name, models.size()), encodeVolume(moved), {}});
         }
         const glm::ivec3 position = at.position + imported.origin;

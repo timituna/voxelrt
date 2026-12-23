@@ -195,6 +195,37 @@ VX_TEST("vox.import") { // E15
     CHECK(!history.canUndo() && capture(world) == before);
 }
 
+VX_TEST("vox.scenes_that_need_too_much_memory") { // a small file can name one model many times, always turned differently
+    VoxFile file;
+    file.model({40, 40, 40}, {{0, 0, 0, 1}, {39, 39, 39, 1}, {0, 39, 0, 1}, {39, 0, 39, 1}});
+    std::vector<uint32_t> children;
+    std::vector<int> turns;
+    for (const int rows : {0b0100, 0b1000, 0b0001, 0b1001, 0b0010, 0b0110})
+        for (int signs = 0; signs < 8; ++signs) turns.push_back(rows | signs << 4);
+    for (uint32_t i = 0; i < turns.size(); ++i) children.push_back(2 + 2 * i);
+    file.transform(0, 1, "", false, "0 0 0", kNoRotation).group(1, children);
+    for (uint32_t i = 0; i < turns.size(); ++i) file.transform(2 + 2 * i, 3 + 2 * i, "x", false, "0 0 0", turns[i]).shape(3 + 2 * i, 0);
+    World world;
+    const io::VoxImport import = io::importVox(file.bytes.data, "x", world);
+    CHECK(import.objects == 48);
+    for (const Command& command : import.commands) mustApply(world, command);
+    const std::size_t needed = world.mixedChunks();
+    CHECK(needed > 48 * 2);
+    CHECK(io::importVox(file.bytes.data, "x", World(), needed).objects == 48);
+    for (const std::size_t most : {needed - 1, std::size_t(10), std::size_t(0)}) {
+        std::string error;
+        try {
+            io::importVox(file.bytes.data, "x", World(), most);
+        } catch (const std::runtime_error& failure) { error = failure.what(); }
+        CHECK_MSG(error.find("too much memory") != std::string::npos, "{}", error);
+    }
+    bool isRefused = false; // the project counts, too
+    try {
+        io::importVox(file.bytes.data, "x", world, 2 * needed - 1);
+    } catch (const std::runtime_error&) { isRefused = true; }
+    CHECK(isRefused);
+}
+
 VX_TEST("vox.old_files") { // one model, without a scene and a palette
     World world;
     const io::VoxImport import = io::importVox(VoxFile(150).model({3, 3, 5}, {{1, 1, 0, 79}, {1, 1, 4, 80}}).bytes.data, "old", world);

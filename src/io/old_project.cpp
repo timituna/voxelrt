@@ -2,6 +2,7 @@
 // entities that could have other entities below them. In memory they become what a project is now: a model or
 // an entity with others below it is a group, and equal ones that shared their models stay linked copies.
 #include "core/systems.h"
+#include "core/voxel_ops.h"
 #include "io/files.h"
 #include "io/project_reader.h"
 
@@ -57,6 +58,7 @@ private:
     struct Model {
         std::string name;
         EncodedBytes voxels; // null: cannot be read
+        std::size_t mixed = 0;
     };
 
     void readModels(const Json& project) {
@@ -73,14 +75,16 @@ private:
             std::string error;
             std::optional<OldModel> model;
             try {
-                model = decodeOldModel(readFile(file), error);
+                model = decodeOldModel(readFile(file), error, roomForChunks());
             } catch (const std::runtime_error& failure) {
                 error = failure.what();
             }
             if (model) toNumbers(*model, name);
             else warn(std::format("\"{}\" cannot be shown. File: {} ({})", name, file.string(), error));
+            const std::size_t mixed = model ? countMixed(model->volume) : 0;
+            mixed_ += mixed;
             if (*id != kLooseModel) {
-                models_[*id] = {name, model ? encodeVolume(model->volume) : nullptr};
+                models_[*id] = {name, model ? encodeVolume(model->volume) : nullptr, mixed};
             } else if (model) {
                 EditVolume fill;
                 for (const auto& [coord, chunk] : model->volume.chunks) fill.chunks.push_back({coord, encodeChunk(chunk)});
@@ -215,7 +219,13 @@ private:
         const bool isFirst = !model.isNull() && usedModels_.insert(model).second;
         known->second = isFirst ? model : combine(entity, kLooseModel);
         static const EncodedBytes kNoVoxels = encodeVolume({});
-        const Model shown = model.isNull() ? Model{name, kNoVoxels} : models_.at(model);
+        Model shown = model.isNull() ? Model{name, kNoVoxels} : models_.at(model);
+        if (!isFirst && shown.mixed > roomForChunks()) { // it was one model for all of them
+            warn(std::format("\"{}\" cannot be shown: it needs too much memory.", name));
+            shown.voxels = nullptr;
+        } else if (!isFirst) {
+            mixed_ += shown.mixed;
+        }
         std::string error;
         CreateDefinition definition{known->second, shown.name, shown.voxels, {}};
         if (!shown.voxels) definition.children = children; // a placeholder cannot be changed later

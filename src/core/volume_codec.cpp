@@ -57,17 +57,42 @@ template <class Read> bool readChunk(ByteReader& in, Read&& readValue, Chunk& ch
     return ok;
 }
 
-template <class Read> std::string readChunks(ByteReader& in, Read&& readValue, VoxelVolume& v) {
+// f(coord) reads the cells of each chunk and returns whether they are fine.
+template <class F> std::string forEachChunkIn(ByteReader& in, F&& f) {
     const uint32_t count = in.u32();
+    std::optional<ChunkCoord> last;
     for (uint32_t i = 0; i < count; ++i) {
         const int x = in.i16(), y = in.i16(), z = in.i16();
         const ChunkCoord coord{x, y, z};
-        if (!in.ok || !isInReach(firstCell(coord)) || (!v.chunks.empty() && !(v.chunks.rbegin()->first < coord))) return "damaged chunk list";
-        Chunk& chunk = v.chunks[coord];
-        if (!readChunk(in, readValue, chunk) || chunk.filled == 0) return "damaged voxels"; // empty chunks are never written
+        if (!in.ok || !isInReach(firstCell(coord)) || (last && !(*last < coord))) return "damaged chunk list";
+        if (!f(coord)) return "damaged voxels";
+        last = coord;
     }
-    rebuildDerived(v);
     return {};
+}
+// `readValue(in)` reads one value.
+template <class Read> std::string readChunks(ByteReader& in, Read&& readValue, VoxelVolume& v, std::size_t mostMixed) {
+    ByteReader ahead = in; // see how much it is before taking memory for it
+    std::size_t mixed = 0, all = 0;
+    std::string error = forEachChunkIn(ahead, [&](ChunkCoord) {
+        uint32_t solid = 0;
+        MaterialNumber first = kAir;
+        bool isMixed = false;
+        const bool ok = readCells(ahead, [&] { return readValue(ahead); }, [&](uint32_t, uint32_t length, MaterialNumber value) {
+            if (solid == 0) first = value;
+            isMixed |= value != first;
+            solid += length;
+        });
+        mixed += isMixed || solid < kChunkCells ? 1 : 0;
+        ++all;
+        return ok && solid > 0; // empty chunks are never written
+    });
+    if (!error.empty()) return error;
+    if (mixed > mostMixed || all > kMostChunks) return "it needs too much memory";
+
+    error = forEachChunkIn(in, [&](ChunkCoord coord) { return readChunk(in, [&] { return readValue(in); }, v.chunks[coord]); });
+    rebuildDerived(v);
+    return error;
 }
 
 std::string checkFile(std::span<const std::byte> bytes, uint32_t firstVersion, uint32_t lastVersion) {
@@ -119,12 +144,12 @@ EncodedBytes encodeVolume(const VoxelVolume& v) {
     return std::make_shared<const std::vector<std::byte>>(std::move(out.bytes));
 }
 
-std::optional<VoxelVolume> decodeVolume(std::span<const std::byte> bytes, std::string& error) {
+std::optional<VoxelVolume> decodeVolume(std::span<const std::byte> bytes, std::string& error, std::size_t mostMixed) {
     error = checkFile(bytes, kVolumeFormatVersion, kVolumeFormatVersion);
     if (!error.empty()) return std::nullopt;
     ByteReader in(bytes.subspan(8));
     VoxelVolume v;
-    error = readChunks(in, [&] { return in.u16(); }, v);
+    error = readChunks(in, [](ByteReader& from) { return from.u16(); }, v, mostMixed);
     if (error.empty() && (!in.ok || in.position() + 12 != bytes.size())) error = "damaged or incomplete";
     if (!error.empty()) return std::nullopt;
     return v;
@@ -197,14 +222,15 @@ std::string readVersion1(ByteReader& in, OldModel& m) {
 
 } // namespace
 
-std::optional<OldModel> decodeOldModel(std::span<const std::byte> bytes, std::string& error) {
+std::optional<OldModel> decodeOldModel(std::span<const std::byte> bytes, std::string& error, std::size_t mostMixed) {
     error = checkFile(bytes, 1, 2);
     if (!error.empty()) return std::nullopt;
     ByteReader in(bytes.subspan(8));
     OldModel m;
     if (volumeFormatOf(bytes) == 1) error = readVersion1(in, m);
-    else if (error = readPalette(in, m); error.empty()) error = readChunks(in, [&] { return in.u8(); }, m.volume);
+    else if (error = readPalette(in, m); error.empty()) error = readChunks(in, [](ByteReader& from) { return from.u8(); }, m.volume, mostMixed);
     if (error.empty() && (!in.ok || in.position() + 12 != bytes.size())) error = "damaged or incomplete";
+    if (error.empty() && countMixed(m.volume) > mostMixed) error = "it needs too much memory"; // version 1: at most 4096 chunks
     if (!error.empty()) return std::nullopt;
     return m;
 }

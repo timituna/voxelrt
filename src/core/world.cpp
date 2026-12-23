@@ -348,12 +348,6 @@ std::vector<ChunkCoord> World::takeDirtyChunks(Uuid owner) {
 
 // ---- groups -------------------------------------------------------------------------------------
 
-namespace {
-std::size_t countMixed(const VoxelVolume& volume) {
-    return std::size_t(std::count_if(volume.chunks.begin(), volume.chunks.end(), [](const auto& entry) { return !entry.second.cells.empty(); }));
-}
-} // namespace
-
 ApplyResult World::applyOne(const CreateDefinition& c) {
     if (c.id.isNull()) return fail("CreateDefinition: the id is null");
     if (assets_.groups.find(c.id).isValid()) return fail("CreateDefinition: the id is already in use");

@@ -68,7 +68,7 @@ std::unique_ptr<Session> Session::open(const fs::path& folder, bool useRecovery)
         return session;
     }
     session->project_ = io::loadProject(session->folder_ / kRecoveryFolder);
-    session->project_.saved.clear(); // that was about the copy: the next save writes everything
+    session->project_.saved.states.clear(); // that was about the copy: the next save writes everything
     session->history_.markUnsaved();
     return session;
 }
@@ -116,7 +116,7 @@ void Session::autosave(io::Storage& storage, const std::optional<Edit>& unfinish
 }
 
 void Session::discardRecovery() {
-    recovered_.clear();
+    recovered_ = {};
     recoveredState_.reset();
     std::error_code error; // best effort: a copy that is older than the save is ignored anyway
     if (!folder_.empty()) fs::remove_all(folder_ / kRecoveryFolder, error);

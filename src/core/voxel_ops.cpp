@@ -174,4 +174,8 @@ uint64_t countVoxels(const VoxelVolume& v) {
     return total;
 }
 
+std::size_t countMixed(const VoxelVolume& v) {
+    return std::size_t(std::count_if(v.chunks.begin(), v.chunks.end(), [](const auto& entry) { return !entry.second.cells.empty(); }));
+}
+
 } // namespace vx

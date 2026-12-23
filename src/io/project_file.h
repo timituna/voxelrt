@@ -24,13 +24,20 @@ namespace vx::io {
 inline constexpr int kProjectFormatVersion = 3;
 inline constexpr const char* kProjectFileName = "project.vxproj";
 
-// What is on disk already, so that saving writes only what changed: file -> a number that stands for its contents.
-using SavedFiles = std::unordered_map<std::string, uint64_t>;
+// What is known about the files of a project.
+struct SavedFiles {
+    // What is on disk already, so that saving writes only what changed: file -> a number that stands for its contents.
+    std::unordered_map<std::string, uint64_t> states;
+    // Something was damaged when the project was opened. What it said is not known, so a group that nothing seems to
+    // use may belong to it: no files of groups are deleted.
+    bool keepGroups = false;
+};
 
 // Writes everything under temporary names first and renames only when that worked, project.vxproj last. If
 // it throws std::runtime_error while writing, the previous save is untouched. `saved` belongs to this folder.
-// Definitions that nothing uses are left out. A project of an older version that is in the folder is copied to
-// backupFolder() first.
+// Definitions that nothing uses are left out, and their files are deleted. Files that cannot be read are never
+// overwritten or deleted, except those of groups that the user has deleted. A project of an older version that is in
+// the folder is copied to backupFolder() first.
 void saveProject(const std::filesystem::path& folder, const World& world, const std::string& name, SavedFiles& saved,
                  Storage& storage);
 

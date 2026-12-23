@@ -98,5 +98,6 @@ void rebuildDerived(VoxelVolume& volume);
 std::vector<VoxelRun> allRuns(const VoxelVolume& volume); // everything that is solid, chunk by chunk
 bool sameCells(const VoxelVolume& a, const VoxelVolume& b);
 uint64_t countVoxels(const VoxelVolume& volume);
+std::size_t countMixed(const VoxelVolume& volume); // the chunks that take memory: those of more than one material, or partly air
 
 } // namespace vx

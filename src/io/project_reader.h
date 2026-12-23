@@ -2,10 +2,13 @@
 #pragma once
 
 #include "core/reflect.h"
+#include "core/volume_codec.h"
 #include "core/world.h"
 #include "io/json_visit.h"
 #include "io/project_file.h"
 
+#include <algorithm>
+#include <cstddef>
 #include <filesystem>
 #include <format>
 #include <optional>
@@ -32,6 +35,7 @@ public:
 protected:
     void warn(std::string text);
     bool apply(const Command& command, std::string* error = nullptr);
+    std::size_t roomForChunks() const { return kMostMixedChunks - std::min(kMostMixedChunks, mixed_); }
 
     void readSettings(const Json& project); // name and voxel size
     // `numbered`: every material has its number in the file. Otherwise they are numbered in order.
@@ -75,6 +79,7 @@ protected:
     std::filesystem::path folder_;
     LoadedProject& out_;
     World& world_;
+    std::size_t mixed_ = 0; // chunks that take memory, in all volumes so far
 };
 
 // Projects of the versions before 0.4 (format 1 and 2, ADR-0034): palettes become material numbers, and

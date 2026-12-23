@@ -1,6 +1,7 @@
 // The world model: commands and their inverses, reflection, assets, copies of groups (design 5, design v2.5 6).
 #include "world_state.h"
 
+#include "core/bytes.h"
 #include "core/cell_set.h"
 #include "core/raycast.h"
 #include "core/reflect.h"
@@ -582,6 +583,33 @@ VX_TEST("core.volume_codec_refuses_damaged_data") {
     std::vector<std::byte> longer = good;
     longer.push_back(std::byte{0});
     CHECK(!decodes(longer));
+}
+
+VX_TEST("core.volume_codec_refuses_files_that_need_too_much_memory") { // a few bytes can stand for a whole chunk
+    const auto file = [](uint32_t chunks, bool mixed) {
+        ByteWriter out;
+        for (const uint32_t c : {0x56u, 0x58u, 0x4Du, 0x1Au}) out.u8(c);
+        out.u32(kVolumeFormatVersion);
+        out.u32(chunks);
+        for (uint32_t i = 0; i < chunks; ++i) {
+            for (const int c : {int(i / 16384) - 256, int(i / 256 % 64) - 32, int(i % 256) - 128}) out.u16(uint32_t(c) & 0xFFFFu);
+            if (mixed) {
+                out.varint(1);
+                out.u16(2);
+            }
+            out.varint(kChunkCells - (mixed ? 1 : 0));
+            out.u16(1);
+        }
+        out.u32(crc32(out.bytes));
+        return out.bytes;
+    };
+    std::string error;
+    const std::vector<std::byte> bomb = file(kMostMixedChunks + 1, true); // 1 MB that would become 4 GiB
+    CHECK(bomb.size() < 1'100'000 && !decodeVolume(bomb, error) && error.find("too much memory") != std::string::npos);
+    error.clear();
+    CHECK(!decodeVolume(file(11, true), error, 10) && !error.empty());
+    CHECK(decodeVolume(file(10, true), error, 10)->chunks.size() == 10 && error.empty());
+    CHECK(decodeVolume(file(5000, false), error, 0)->chunks.size() == 5000); // chunks of one material need next to nothing
 }
 
 // ---- groups ------------------------------------------------------------------------------------------

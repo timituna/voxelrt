@@ -12,6 +12,7 @@
 #include <cmath>
 #include <filesystem>
 #include <format>
+#include <functional>
 #include <set>
 
 using namespace vx;
@@ -208,7 +209,7 @@ VX_TEST("project.a_failed_save_leaves_the_previous_one") {
         if (finished) break;
         for (const auto& [name, bytes] : filesIn(dir.path())) fs::remove(dir.path() / name); // back to the old save
         for (const auto& [name, bytes] : oldFiles) good.write(dir.path() / name, bytes);
-        saved.clear();
+        saved = {};
     }
     CHECK(failures > 6);
 }
@@ -274,7 +275,8 @@ VX_TEST("project.small_damage_costs_only_itself") {
             if (left == 0) fs::remove(path);
             else storage.write(path, std::span(bytes).first(left));
             const auto damaged = app::Session::open(folder);
-            CHECK(damaged->warnings().size() == 1 && damaged->warnings()[0].find("Crate") != std::string::npos);
+            CHECK(!damaged->warnings().empty() && damaged->warnings()[0].find("Crate") != std::string::npos);
+            CHECK(damaged->warnings().size() == (path == jsonPath && left == 0 ? 2u : 1u)); // the first time also about the handle inside
             CHECK(damaged->world().assets().groups.info(crate)->missing && groupsUsing(damaged->world(), crate).size() == 1);
             CHECK(!damaged->world().volume(crate) && voxelsShown(damaged->world()) == 128 * 8 * 128 + (path == voxelPath ? 8u : 0u));
             damaged->save(storage);
@@ -298,6 +300,80 @@ VX_TEST("project.small_damage_costs_only_itself") {
     CHECK(damaged.world->registry().view<const Camera>().size() == 1);
 }
 
+// What a damaged file does not say any more may be what kept another group in the project.
+VX_TEST("project.damage_never_deletes_other_groups") {
+    const TempDir dir;
+    io::Storage storage;
+    const auto session = app::Session::create(dir.path(), "p", 0.1f, storage);
+    World& world = session->world();
+    const fs::path folder = session->folder();
+    const Uuid cup = addDefinition(world, solidBox({2, 3, 2}), "Cup"), chair = addDefinition(world, solidBox({5, 9, 5}), "Chair");
+    const Uuid room = addDefinition(world, solidBox({30, 1, 30}), "Room"), house = addDefinition(world, solidBox({40, 2, 40}), "House");
+    addGroup(world, cup, {1, 9, 1}, room);
+    addGroup(world, chair, {4, 1, 4}, room);
+    addGroup(world, room, {5, 2, 5}, house);
+    addGroup(world, house);
+    const Uuid spare = addDefinition(world, solidBox({7, 7, 7}), "Spare"); // only a blueprint
+    mustApply(world, SaveBlueprint{spare, true});
+    const Uuid outside = addGroup(world, chair, {90, 0, 0}); // the same chair again
+    session->save(storage);
+    const WorldState whole = capture(world);
+    const auto files = filesIn(folder);
+
+    const std::string group = "groups/", json = group + toString(house) + ".json", voxels = group + toString(house) + ".vxm", scene = "scenes/main.vxscene";
+    const auto cutOff = [&](const std::string& name) { storage.write(folder / name, std::span(files.at(name)).first(files.at(name).size() / 2)); };
+    struct Damage {
+        const char* what;
+        std::string file; // that is repaired in the end
+        std::function<void()> apply;
+    };
+    const std::vector<Damage> damages{
+        {"a blueprint without id", "project.vxproj", [&] { replaceIn(folder / "project.vxproj", toString(spare), "nonsense"); }},
+        {"cut off", json, [&] { cutOff(json); }},
+        {"lost", json, [&] { fs::remove(folder / json); }},
+        {"without its voxels", voxels, [&] { cutOff(voxels); }},
+        {"names no group", json, [&] { replaceIn(folder / json, toString(room), "nonsense"); }},
+        {"an entity without id", json, [&] { replaceIn(folder / json, "\"id\"", "\"was\""); }},
+        {"an entity of the scene without id", scene, [&] { replaceIn(folder / scene, "\"id\": \"" + toString(world.sceneEntities()[world.sceneEntities().size() - 2]), "\"was\": \""); }},
+    };
+    for (const Damage& damage : damages) {
+        for (const bool viaRecovery : {false, true}) {
+            for (const auto& [name, bytes] : filesIn(folder)) fs::remove(folder / name);
+            for (const auto& [name, bytes] : files) storage.write(folder / name, bytes);
+            damage.apply();
+            for (int round = 0; round < 3; ++round) { // the damage stays for a while
+                auto damaged = app::Session::open(folder);
+                CHECK_MSG(round > 0 || !damaged->warnings().empty(), "{}", damage.what);
+                if (viaRecovery) {
+                    damaged->autosave(storage);
+                    damaged = app::Session::open(folder, true);
+                }
+                if (round == 1 && damaged->world().find(outside) != entt::null) // now only the damaged group has a chair, for all we know
+                    CHECK(damaged->history().perform(damaged->world(), {"Delete", {DestroyEntity{outside}}, 0, true}).empty());
+                damaged->save(storage);
+            }
+            storage.write(folder / damage.file, files.at(damage.file));
+            const io::LoadedProject repaired = io::loadProject(folder);
+            const WorldState now = capture(*repaired.world);
+            for (const Uuid id : {cup, chair, room, house, spare}) {
+                CHECK_MSG(now.definitions.contains(id), "{}: \"{}\" is gone", damage.what, whole.definitions.at(id).name);
+                WorldState::Definition definition = now.definitions.at(id);
+                definition.saved = whole.definitions.at(id).saved; // it may have become a blueprint
+                CHECK_MSG(definition == whole.definitions.at(id), "{}: \"{}\" has changed", damage.what, definition.name);
+            }
+        }
+    }
+
+    // Groups that may have been in a damaged one can be used in the meantime.
+    for (const auto& [name, bytes] : filesIn(folder)) fs::remove(folder / name);
+    for (const auto& [name, bytes] : files) storage.write(folder / name, bytes);
+    cutOff(json);
+    const io::LoadedProject damaged = io::loadProject(folder);
+    const Assets& assets = damaged.world->assets();
+    CHECK(assets.groups.get(room)->savedAsBlueprint && !assets.groups.get(cup)->savedAsBlueprint && !assets.groups.get(chair)->savedAsBlueprint);
+    CHECK(damaged.warnings.size() == 2 && damaged.warnings[1].find("Room") != std::string::npos);
+}
+
 VX_TEST("project.damaged_loose_voxels") {
     const TempDir dir;
     io::Storage storage;
@@ -312,6 +388,14 @@ VX_TEST("project.damaged_loose_voxels") {
     CHECK(!fs::exists(kept));
     damaged->save(storage);
     CHECK(io::readFile(kept).size() == 60 && app::Session::open(session->folder())->warnings().empty());
+
+    fs::remove(kept); // the same after a crash: the automatic copy does not know the damaged file
+    storage.write(file, std::span(bytes).first(60));
+    damaged = app::Session::open(session->folder());
+    setVoxels(damaged->world(), {}, {runAt({0, 0, 0}, 1)});
+    damaged->autosave(storage);
+    app::Session::open(session->folder(), true)->save(storage);
+    CHECK(fs::exists(kept) && io::readFile(kept).size() == 60 && app::Session::open(session->folder())->warnings().empty());
 
     fs::remove(file); // gone: start again without loose voxels
     damaged = app::Session::open(session->folder());
@@ -338,7 +422,8 @@ VX_TEST("project.groups_that_contain_themselves") { // design v2.5 8: loading ch
               std::format(R"({{"version": 3, "name": "c", "children": [{{"id": "{}", "components": {{"Name": {{"value": "again"}}, "GroupRef": {{"definition": "{}"}}}}}}]}})",
                           toString(generateUuid()), toString(a)));
     const io::LoadedProject project = io::loadProject(dir.path());
-    CHECK(project.warnings.size() == 1 && project.warnings[0].find("copy of itself") != std::string::npos);
+    CHECK(!project.warnings.empty() && project.warnings[0].find("copy of itself") != std::string::npos);
+    CHECK(project.warnings.size() <= 2); // depending on where the circle was cut, nothing uses one of them any more
     CHECK(capture(*project.world).entities == capture(world).entities && project.world->assets().groups.count() == 3);
 }
 
