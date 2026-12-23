@@ -379,8 +379,9 @@ them with a number; choose one with `--device 1` or `--device nvidia`.
 **"This desktop offers no file dialog" after *Browse...*.** Type the path instead. Usual desktops have a
 dialog; in a minimal one, install `zenity`.
 
-**A project opens with a list of problems.** Files were missing or damaged. The rest of the project is there,
-and saving leaves the damaged files as they are. Restore them from a backup and open the project again.
+**A project opens with a list of problems.** Files were missing or damaged. The rest of the project is there. Groups
+that lost their place because of the damage are in the **Blueprints** panel. Saving keeps the damaged files and deletes
+no group. Restore the files from a backup and open the project again.
 
 **The picture is slow with glass or reflections.** Both cost extra rays. In the **Settings** panel, choose
 720p, turn reflections off, or lower *Max transparent surfaces*.
