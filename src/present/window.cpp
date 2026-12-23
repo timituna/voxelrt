@@ -15,7 +15,7 @@ std::runtime_error sdlError(const char* what) {
     return std::runtime_error(std::format("{}: {}", what, SDL_GetError()));
 }
 
-// Escape closes the program unless the GUI has a use for it (cancel an edit, close a popup).
+// Does the GUI have a use for Escape (cancel an edit, close a popup)?
 bool guiWantsEscape() {
     if (!ImGui::GetCurrentContext()) return false;
     return ImGui::GetIO().WantTextInput || ImGui::IsAnyItemActive() ||
@@ -28,6 +28,14 @@ std::filesystem::path basePath() {
     const char* path = SDL_GetBasePath();
     if (!path) throw sdlError("cannot locate the executable");
     return path;
+}
+
+std::filesystem::path preferencesPath() {
+    char* path = SDL_GetPrefPath("", "voxel-app");
+    if (!path) return {};
+    const std::filesystem::path result(path);
+    SDL_free(path);
+    return result;
 }
 
 Window::Window(const char* title, int width, int height) {
@@ -75,13 +83,28 @@ Window::Events Window::pollEvents() {
         }
         if (hasGui) ImGui_ImplSDL3_ProcessEvent(&event);
         if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) events.quit = true;
-        if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE && !guiWantsEscape()) events.quit = true;
+        if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE && !guiWantsEscape()) events.escape = true;
     }
     return events;
 }
 
-void Window::waitForEvent() {
-    SDL_WaitEventTimeout(nullptr, 100);
+void Window::waitForEvent(int milliseconds) {
+    SDL_WaitEventTimeout(nullptr, milliseconds); // the event stays in the queue
+}
+
+bool Window::isHidden() const {
+    // Wayland does not tell a program that its window is minimized. It says that the window is not
+    // visible at the moment, which SDL reports as occluded.
+    return (SDL_GetWindowFlags(window_) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_OCCLUDED | SDL_WINDOW_HIDDEN)) != 0;
+}
+
+bool Window::hasFocus() const {
+    return (SDL_GetWindowFlags(window_) & SDL_WINDOW_INPUT_FOCUS) != 0;
+}
+
+void Window::setVisible(bool visible) {
+    if (visible) SDL_ShowWindow(window_);
+    else SDL_HideWindow(window_);
 }
 
 VkExtent2D Window::pixelSize() const {
@@ -98,6 +121,10 @@ float Window::displayScale() const {
 
 void Window::resize(int width, int height) {
     SDL_SetWindowSize(window_, width, height);
+}
+
+void Window::setTitle(const char* title) {
+    SDL_SetWindowTitle(window_, title);
 }
 
 std::vector<const char*> Window::vulkanExtensions() const {

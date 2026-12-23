@@ -7,21 +7,27 @@
   #include <cstdint>
   #include <glm/glm.hpp>
   namespace vx::gpu {
-  using vec2 = glm::vec2; using vec3 = glm::vec3; using vec4 = glm::vec4;
-  using uvec3 = glm::uvec3; using mat4 = glm::mat4; using uint = std::uint32_t;
+  using vec2 = glm::vec2; using vec3 = glm::vec3; using vec4 = glm::vec4; using ivec3 = glm::ivec3; using mat4 = glm::mat4;
+  using uvec2 = glm::uvec2; using uvec3 = glm::uvec3; using uint = std::uint32_t;
   #define VX_CONST inline constexpr
 #else
   #define VX_CONST const
 #endif
 
-VX_CONST uint kMaterialCount  = 16u;
-VX_CONST uint kEditChunk      = 32u;   // edge of a dirty-tracking / upload chunk, in cells
-VX_CONST uint kBrick          = 8u;    // edge of a coarse occupancy brick, in cells
+VX_CONST uint kChunk          = 32u;   // edge of a chunk, in cells: what is stored, uploaded and skipped as one
+VX_CONST uint kBrick          = 8u;    // edge of a brick, in cells: what is skipped inside a chunk
+VX_CONST uint kRegion         = 8u;    // edge of a region, in chunks: what is skipped where nothing is
 VX_CONST uint kMaxPointLights = 4u;
-VX_CONST uint kMaxModels      = 32u;   // buffer capacity; v1 fills one element (v2 G6)
+VX_CONST uint kMaxInstances   = 4096u; // visible groups
 VX_CONST uint kLocalSize      = 8u;
+VX_CONST uint kNone           = 0xFFFFFFFFu;
 
-struct Material   { vec3 albedo; float roughness; float metallic; float emission; };   // 24 B
+// All lengths are in voxels (design v2 4.4).
+struct Material {                      // 32 B, the same fields as MaterialAsset
+    vec3  albedo;       float roughness;
+    float metallic;     float emission;
+    float transmission; float tintDistance;
+};
 struct PointLight { vec3 position; float intensity; vec3 color; float range; };        // 32 B
 
 struct Scene {                         // uniform buffer
@@ -29,31 +35,54 @@ struct Scene {                         // uniform buffer
     vec3 sunColor;     uint  pointLightCount;
     vec3 skyTop;       float ambient;
     vec3 skyBottom;    uint  maxSteps;
-    uint modelCount;   uint  flags;  uint _r0; uint _r1;
+    uint nodeCount;    uint  maxTransparentSurfaces;
+    uint dimSky;       uint  _r0;      // while a group is open, everything outside of it is dimmed
 };
 
-struct ModelInstance {                 // storage buffer, one per visible model (v1: exactly 1)
-    mat4  localFromWorld;              // ray -> model space, origin at the corner of cell (0,0,0)
-    mat4  worldFromLocal;              // hit normal/position -> world
-    uvec3 dims;        float cellSize;
-    uvec3 atlasOffset; uint  entityIndex;       // v2: placement in the voxel atlas; pick id
-    Material palette[kMaterialCount];
+// Where a volume's chunks are (design v2.5 7.1). Its directory has an entry for every region of kRegion^3 chunks in its
+// bounds: 0 = there is nothing, anything else = where the region's page begins, in the same buffer. A page has an entry
+// for each chunk: 0 = there is nothing, kUniform | m = all of it is material m, anything else = one more than the slot
+// in the pool. So voxels that are far apart cost no more than voxels that are close together.
+VX_CONST uint kUniform        = 0x80000000u;
+
+VX_CONST uint kDimmed         = 1u;    // outside of the group that is being edited
+VX_CONST uint kHighlighted    = 2u;    // selected
+
+// One visible volume: a group or the loose voxels. All cells lie on the grid of the world, so where two of them
+// share a face, rays reach both at exactly the same distance; the higher priority is seen then.
+struct VolumeInstance {                // 176 B
+    mat4  localFromWorld; mat4 worldFromLocal;  // so far only translations by whole cells
+    ivec3 regionMin;      uint directory;       // where it begins; it covers regionDims regions from this one on
+    uvec3 regionDims;     uint priority;
+    uint  flags;          uint _r0; uint _r1; uint _r2;
 };
 
-struct Frame {                         // push constants, 80 B
+// The instances' boxes as a tree in depth-first order. `next` is the node after everything below this one.
+struct Node {
+    vec3 lo; uint next;
+    vec3 hi; uint instance;            // kNone: an inner node
+};
+
+struct PickResult {                    // what the ray through the cursor pixel hit first
+    ivec3 cell; uint face;             // of the world; face = 2 * axis + (1 if the normal points up the axis)
+    uint  instance; uint hit;
+};
+
+struct Frame {                         // push constants, 96 B
     vec3 camPos;     float tanHalfFovY;
     vec3 camRight;   float aspect;
     vec3 camUp;      uint  frameIndex;
     vec3 camForward; uint  sampleIndex;
     vec2 jitter;     uint  resetAccum;  float maxDistance;
+    uvec2 cursor;    uint  pickSlot;    uint _r0;       // cursor.x = kNone: nobody asks
 };
 
 #ifdef __cplusplus
-  static_assert(sizeof(Material) == 24 && sizeof(PointLight) == 32);
+  static_assert(sizeof(Material) == 32 && sizeof(PointLight) == 32);
   static_assert(sizeof(Scene) == 80);
-  static_assert(sizeof(ModelInstance) == 2 * 64 + 2 * 16 + kMaterialCount * sizeof(Material));
-  static_assert(sizeof(Frame) == 80);
-  static_assert(kEditChunk % kBrick == 0);
+  static_assert(sizeof(VolumeInstance) == 176 && sizeof(Node) == 32 && sizeof(PickResult) == 24);
+  static_assert(sizeof(Frame) == 96);
+  static_assert(kChunk == 32 && kBrick == 8 && kRegion == 8); // the shader shifts by their logarithms
   }  // namespace vx::gpu
 #endif
 #endif

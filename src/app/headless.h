@@ -1,6 +1,7 @@
 // Rendering without a window (design F11): used by --headless, --self-test and the image tests.
 #pragma once
 
+#include "core/settings.h"
 #include "core/world.h"
 #include "gpu/context.h"
 #include "io/image_io.h"
@@ -15,7 +16,7 @@ struct HeadlessDesc {
     std::filesystem::path shaderDir;
     VkExtent2D extent{1280, 720};
     uint32_t samples = 16;
-    bool reflections = false;
+    RenderSettings settings; // the built-in defaults, never the user's file
     bool debugPrintf = false;
 };
 

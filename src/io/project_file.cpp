@@ -1,0 +1,385 @@
+#include "io/project_file.h"
+
+#include "core/systems.h"
+#include "core/volume_codec.h"
+#include "core/voxel_ops.h"
+#include "io/project_reader.h"
+
+#include <algorithm>
+#include <functional>
+#include <map>
+#include <set>
+#include <stdexcept>
+
+namespace vx::io {
+namespace {
+
+namespace fs = std::filesystem;
+
+constexpr const char* kSceneFile = "scenes/main.vxscene";
+constexpr const char* kLooseFile = "scenes/main.vxm";
+constexpr const char* kGroupsFolder = "groups";
+constexpr const char* kTemporarySuffix = ".new";
+
+std::string groupFile(Uuid id, const char* extension) {
+    return std::format("{}/{}{}", kGroupsFolder, toString(id), extension);
+}
+
+// ---- writing ------------------------------------------------------------------------------------
+
+Json projectJson(const World& world, const std::string& name, const std::vector<Uuid>& definitions) {
+    Json groups = Json::array();
+    for (const Uuid id : definitions) groups.push_back({{"id", toString(id)}, {"name", world.assets().groups.info(id)->name}});
+    return {{"version", kProjectFormatVersion}, {"name", name}, {"voxelSize", world.voxelSize()},
+            {"groups", groups}, {"scenes", Json::array({kSceneFile})}};
+}
+
+Json materialsJson(const World& world) {
+    Json materials = Json::array();
+    for (uint32_t number = 1; number <= 0xFFFF; ++number) {
+        const AssetInfo* info = world.assets().materials.info(world.materialId(MaterialNumber(number)));
+        if (!info) continue;
+        Json entry{{"number", number}, {"id", toString(info->id)}, {"name", info->name}};
+        entry.update(writeFields(*world.material(info->number)));
+        materials.push_back(std::move(entry));
+    }
+    return {{"version", kProjectFormatVersion}, {"materials", materials}};
+}
+
+Json entityJson(const EntityRecord& record) {
+    Json components = Json::object();
+    for (const AnyComponent& component : record.components)
+        std::visit([&](const auto& value) { components[std::string(componentName(component.index()))] = writeFields(value); }, component);
+    return {{"id", toString(record.id)}, {"components", std::move(components)}};
+}
+
+Json sceneJson(const World& world) {
+    Json entities = Json::array();
+    const Entity loose = world.find(kLooseVoxels);
+    entities.push_back(entityJson({kLooseVoxels, snapshot(world.registry(), loose)})); // whether they are hidden
+    for (const EntityRecord& record : recordsOf(world, {})) entities.push_back(entityJson(record));
+    return {{"version", kProjectFormatVersion}, {"entities", std::move(entities)}};
+}
+
+Json groupJson(const World& world, Uuid id) {
+    const GroupDefinition& group = *world.assets().groups.get(id);
+    Json children = Json::array();
+    for (const EntityRecord& record : group.children) children.push_back(entityJson(record));
+    return {{"version", kProjectFormatVersion}, {"name", world.assets().groups.info(id)->name},
+            {"savedAsBlueprint", group.savedAsBlueprint}, {"children", std::move(children)}};
+}
+
+// ---- reading ------------------------------------------------------------------------------------
+
+class Loader : ProjectReader {
+public:
+    using ProjectReader::ProjectReader;
+
+    void run(const Json& project) {
+        readSettings(project);
+        readMaterials(true);
+
+        const Json* groups = arrayIn(project, "groups");
+        if (!groups) throwDamaged(folder_ / kProjectFileName);
+        for (const Json& entry : *groups) {
+            if (const std::optional<Uuid> id = idIn(entry)) names_[*id] = nameIn(entry, "Group");
+            else warn("A group without a valid id was skipped.");
+        }
+        std::vector<Uuid> listed;
+        for (const auto& [id, name] : names_) listed.push_back(id);
+        for (const Uuid id : listed) createGroup(id);
+
+        const fs::path scene = scenePath(project);
+        const Json root = readJson(folder_ / scene);
+        const Json* list = arrayIn(root, "entities");
+        if (!list) throwDamaged(folder_ / scene);
+        readLooseVoxels();
+        createEntities({}, *list);
+        if (!out_.warnings.empty()) readUnlistedGroups();
+        keepLostGroups();
+        out_.saved.keepGroups = !out_.warnings.empty();
+    }
+
+private:
+    // The damage may have hidden some groups from us.
+    void readUnlistedGroups() {
+        std::error_code error;
+        std::vector<Uuid> found;
+        for (const fs::directory_entry& entry : fs::directory_iterator(folder_ / kGroupsFolder, error))
+            if (const auto id = parseUuid(entry.path().stem().string()); id && entry.path().extension() == ".json") found.push_back(*id);
+        std::sort(found.begin(), found.end());
+        for (const Uuid id : found) {
+            try {
+                readJson(folder_ / groupFile(id, ".json"));
+            } catch (const std::runtime_error&) {
+                continue; // nothing names it, and it says nothing
+            }
+            createGroup(id);
+        }
+    }
+
+    // Only groups that are used are in the list. If one is not, what used it was damaged, and it would be gone with
+    // the next save. As a blueprint it stays, and the user can place it again.
+    void keepLostGroups() {
+        const std::vector<Uuid> used = definitionsInUse(world_);
+        std::vector<Uuid> lost;
+        std::set<Uuid> inside; // of other lost ones: they stay with them
+        world_.assets().groups.forEach([&](AssetHandle<GroupDefinition>, const AssetInfo& info, const GroupDefinition& group) {
+            if (std::binary_search(used.begin(), used.end(), info.id)) return;
+            lost.push_back(info.id);
+            for (const EntityRecord& child : group.children)
+                if (const GroupRef* ref = componentOf<GroupRef>(child)) inside.insert(ref->definition);
+        });
+        for (const Uuid id : lost) {
+            if (inside.contains(id)) continue;
+            apply(SaveBlueprint{id, true});
+            warn(std::format("Nothing uses the group \"{}\" any more, probably because of the damage. It is now in the Blueprints panel.",
+                             world_.assets().groups.info(id)->name));
+        }
+    }
+
+    // Reads the groups inside first, whether they are in the list or not. The outer ones that are being read
+    // are in open_: meeting one of them again means that it contains itself.
+    void createGroup(Uuid id) {
+        if (world_.assets().groups.find(id).isValid()) return;
+        const std::string listedName = names_.contains(id) ? names_.at(id) : "Missing group";
+        const fs::path file = folder_ / groupFile(id, ".json");
+        Json root;
+        const Json* children = nullptr;
+        try {
+            root = readJson(file);
+            children = arrayIn(root, "children");
+            if (!children) throwDamaged(file);
+        } catch (const std::runtime_error& failure) {
+            warn(std::format("\"{}\" cannot be shown: {}.", listedName, failure.what()));
+            apply(CreateDefinition{id, listedName, nullptr, {}, true}); // a placeholder: references and files stay as they are
+            return;
+        }
+        const std::string name = nameIn(root, "Group");
+        const auto saved = root.find("savedAsBlueprint");
+        CreateDefinition definition{id, name, nullptr, {}, saved != root.end() && saved->is_boolean() && saved->get<bool>()};
+
+        const fs::path voxels = folder_ / groupFile(id, ".vxm");
+        std::string error;
+        bool isChanged = false;
+        if (std::optional<VoxelVolume> volume = readVolume(voxels, name, isChanged, error)) definition.voxels = encodeVolume(*volume);
+        else warn(std::format("\"{}\" cannot be shown. File: {} ({})", name, voxels.string(), error));
+
+        open_.insert(id);
+        std::vector<std::pair<Uuid, std::vector<AnyComponent>>> entities = readEntities(*children);
+        open_.erase(id);
+        if (!definition.voxels) { // nothing about it can be changed, so the children have to be there from the start
+            for (auto& [child, components] : entities) definition.children.push_back({child, std::move(components)});
+            if (!apply(definition, &error)) {
+                definition.children.clear();
+                apply(definition);
+            }
+            return;
+        }
+        apply(definition);
+        for (const auto& [child, components] : entities) createEntity(id, child, components);
+        if (!isChanged) out_.saved.states[groupFile(id, ".vxm")] = world_.volume(id)->revision;
+    }
+
+    std::vector<std::pair<Uuid, std::vector<AnyComponent>>> readEntities(const Json& list) {
+        std::vector<std::pair<Uuid, std::vector<AnyComponent>>> entities;
+        for (const Json& json : list) {
+            const std::optional<Uuid> id = idIn(json);
+            const auto components = json.is_object() ? json.find("components") : json.end();
+            if (!id || components == json.end() || !components->is_object()) {
+                warn("A damaged entity was skipped.");
+                continue;
+            }
+            std::vector<AnyComponent> values = readComponents(*components, [](const std::string&, const Json&) { return false; });
+            bool isPossible = true;
+            for (const AnyComponent& value : values) {
+                const GroupRef* ref = std::get_if<GroupRef>(&value);
+                if (!ref || ref->definition.isNull()) continue;
+                if (open_.contains(ref->definition)) {
+                    warn(std::format("\"{}\" was left out: a group cannot contain a copy of itself.", nameOf(values)));
+                    isPossible = false;
+                } else {
+                    createGroup(ref->definition);
+                }
+            }
+            if (isPossible) entities.emplace_back(*id, std::move(values));
+        }
+        return entities;
+    }
+    void createEntities(Uuid owner, const Json& list) {
+        for (const auto& [id, components] : readEntities(list)) createEntity(owner, id, components);
+    }
+
+    // nullopt: see `error`. `isChanged`: it is not what the file says.
+    std::optional<VoxelVolume> readVolume(const fs::path& file, const std::string& name, bool& isChanged, std::string& error) {
+        std::optional<VoxelVolume> volume;
+        try {
+            volume = decodeVolume(readFile(file), error, roomForChunks());
+        } catch (const std::runtime_error& failure) {
+            error = failure.what();
+        }
+        if (!volume) return std::nullopt;
+        mixed_ += countMixed(*volume);
+        std::vector<MaterialNumber> numbers(0x10000);
+        for (const auto& [number, cells] : volume->usage) {
+            const bool isKnown = !world_.materialId(number).isNull();
+            numbers[number] = isKnown ? number : kDefaultNumber;
+            isChanged |= !isKnown;
+        }
+        if (isChanged) {
+            renumber(*volume, numbers);
+            warn(std::format("\"{}\" uses unknown materials; they are shown as Default.", name));
+        }
+        return volume;
+    }
+
+    void readLooseVoxels() {
+        const fs::path file = folder_ / kLooseFile;
+        std::string error;
+        bool isChanged = false;
+        std::optional<VoxelVolume> volume = readVolume(file, "Loose voxels", isChanged, error);
+        if (!volume) {
+            std::error_code ignored;
+            warn(std::format("The loose voxels cannot be shown. File: {} ({}).{}", file.string(), error,
+                             fs::exists(file, ignored) ? " When you save, that file is kept with \".damaged\" added to its name." : ""));
+            return;
+        }
+        EditVolume fill;
+        for (const auto& [coord, chunk] : volume->chunks) fill.chunks.push_back({coord, encodeChunk(chunk)});
+        volume.reset(); // there is not always room for all of it twice
+        apply(fill);
+        if (!isChanged) out_.saved.states[kLooseFile] = world_.looseVoxels().revision;
+    }
+
+    std::map<Uuid, std::string> names_; // of the groups that the project lists
+    std::set<Uuid> open_;
+};
+
+} // namespace
+
+std::string backupFolder(int format) {
+    return std::format("backup of version {}", format);
+}
+
+namespace {
+// The old files would be overwritten or deleted, and older versions of the program cannot read the new ones.
+void keepOldProject(const fs::path& folder) {
+    if (!isProjectFolder(folder)) return;
+    int format = kProjectFormatVersion;
+    try {
+        format = versionOf(readJson(folder / kProjectFileName));
+    } catch (const std::runtime_error&) { // damaged: there is nothing to keep
+    }
+    const fs::path backup = folder / backupFolder(format);
+    if (format >= kProjectFormatVersion || fs::exists(backup)) return;
+    const fs::path unfinished = fs::path(backup).concat(kTemporarySuffix);
+    fs::remove_all(unfinished);
+    fs::create_directories(unfinished);
+    for (const char* part : {kProjectFileName, kMaterialsFile, "scenes", "models"})
+        if (fs::exists(folder / part)) fs::copy(folder / part, unfinished / part, fs::copy_options::recursive);
+    fs::rename(unfinished, backup);
+}
+
+// There are voxels in this file that we could not show. (Those of older versions are in the backup.)
+bool isUnreadable(const fs::path& file) {
+    std::error_code ignored;
+    if (!fs::exists(file, ignored)) return false;
+    try {
+        const std::vector<std::byte> bytes = readFile(file);
+        const uint32_t format = volumeFormatOf(bytes);
+        std::string error;
+        return format == 0 || (format >= kVolumeFormatVersion && !decodeVolume(bytes, error));
+    } catch (const std::runtime_error&) {
+        return true;
+    }
+}
+} // namespace
+
+void saveProject(const fs::path& folder, const World& world, const std::string& name, SavedFiles& saved, Storage& storage) {
+    std::error_code error;
+    for (const fs::path& directory : {folder, folder / kGroupsFolder, folder / "scenes"}) {
+        fs::create_directories(directory, error);
+        if (error) throw std::runtime_error(std::format("cannot create {}: {}", directory.string(), error.message()));
+    }
+
+    try {
+        keepOldProject(folder);
+    } catch (const fs::filesystem_error& failure) {
+        throw std::runtime_error(std::format("the project was made with an older version, and its files cannot be copied to a safe place: {}", failure.what()));
+    }
+
+    std::vector<std::string> written; // final names, relative; still under their temporary names
+    SavedFiles nowSaved{.states = {}, .keepGroups = saved.keepGroups};
+    const auto write = [&](const std::string& file, uint64_t state, const auto& contents) {
+        nowSaved.states[file] = state;
+        const auto known = saved.states.find(file);
+        if (known != saved.states.end() && known->second == state && fs::exists(folder / file, error)) return;
+        written.push_back(file);
+        storage.write((folder / file).concat(kTemporarySuffix), contents());
+    };
+    const auto writeVolume = [&](const std::string& file, const VoxelVolume& volume) {
+        EncodedBytes bytes;
+        write(file, volume.revision, [&] { return std::span<const std::byte>(*(bytes = encodeVolume(volume))); });
+    };
+    const auto writeText = [&](const std::string& file, const Json& json) {
+        const std::string text = json.dump(2, ' ', false, Json::error_handler_t::replace) + "\n";
+        write(file, std::hash<std::string>{}(text), [&] { return bytesOf(text); });
+    };
+    const std::vector<Uuid> definitions = definitionsInUse(world);
+    std::set<std::string> groupFiles;
+    try {
+        for (const Uuid id : definitions) {
+            const std::string json = groupFile(id, ".json"), voxels = groupFile(id, ".vxm");
+            groupFiles.insert({json, voxels});
+            if (world.assets().groups.info(id)->missing) continue; // whatever is on disk stays there
+            writeVolume(voxels, *world.volume(id));
+            writeText(json, groupJson(world, id));
+        }
+        writeText(kMaterialsFile, materialsJson(world));
+        writeVolume(kLooseFile, world.looseVoxels());
+        writeText(kSceneFile, sceneJson(world));
+        written.push_back(kProjectFileName); // always written, and last: it makes the rest count
+        const std::string project = projectJson(world, name, definitions).dump(2, ' ', false, Json::error_handler_t::replace) + "\n";
+        storage.write((folder / kProjectFileName).concat(kTemporarySuffix), bytesOf(project));
+    } catch (...) {
+        for (const std::string& file : written) fs::remove((folder / file).concat(kTemporarySuffix), error);
+        throw;
+    }
+    const bool keepDamaged = !saved.states.contains(kLooseFile) && isUnreadable(folder / kLooseFile);
+    saved.states.clear(); // if a rename fails half-way, the next save writes everything
+    if (keepDamaged) storage.rename(folder / kLooseFile, (folder / kLooseFile).concat(".damaged"));
+    for (const std::string& file : written) storage.rename((folder / file).concat(kTemporarySuffix), folder / file);
+    saved = std::move(nowSaved);
+
+    // Groups that no longer belong to the project, and what older versions wrote. Files with other names are
+    // not ours.
+    std::vector<fs::path> leftovers;
+    for (const std::string directory : {kGroupsFolder, "models"}) {
+        if (directory == kGroupsFolder && saved.keepGroups) continue;
+        for (const fs::directory_entry& entry : fs::directory_iterator(folder / directory, error)) {
+            const fs::path& path = entry.path();
+            const bool isOurs = (path.extension() == ".vxm" || path.extension() == ".json") && parseUuid(path.stem().string());
+            if (isOurs && !groupFiles.contains(std::format("{}/{}", directory, path.filename().string()))) leftovers.push_back(path);
+        }
+    }
+    for (const fs::path& path : leftovers) storage.remove(path);
+    fs::remove(folder / "models", error); // only if nothing is left in it
+}
+
+LoadedProject loadProject(const fs::path& folder) {
+    LoadedProject project;
+    project.world = std::make_unique<World>();
+    const Json root = readJson(folder / kProjectFileName);
+    project.format = versionOf(root);
+    if (project.format < kProjectFormatVersion) readOldProject(folder, root, project);
+    else Loader(folder, project).run(root);
+    updateDerived(*project.world);
+    return project;
+}
+
+bool isProjectFolder(const fs::path& folder) {
+    std::error_code error;
+    return fs::is_regular_file(folder / kProjectFileName, error);
+}
+
+} // namespace vx::io

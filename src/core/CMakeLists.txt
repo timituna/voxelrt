@@ -1,9 +1,13 @@
 # vx_core: plain C++ plus glm and EnTT, nothing else (design 3.3, 4.2).
 add_library(vx_core STATIC
-    assets.cpp
+    cell_set.cpp
     log.cpp
+    raycast.cpp
     systems.cpp
+    undo.cpp
     uuid.cpp
+    volume_codec.cpp
+    volume_draft.cpp
     voxel_ops.cpp
     world.cpp)
 target_include_directories(vx_core PUBLIC "${CMAKE_SOURCE_DIR}/src")

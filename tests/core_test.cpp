@@ -1,17 +1,19 @@
-// The world model: commands and their inverses, reflection, assets, hierarchy (design 5).
-#include "test.h"
+// The world model: commands and their inverses, reflection, assets, copies of groups (design 5, design v2.5 6).
+#include "world_state.h"
 
+#include "core/bytes.h"
+#include "core/cell_set.h"
+#include "core/raycast.h"
 #include "core/reflect.h"
-#include "core/systems.h"
-#include "core/voxel_ops.h"
-#include "core/world.h"
+#include "core/volume_draft.h"
 
-#include <algorithm>
 #include <concepts>
-#include <map>
-#include <random>
+#include <limits>
+#include <set>
+#include <tuple>
 
 using namespace vx;
+using namespace vxtest;
 
 namespace {
 
@@ -30,42 +32,8 @@ template <std::size_t... I> consteval bool allReflected(std::index_sequence<I...
 static_assert(allReflected(std::make_index_sequence<kComponentTypeCount>{}));
 static_assert(componentIndex<Name>() == 0 && componentIndex<Environment>() == kComponentTypeCount - 1);
 
-// ---- world comparison ----------------------------------------------------------------------------
-struct WorldState {
-    std::map<Uuid, std::vector<AnyComponent>> entities;
-    bool operator==(const WorldState&) const = default;
-};
-WorldState capture(const World& world) {
-    WorldState state;
-    for (const auto [entity, id] : world.registry().view<const PersistentId>().each())
-        state.entities[id.value] = snapshot(world.registry(), entity);
-    return state;
-}
-
-ApplyResult mustApply(World& world, const Command& command) {
-    ApplyResult result = world.apply(command);
-    CHECK_MSG(result.ok, "{}", result.error);
-    return result;
-}
-
-Uuid addEntity(World& world, std::string name, std::vector<AnyComponent> components = {}) {
-    const Uuid id = generateUuid();
-    components.insert(components.begin(), Name{std::move(name)});
-    mustApply(world, CreateEntity{id, std::move(components)});
-    return id;
-}
-
-Uuid addModel(World& world, glm::uvec3 dims) {
-    const Uuid id = generateUuid();
-    world.assets().create(makeVoxelModel(dims), {.id = id, .name = "model", .source = {}, .modified = false});
-    return id;
-}
-VoxelModel& modelOf(World& world, Uuid id) {
-    return *world.assets().get(world.assets().find(id));
-}
-
 // apply, apply(inverse), apply(inverse of the inverse): the first must be undone exactly and the last
-// must reproduce the edited state (that is redo in v2).
+// must reproduce the edited state (that is redo).
 void checkRoundTrip(World& world, const Command& command) {
     const WorldState before = capture(world);
     const ApplyResult forward = mustApply(world, command);
@@ -75,6 +43,15 @@ void checkRoundTrip(World& world, const Command& command) {
     CHECK(capture(world) == before);
     mustApply(world, back.inverse);
     CHECK(capture(world) == after);
+}
+
+template <class F> bool throwsInvalid(F&& f) {
+    try {
+        f();
+    } catch (const std::invalid_argument&) {
+        return true;
+    }
+    return false;
 }
 
 void checkRejected(World& world, const Command& command) {
@@ -96,53 +73,93 @@ VX_TEST("core.uuid_text_round_trip") {
     CHECK(toString(Uuid{0x0123456789abcdefull, 0xfedcba9876543210ull}) == "01234567-89ab-cdef-fedc-ba9876543210");
     CHECK(!parseUuid("not-a-uuid"));
     CHECK(!parseUuid("01234567-89ab-cdef-fedc-ba987654321g"));
+
+    const Uuid a = generateUuid(), b = generateUuid(); // ids of what is in copies of groups
+    CHECK(combine(a, b) == combine(a, b) && combine(a, b) != combine(b, a) && combine(a, b) != a);
+    CHECK(parseUuid(toString(combine(a, b))) == combine(a, b));
 }
 
 VX_TEST("core.asset_handles_are_generational") {
-    AssetRegistry assets;
-    const auto first = assets.create(makeVoxelModel({4, 4, 4}), {});
-    const Uuid id = assets.info(first)->id;
-    CHECK(!id.isNull());
-    CHECK(assets.find(id) == first);
+    AssetTable<GroupDefinition> assets;
+    const Uuid id = generateUuid();
+    const auto first = assets.create(GroupDefinition{}, {.id = id, .name = "first"});
+    CHECK(assets.find(id) == first && assets.count() == 1);
+    CHECK(throwsInvalid([&] { assets.create({}, {.id = id, .name = "twice"}); }));
     assets.destroy(first);
     CHECK(assets.get(first) == nullptr);
     CHECK(assets.info(first) == nullptr);
     CHECK(!assets.find(id).isValid());
-    const auto second = assets.create(makeVoxelModel({4, 4, 4}), {});
+    const auto second = assets.create(GroupDefinition{}, {.id = generateUuid(), .name = "second"});
     CHECK(second.index == first.index); // slot reused, old handle still stale
     CHECK(assets.get(first) == nullptr);
     CHECK(assets.get(second) != nullptr);
-    CHECK(assets.get(AssetHandle<VoxelModel>{}) == nullptr);
+    CHECK(assets.get(AssetHandle<GroupDefinition>{}) == nullptr);
 }
 
 VX_TEST("core.create_destroy_round_trip") {
     World world;
-    const Uuid model = addModel(world, {32, 32, 32});
-    checkRoundTrip(world, CreateEntity{generateUuid(), {Name{"lamp"}, Transform{}, PointLight{}, VoxelModelRef{model}}});
-
-    const Uuid everything = addEntity(world, "everything",
-                                      {Hierarchy{{}, 3}, Transform{{1, 2, 3}, {1, 0, 0, 0}, 2.0f}, Disabled{},
-                                       VoxelModelRef{model}, Camera{}, ActiveCamera{}, SunLight{}, PointLight{},
-                                       Environment{}});
-    CHECK(snapshot(world.registry(), world.find(everything)).size() == kComponentTypeCount);
+    const Uuid definition = addDefinition(world);
+    const std::vector<AnyComponent> all{Name{"everything"}, at({1, 2, 3}), Disabled{}, GroupRef{definition}, Camera{}, ActiveCamera{}, SunLight{}, PointLight{}, Environment{}};
+    checkRoundTrip(world, CreateEntity{generateUuid(), {Name{"lamp"}, Transform{}, PointLight{}, GroupRef{definition}}});
+    const Uuid everything = generateUuid();
+    checkRoundTrip(world, CreateEntity{everything, all, {}, 0});
+    CHECK(snapshot(world.registry(), world.find(everything)).size() == kComponentTypeCount && world.sceneEntities().front() == everything);
     checkRoundTrip(world, DestroyEntity{everything});
+
+    // The same inside a definition, whatever the order of the components.
+    const Uuid outer = addDefinition(world);
+    addEntity(world, "first", {}, outer);
+    const Uuid inner = generateUuid();
+    checkRoundTrip(world, CreateEntity{inner, {PointLight{}, GroupRef{definition}, Name{"lamp"}, Transform{}}, outer, 0});
+    CHECK(world.assets().groups.get(outer)->children.front().id == inner);
+    CHECK(std::holds_alternative<Name>(world.assets().groups.get(outer)->children.front().components.front()));
+    checkRoundTrip(world, DestroyEntity{inner, outer});
 }
 
 VX_TEST("core.set_remove_component_round_trip_for_every_type") {
     for (std::size_t type = 0; type < kComponentTypeCount; ++type) {
         World world;
-        const Uuid other = addEntity(world, "other");
-        const Uuid id = addEntity(world, "subject");
+        const Uuid used = addDefinition(world), container = addDefinition(world);
         AnyComponent value = defaultComponent(type);
         CHECK(value.index() == type);
         if (auto* name = std::get_if<Name>(&value)) name->value = "renamed";
-        if (auto* h = std::get_if<Hierarchy>(&value)) h->parent = other;
-        checkRoundTrip(world, SetComponent{id, value});                    // add (or replace, for Name)
-        if (type != componentIndex<Name>()) checkRoundTrip(world, RemoveComponent{id, type});
+        if (auto* ref = std::get_if<GroupRef>(&value)) ref->definition = used;
+        for (const Uuid owner : {Uuid{}, container}) {
+            const Uuid id = addEntity(world, "subject", {}, owner);
+            const bool sceneOnly = type == componentIndex<ActiveCamera>() || type == componentIndex<Environment>();
+            if (sceneOnly && !owner.isNull()) {
+                checkRejected(world, SetComponent{id, value, owner});
+                continue;
+            }
+            checkRoundTrip(world, SetComponent{id, value, owner}); // add (or replace, for Name)
+            if (type != componentIndex<Name>()) checkRoundTrip(world, RemoveComponent{id, type, owner});
+        }
     }
     World world;
     const Uuid id = addEntity(world, "subject", {Transform{}});
-    checkRoundTrip(world, SetComponent{id, Transform{{5, 6, 7}, {1, 0, 0, 0}, 3.0f}}); // replace
+    checkRoundTrip(world, SetComponent{id, at({5, 6, 7})}); // replace
+}
+
+VX_TEST("core.entities_have_an_order") {
+    World world;
+    const Uuid container = addDefinition(world);
+    for (const Uuid owner : {Uuid{}, container}) {
+        std::vector<Uuid> ids;
+        for (int i = 0; i < 4; ++i) ids.push_back(addEntity(world, "x", {}, owner));
+        const auto order = [&] {
+            std::vector<Uuid> now;
+            for (const EntityRecord& record : recordsOf(world, owner)) now.push_back(record.id);
+            return now;
+        };
+        CHECK(order() == ids);
+        checkRoundTrip(world, MoveEntity{ids[0], 2, owner});
+        CHECK((order() == std::vector{ids[1], ids[2], ids[0], ids[3]}));
+        checkRoundTrip(world, MoveEntity{ids[3], 0, owner});
+        checkRoundTrip(world, MoveEntity{ids[3], kAtTheEnd, owner});
+        CHECK((order() == std::vector{ids[1], ids[2], ids[0], ids[3]}));
+        checkRoundTrip(world, DestroyEntity{ids[2], owner}); // and back in its place
+        checkRejected(world, MoveEntity{generateUuid(), 0, owner});
+    }
 }
 
 VX_TEST("core.active_camera_is_unique_and_moves") {
@@ -158,165 +175,590 @@ VX_TEST("core.active_camera_is_unique_and_moves") {
 
 VX_TEST("core.invalid_entity_commands_change_nothing") {
     World world;
-    const Uuid parent = addEntity(world, "parent", {Environment{}});
-    const Uuid child = addEntity(world, "child", {Hierarchy{parent, 0}, Transform{}});
+    addEntity(world, "scene settings", {Environment{}});
+    const Uuid id = addEntity(world, "thing", {Transform{}});
     const Uuid missing = generateUuid();
+    const Uuid definition = addDefinition(world);
+    const Uuid inner = addEntity(world, "inner", {Transform{}}, definition);
     const float nan = std::numeric_limits<float>::quiet_NaN();
 
     checkRejected(world, CreateEntity{{}, {Name{"null id"}}});
-    checkRejected(world, CreateEntity{child, {Name{"duplicate id"}}});
+    checkRejected(world, CreateEntity{id, {Name{"duplicate id"}}});
+    checkRejected(world, CreateEntity{inner, {Name{"duplicate id"}}, definition});
+    checkRejected(world, CreateEntity{generateUuid(), {Name{"no such definition"}}, missing});
     checkRejected(world, CreateEntity{generateUuid(), {Transform{}}}); // no name
     checkRejected(world, CreateEntity{generateUuid(), {Name{"x"}, Name{"y"}}});
-    checkRejected(world, CreateEntity{generateUuid(), {Name{"x"}, Hierarchy{missing, 0}}});
+    checkRejected(world, CreateEntity{generateUuid(), {Name{"x"}, GroupRef{missing}}});
     checkRejected(world, CreateEntity{generateUuid(), {Name{"x"}, Environment{}}}); // second one
     checkRejected(world, DestroyEntity{missing});
-    checkRejected(world, DestroyEntity{parent}); // has a child
+    checkRejected(world, DestroyEntity{id, definition}); // of the scene
+    checkRejected(world, DestroyEntity{inner});          // not of the scene
     checkRejected(world, SetComponent{missing, Transform{}});
-    checkRejected(world, SetComponent{parent, Hierarchy{child, 0}}); // cycle
-    checkRejected(world, SetComponent{parent, Hierarchy{parent, 0}});
-    checkRejected(world, SetComponent{child, VoxelModelRef{missing}});
-    checkRejected(world, SetComponent{child, Transform{{nan, 0, 0}, {1, 0, 0, 0}, 1.0f}});
-    checkRejected(world, SetComponent{child, Transform{{0, 0, 0}, {1, 0, 0, 0}, 0.0f}});
-    checkRejected(world, SetComponent{child, Transform{{0, 0, 0}, {0, 0, 0, 0}, 1.0f}});
-    checkRejected(world, SetComponent{child, PointLight{{-1, 0, 0}, 1.0f, 1.0f}});
-    checkRejected(world, RemoveComponent{child, componentIndex<Name>()});
-    checkRejected(world, RemoveComponent{child, componentIndex<Camera>()});
-    checkRejected(world, RemoveComponent{child, kComponentTypeCount});
+    checkRejected(world, SetComponent{id, GroupRef{missing}});
+    checkRejected(world, SetComponent{id, Transform{{nan, 0, 0}, {1, 0, 0, 0}}});
+    checkRejected(world, SetComponent{id, Transform{{0, 0, 0}, {0, 0, 0, 0}}});
+    checkRejected(world, SetComponent{inner, PointLight{{-1, 0, 0}, 1.0f, 1.0f}, definition});
+    for (const Uuid owner : {Uuid{}, definition}) {
+        const Uuid target = owner.isNull() ? id : inner;
+        checkRejected(world, RemoveComponent{target, componentIndex<Name>(), owner});
+        checkRejected(world, RemoveComponent{target, componentIndex<Camera>(), owner});
+        checkRejected(world, RemoveComponent{target, kComponentTypeCount, owner});
+    }
+
+    // What is in a copy of a group belongs to the definition.
+    const Uuid copy = addGroup(world, definition);
+    updateDerived(world);
+    const Uuid derived = combine(copy, inner);
+    CHECK(world.find(derived) != entt::null);
+    checkRejected(world, SetComponent{derived, Transform{}});
+    checkRejected(world, RemoveComponent{derived, componentIndex<Transform>()});
+    checkRejected(world, DestroyEntity{derived});
+    checkRejected(world, MoveEntity{derived, 0});
 }
 
-VX_TEST("core.set_voxels_round_trip") {
+// ---- voxels ----------------------------------------------------------------------------------------
+
+namespace {
+std::vector<VoxelRun> randomRuns(std::mt19937& rng, int count, uint32_t slots) { // on both sides of zero
+    std::vector<VoxelRun> runs;
+    for (int i = 0; i < count; ++i) {
+        const glm::ivec3 cell(int(rng() % 90) - 50, int(rng() % 70) - 35, int(rng() % 100) - 40);
+        runs.push_back(runAt(cell, uint32_t(rng() % slots), 1 + int(rng() % 40)));
+    }
+    return runs;
+}
+} // namespace
+
+VX_TEST("core.edit_volume_round_trip") {
     World world;
-    const Uuid id = addModel(world, {40, 33, 50});
-    VoxelModel& model = modelOf(world, id);
-    CHECK(model.capacity == glm::uvec3(64, 64, 64));
+    for (int i = 0; i < 9; ++i) addMaterial(world, "m");
     std::mt19937 rng(7);
-    const auto randomEdits = [&](int count) {
-        std::vector<VoxelEdit> edits;
-        for (int i = 0; i < count; ++i)
-            edits.push_back({uint16_t(rng() % 40), uint16_t(rng() % 33), uint16_t(rng() % 50), uint8_t(rng() % 16)});
-        return edits;
-    };
-    mustApply(world, SetVoxels{id, randomEdits(5000)});
+    for (const Uuid owner : {Uuid{}, addDefinition(world)}) {
+        checkRoundTrip(world, voxelEdit(world, owner, randomRuns(rng, 1000, 10)));
+        checkRoundTrip(world, voxelEdit(world, owner, randomRuns(rng, 1000, 10)));
+        checkRoundTrip(world, voxelEdit(world, owner, std::vector{runAt({-1, 2, 3}, 4), runAt({-1, 2, 3}, 0), runAt({-1, 2, 3}, 7)})); // one cell several times
+        CHECK(cellAt(*world.volume(owner), {-1, 2, 3}) == 7);
+        CHECK(voxelEdit(world, owner, std::vector{runAt({-1, 2, 3}, 7)}).chunks.empty()); // no change, nothing to do
+    }
 
-    const VoxelModel before = model;
-    std::vector<VoxelEdit> edits = randomEdits(5000);
-    edits.push_back({1, 2, 3, 4}); // the same cell several times in one command
-    edits.push_back({1, 2, 3, 0});
-    edits.push_back({1, 2, 3, 9});
-    const ApplyResult forward = mustApply(world, SetVoxels{id, edits});
-    CHECK(cellAt(model, 1, 2, 3) == 9);
-    const VoxelModel after = model;
-    CHECK(!sameContents(before, after));
-
-    VoxelModel rebuilt = after;
-    rebuildOccupancy(rebuilt);
-    CHECK(rebuilt.occupancy == after.occupancy); // incremental == from scratch
-
-    const ApplyResult back = mustApply(world, forward.inverse);
-    CHECK(model.cells == before.cells);
-    CHECK(model.occupancy == before.occupancy);
-    mustApply(world, back.inverse);
-    CHECK(model.cells == after.cells);
-    CHECK(world.assets().info(world.assets().find(id))->modified);
+    // Anywhere in reach, and gone again without a trace.
+    const Uuid far = addDefinition(world);
+    checkRoundTrip(world, voxelEdit(world, far, std::vector{runAt(-kReach, 1), runAt({0, kReach.y - 1, kReach.z - 1}, 2, kReach.x)}));
+    CHECK(world.volume(far)->chunks.size() == 1 + std::size_t(kReach.x) / 32);
+    setVoxels(world, far, {runAt(-kReach, 0), runAt({0, kReach.y - 1, kReach.z - 1}, 0, kReach.x)});
+    CHECK(world.volume(far)->chunks.empty());
 }
 
-VX_TEST("core.set_voxels_marks_exactly_the_touched_chunks") {
+VX_TEST("core.solid_chunks_take_no_memory") { // design v2.5 6.1
     World world;
-    const Uuid id = addModel(world, {128, 128, 128});
-    VoxelModel& model = modelOf(world, id);
-    mustApply(world, SetVoxels{id, {{0, 0, 0, 1}, {31, 31, 31, 1}, {32, 0, 0, 1}, {127, 127, 127, 2}, {0, 0, 1, 1}}});
-    CHECK((model.dirtyChunks == std::vector<ChunkCoord>{{0, 0, 0}, {1, 0, 0}, {3, 3, 3}}));
-    model.dirtyChunks.clear();
-    mustApply(world, SetVoxels{id, {{0, 0, 0, 1}}}); // no change, nothing to upload
-    CHECK(model.dirtyChunks.empty());
+    CellSet box;
+    box.add(CellBox{{-256, 0, -256}, {256, 128, 256}});
+    VolumeDraft draft(&world.looseVoxels());
+    draft.set(box, 1);
+    const Command fill = EditVolume{{}, draft.changes()};
+    checkRoundTrip(world, fill);
+    CHECK(world.looseVoxels().chunks.size() == 16 * 4 * 16 && world.mixedChunks() == 0);
+    CHECK(countVoxels(world.looseVoxels()) == 512ull * 128 * 512);
+    setVoxels(world, {}, {runAt({5, 5, 5}, 0)});
+    CHECK(world.mixedChunks() == 1);
+    setVoxels(world, {}, {runAt({5, 5, 5}, 1)});
+    CHECK(world.mixedChunks() == 0);
+
+    // Drawing with a set of cells is the same as drawing run by run.
+    std::mt19937 rng(9);
+    VoxelVolume base;
+    applyRuns(base, randomRuns(rng, 200, 5));
+    CellSet cells;
+    for (int i = 0; i < 100; ++i) cells.add({int(rng() % 90) - 40, int(rng() % 40), int(rng() % 40)}, 1 + int(rng() % 40));
+    cells.add(CellBox{{32, 32, 32}, {64, 64, 64}});
+    VolumeDraft one(&base), other(&base);
+    one.set(cells, 9);
+    cells.forEachRun([&](glm::ivec3 first, int length) { other.set(runAt(first, 9, length)); });
+    const std::vector<ChunkChange> a = one.changes(), b = other.changes();
+    CHECK(a.size() == b.size() && a.size() > 1);
+    for (std::size_t i = 0; i < a.size(); ++i) CHECK(a[i].coord == b[i].coord && *a[i].contents == *b[i].contents);
+}
+
+VX_TEST("core.edits_mark_exactly_the_touched_chunks") {
+    World world;
+    const MaterialNumber two = addMaterial(world, "two");
+    const Uuid id = addDefinition(world);
+    const auto dirty = [&] { return world.takeDirtyChunks(id); };
+    dirty();
+    setVoxels(world, id, {runAt({0, 0, 0}, 1), runAt({31, 31, 31}, 1), runAt({32, 0, 0}, 1), runAt({127, 127, 127}, two), runAt({0, 0, 1}, 1), runAt({-1, 0, 0}, 1)});
+    CHECK((dirty() == std::vector<ChunkCoord>{{-1, 0, 0}, {0, 0, 0}, {1, 0, 0}, {3, 3, 3}}));
+    CHECK(dirty().empty());
+    setVoxels(world, id, {runAt({0, 0, 0}, 1)}); // no change, nothing to upload
+    CHECK(dirty().empty());
+    setVoxels(world, id, {runAt({-1, 0, 0}, 0)}); // the chunk is gone, which is a change as well
+    CHECK((dirty() == std::vector<ChunkCoord>{{-1, 0, 0}}));
 }
 
 VX_TEST("core.invalid_voxel_commands_change_nothing") {
     World world;
-    const Uuid id = addModel(world, {40, 40, 40}); // capacity 64: 40..63 is allocated but out of bounds
-    const VoxelModel before = modelOf(world, id);
-    CHECK(!world.apply(SetVoxels{id, {{1, 1, 1, 3}, {40, 0, 0, 1}}}).ok);
-    CHECK(!world.apply(SetVoxels{id, {{1, 1, 1, 3}, {0, 0, 0, 16}}}).ok);
-    CHECK(!world.apply(SetVoxels{generateUuid(), {}}).ok);
-    CHECK(!world.apply(ResizeModel{id, {0, 4, 4}, {}}).ok);
-    CHECK(!world.apply(ResizeModel{id, {4, 4, kMaxModelDim + 1}, {}}).ok);
-    CHECK(!world.apply(ResizeModel{id, {8, 8, 8}, {{6, 0, 0, 4, 1}}}).ok);
-    CHECK(!world.apply(ResizeModel{generateUuid(), {8, 8, 8}, {}}).ok);
-    CHECK(sameContents(modelOf(world, id), before));
-    CHECK(modelOf(world, id).dirtyChunks.empty());
+    const Uuid id = addDefinition(world);
+    const Uuid missing = generateUuid();
+    mustApply(world, CreateDefinition{missing, "lost file", nullptr, {}});
+    Chunk chunk;
+    chunk.uniform = kDefaultNumber;
+    settle(chunk);
+    const EncodedBytes good = encodeChunk(chunk);
+    chunk.uniform = 7;
+    const EncodedBytes unknownMaterial = encodeChunk(chunk);
+    const auto damaged = std::make_shared<const std::vector<std::byte>>(3, std::byte{1});
+    const ChunkCoord first{0, 0, 0}, second{0, 0, 1};
+    checkRejected(world, EditVolume{id, {{first, good}, {second, unknownMaterial}}});
+    checkRejected(world, EditVolume{id, {{first, good}, {second, damaged}}});
+    checkRejected(world, EditVolume{id, {{second, good}, {first, good}}}); // not in order
+    checkRejected(world, EditVolume{id, {{first, good}, {first, good}}});
+    checkRejected(world, EditVolume{id, {{first, good}, {{kReach.x / 32, 0, 0}, good}}});
+    checkRejected(world, EditVolume{id, {{{0, -kReach.y / 32 - 1, 0}, good}}});
+    checkRejected(world, EditVolume{generateUuid(), {}});
+    checkRejected(world, EditVolume{missing, {{first, good}}});
+    checkRejected(world, CreateEntity{generateUuid(), {Name{"x"}}, missing});
+    CHECK(world.takeDirtyChunks(id).empty());
 }
 
-VX_TEST("core.resize_model_round_trip") {
-    // Shrink, grow within the capacity, grow beyond it, and mixed axes.
-    for (const glm::uvec3 dims : {glm::uvec3{17, 9, 21}, {60, 64, 50}, {70, 40, 40}, {10, 100, 45}, {1, 1, 1}}) {
-        World world;
-        const Uuid id = addModel(world, {40, 40, 40});
-        VoxelModel& model = modelOf(world, id);
-        std::mt19937 rng(11);
-        std::vector<VoxelEdit> edits;
-        for (int i = 0; i < 20000; ++i)
-            edits.push_back({uint16_t(rng() % 40), uint16_t(rng() % 40), uint16_t(rng() % 40), uint8_t(rng() % 16)});
-        mustApply(world, SetVoxels{id, edits});
-        const VoxelModel before = model;
+VX_TEST("core.loose_voxels_are_always_there") {
+    World world;
+    updateDerived(world);
+    const Entity loose = world.find(kLooseVoxels);
+    CHECK(loose != entt::null && gridOrigin(world.registry(), loose) == glm::ivec3(0));
+    checkRoundTrip(world, voxelEdit(world, {}, std::vector{runAt({-5, 0, 7}, 1, 20)}));
+    CHECK(countVoxels(world.looseVoxels()) == 20);
+    checkRoundTrip(world, SetComponent{kLooseVoxels, Disabled{}}); // hiding them is all that can be done
+    updateDerived(world);
+    CHECK(world.registry().all_of<Hidden>(loose) && placedVolumes(world).empty());
+    checkRejected(world, DestroyEntity{kLooseVoxels});
+    checkRejected(world, MoveEntity{kLooseVoxels, 0});
+    checkRejected(world, SetComponent{kLooseVoxels, Transform{}});
+    checkRejected(world, SetComponent{kLooseVoxels, Name{"mine"}});
+}
 
-        const ApplyResult forward = mustApply(world, ResizeModel{id, dims, {}});
-        CHECK(model.dims == dims);
-        const VoxelModel after = model;
-        for (uint32_t z = 0; z < dims.z; ++z)
-            for (uint32_t y = 0; y < dims.y; ++y)
-                for (uint32_t x = 0; x < dims.x; ++x) {
-                    const uint8_t expected = x < 40 && y < 40 && z < 40 ? cellAt(before, x, y, z) : uint8_t{0};
-                    CHECK(cellAt(model, x, y, z) == expected);
-                }
-        VoxelModel rebuilt = after;
-        rebuildOccupancy(rebuilt);
-        CHECK(rebuilt.occupancy == after.occupancy);
+VX_TEST("core.raycast_finds_the_first_voxel") {
+    VoxelVolume volume;
+    std::mt19937 rng(5);
+    std::vector<VoxelRun> runs;
+    for (int i = 0; i < 300; ++i) runs.push_back(runAt({int(rng() % 40) - 20, int(rng() % 33) - 10, int(rng() % 50) - 25}, 1));
+    runs.push_back(runAt({1500, 3, 3}, 1)); // far away: empty space in between must not cost correctness
+    applyRuns(volume, runs);
+    const auto uniform = [&](float lo, float hi) { return lo + (hi - lo) * float(rng() % 10000) / 10000.0f; };
+    int hits = 0;
+    for (int i = 0; i < 500; ++i) {
+        const glm::vec3 origin(uniform(-50, 50), uniform(-40, 50), uniform(-55, 55)), target(uniform(-20, 20), uniform(-10, 23), uniform(-25, 25));
+        const Ray ray{origin, glm::normalize(target - origin)};
+        std::optional<glm::ivec3> expected; // by brute force: march in tiny steps
+        for (float t = 0.0f; t < 170.0f && !expected; t += 0.01f) {
+            const glm::ivec3 cell(glm::floor(ray.origin + ray.direction * t));
+            if (cellAt(volume, cell) != 0) expected = cell;
+        }
+        const std::optional<VoxelHit> hit = raycast(volume, ray);
+        if (!hit && !expected) continue;
+        if (!expected || !hit || hit->cell != *expected) { // tiny steps may jump over a corner
+            CHECK(hit);
+            const glm::vec3 inside = ray.origin + ray.direction * (hit->distance + 0.004f);
+            CHECK(!expected || glm::ivec3(glm::floor(inside)) == hit->cell || glm::distance(inside, glm::vec3(hit->cell) + 0.5f) < 0.9f);
+        }
+        ++hits;
+        const glm::vec3 surface = ray.origin + ray.direction * hit->distance;
+        CHECK(glm::all(glm::greaterThan(surface, glm::vec3(hit->cell) - 1e-3f)) && glm::all(glm::lessThan(surface, glm::vec3(hit->cell) + 1.001f)));
+        CHECK(glm::dot(glm::vec3(hit->normal), ray.direction) <= 0.0f);
+    }
+    CHECK(hits > 100);
+    fillBox(volume, {64, 0, 0}, {128, 32, 32}, 3); // chunks of a single material
+    const auto wall = raycast(volume, {{200.5f, 7.5f, 9.5f}, {-1, 0, 0}});
+    CHECK(wall && wall->cell == glm::ivec3(127, 7, 9) && wall->normal == glm::ivec3(1, 0, 0));
+    const auto far = raycast(volume, {{140.0f, 3.5f, 3.5f}, {1, 0, 0}});
+    CHECK(far && far->cell == glm::ivec3(1500, 3, 3) && far->normal == glm::ivec3(-1, 0, 0) && std::abs(far->distance - 1360.0f) < 0.01f);
+    CHECK(!raycast(volume, {{-60, -5, -5}, {-1, 0, 0}}));
+    CHECK(!raycast(VoxelVolume{}, {{-5, 2, 2}, {1, 0, 0}}));
+    CHECK(!raycast(volume, {{200, 5, 40}, {0, 1, 0}})); // parallel to the box, beside it
+}
 
-        const ApplyResult back = mustApply(world, forward.inverse);
-        CHECK(sameContents(model, before));
-        mustApply(world, back.inverse);
-        CHECK(sameContents(model, after));
+// ---- sets of cells -----------------------------------------------------------------------------------
+
+VX_TEST("core.cell_sets") {
+    std::mt19937 rng(21);
+    const auto less = [](glm::ivec3 a, glm::ivec3 b) { return std::tie(a.z, a.y, a.x) < std::tie(b.z, b.y, b.x); };
+    using Reference = std::set<glm::ivec3, decltype(less)>;
+    CellSet sets[2];
+    Reference references[2]{Reference(less), Reference(less)};
+    for (int k = 0; k < 2; ++k)
+        for (int i = 0; i < 400; ++i) {
+            const glm::ivec3 cell(int(rng() % 80) - 40, int(rng() % 40) - 20, int(rng() % 80) - 40);
+            const int length = 1 + int(rng() % 40);
+            sets[k].add(cell, length);
+            for (int x = 0; x < length; ++x) references[k].insert(cell + glm::ivec3(x, 0, 0));
+        }
+    const auto agree = [&](const CellSet& set, const Reference& reference) {
+        CHECK(set.count() == reference.size() && set.empty() == reference.empty());
+        std::size_t covered = 0;
+        set.forEachRun([&](glm::ivec3 first, int length) {
+            for (int x = 0; x < length; ++x) CHECK(reference.contains(first + glm::ivec3(x, 0, 0)));
+            covered += std::size_t(length);
+        });
+        CHECK(covered == reference.size());
+        if (reference.empty()) {
+            CHECK(!set.bounds());
+            return;
+        }
+        glm::ivec3 lo(9999), hi(-9999);
+        for (const glm::ivec3 cell : reference) {
+            lo = glm::min(lo, cell);
+            hi = glm::max(hi, cell + 1);
+        }
+        CHECK((set.bounds() == CellBox{lo, hi}));
+    };
+    agree(sets[0], references[0]);
+
+    CellSet both = sets[0], without = sets[0];
+    both.add(sets[1]);
+    without.remove(sets[1]);
+    Reference all = references[0], rest(less), moved(less);
+    all.insert(references[1].begin(), references[1].end());
+    for (const glm::ivec3 cell : references[0])
+        if (!references[1].contains(cell)) rest.insert(cell);
+    agree(both, all);
+    agree(without, rest);
+    const glm::ivec3 offset(-37, 5, 64);
+    for (const glm::ivec3 cell : references[0]) moved.insert(cell + offset);
+    agree(sets[0].movedBy(offset), moved);
+    CHECK(sets[0].movedBy(offset).movedBy(-offset) == sets[0]);
+    CellSet none = sets[0];
+    none.remove(sets[0]);
+    agree(none, Reference(less));
+}
+
+VX_TEST("core.finding_cells") {
+    VoxelVolume volume;
+    fillBox(volume, {-40, 0, -40}, {40, 1, 40}, 1); // a floor over several chunks
+    fillBox(volume, {-3, 1, -3}, {3, 9, 3}, 2);     // a tower on it
+    fillBox(volume, {20, 3, 20}, {24, 5, 24}, 2);   // something of the same material that touches nothing
+    CHECK(solidCells(volume, {{-1000, 1, -1000}, {1000, 1000, 1000}}).count() == 6 * 6 * 8 + 4 * 4 * 2);
+    CHECK((solidCells(volume, {{-10, -5, -10}, {10, 3, 10}}).bounds() == CellBox{{-10, 0, -10}, {10, 3, 10}}));
+    CHECK(solidCells(volume, {{0, 50, 0}, {10, 60, 10}}).empty());
+    CHECK(connectedCells(volume, {0, 5, 0}, true).count() == 6 * 6 * 8);
+    CHECK(connectedCells(volume, {0, 5, 0}, false).count() == 6 * 6 * 8 + 80 * 80);
+    CHECK(connectedCells(volume, {-40, 0, 39}, true).count() == 80 * 80);
+    CHECK(connectedCells(volume, {0, 20, 0}, true).empty());
+
+    std::size_t cells = 0; // the contents of a set, wherever something is
+    CellSet asked;
+    for (int y = -2; y < 4; ++y) asked.add({-10, y, 0}, 20);
+    for (const VoxelRun& run : runsIn(volume, asked)) {
+        for (int x = 0; x < run.length; ++x) CHECK(cellAt(volume, {run.x + x, run.y, run.z}) == run.material && run.material != 0);
+        cells += run.length;
+    }
+    CHECK(cells == 20 + 3 * 6);
+
+    fillBox(volume, {64, 0, 0}, {128, 32, 32}, 3); // chunks of a single material
+    CHECK(connectedCells(volume, {100, 20, 20}, true).count() == 64 * 32 * 32);
+    CHECK((solidCells(volume, {{60, 4, 4}, {70, 8, 8}}).bounds() == CellBox{{64, 4, 4}, {70, 8, 8}}));
+    asked = {};
+    asked.add(CellBox{{60, 30, 30}, {100, 40, 32}});
+    cells = 0;
+    for (const VoxelRun& run : runsIn(volume, asked)) cells += run.length;
+    CHECK(cells == 36 * 2 * 2);
+}
+
+VX_TEST("core.boxes_of_cells") {
+    CellSet box, rows;
+    const CellBox where{{-40, -3, 30}, {33, 33, 65}};
+    box.add(where);
+    for (int z = where.lo.z; z < where.hi.z; ++z)
+        for (int y = where.lo.y; y < where.hi.y; ++y) rows.add({where.lo.x, y, z}, where.size().x);
+    CHECK(box == rows);
+    box = {};
+    box.add(CellBox{{0, 0, 0}, {0, 5, 5}});
+    CHECK(box.empty());
+}
+
+// ---- assets ----------------------------------------------------------------------------------------
+
+VX_TEST("core.asset_commands_round_trip") {
+    World world;
+    const MaterialNumber red = addMaterial(world, "Red", {.albedo = {1, 0, 0}});
+    const Uuid redId = world.materialId(red);
+    const VoxelVolume bar = solidBox({30, 1, 1}, red);
+    checkRoundTrip(world, CreateDefinition{generateUuid(), "Box", encodeVolume(bar), {}});
+    checkRoundTrip(world, CreateDefinition{generateUuid(), "With a lamp", encodeVolume(bar), {{generateUuid(), {Name{"Lamp"}, PointLight{}}}}, true});
+    checkRoundTrip(world, CreateDefinition{generateUuid(), "Lost", nullptr, {}});
+    checkRoundTrip(world, CreateMaterial{generateUuid(), "Blue", world.nextMaterialNumber(), {.albedo = {0, 0, 1}}});
+    checkRoundTrip(world, SetMaterial{redId, {.albedo = {0.5f, 0, 0}, .roughness = 0.1f, .metallic = 1.0f}});
+    checkRoundTrip(world, SetMaterial{kDefaultMaterial, {.albedo = {0, 1, 0}}});
+    checkRoundTrip(world, RenameAsset{redId, "Crimson"});
+    checkRoundTrip(world, SetVoxelSize{0.25f});
+    const Uuid unused = addDefinition(world, bar);
+    checkRoundTrip(world, RenameAsset{unused, "Crate"});
+    checkRoundTrip(world, SaveBlueprint{unused, true});
+    checkRoundTrip(world, DestroyDefinition{unused});
+    checkRoundTrip(world, DestroyMaterial{world.materialId(addMaterial(world, "Unused"))});
+}
+
+VX_TEST("core.material_numbers_are_not_used_again") { // design v2.5 6.2
+    World world;
+    const MaterialNumber first = addMaterial(world, "first");
+    CHECK(first == 2 && world.nextMaterialNumber() == 3);
+    const Uuid id = world.materialId(first);
+    const ApplyResult gone = mustApply(world, DestroyMaterial{id});
+    CHECK(world.nextMaterialNumber() == 3 && world.materialId(first).isNull() && !world.material(first));
+    addMaterial(world, "second");
+    mustApply(world, gone.inverse);
+    CHECK(world.materialId(first) == id && world.nextMaterialNumber() == 4);
+    mustApply(world, CreateMaterial{generateUuid(), "from a file", 60'000, {}});
+    CHECK(world.nextMaterialNumber() == 4);
+}
+
+VX_TEST("core.invalid_asset_commands_change_nothing") {
+    World world;
+    const MaterialNumber red = addMaterial(world, "Red"), blue = addMaterial(world, "Blue");
+    const Uuid material = world.materialId(red);
+    const EncodedBytes voxels = encodeVolume(solidBox({2, 2, 2}, red));
+    const Uuid definition = addDefinition(world, solidBox({2, 2, 2}, red));
+    const Uuid user = addGroup(world, definition);
+    const Uuid outer = addDefinition(world, {}, "outer", {{generateUuid(), {Name{"inner"}, GroupRef{definition}}}});
+    const Uuid outermost = addDefinition(world, {}, "outermost", {{generateUuid(), {Name{"inner"}, GroupRef{outer}}}});
+    const Uuid unknown = generateUuid();
+    checkRejected(world, DestroyDefinition{definition}); // a group uses it
+    mustApply(world, DestroyEntity{user});
+    checkRejected(world, DestroyDefinition{definition}); // a group in a definition uses it
+    checkRejected(world, DestroyMaterial{material});     // voxels have it
+    checkRejected(world, DestroyMaterial{kDefaultMaterial});
+    checkRejected(world, DestroyDefinition{unknown});
+    checkRejected(world, CreateDefinition{definition, "again", voxels, {}});
+    checkRejected(world, CreateDefinition{{}, "null id", voxels, {}});
+    checkRejected(world, CreateDefinition{unknown, "inside itself", voxels, {{generateUuid(), {Name{"x"}, GroupRef{unknown}}}}});
+    checkRejected(world, CreateDefinition{unknown, "second environment", voxels, {{generateUuid(), {Name{"x"}, Environment{}}}}});
+    checkRejected(world, CreateDefinition{unknown, "twice", voxels, {{user, {Name{"x"}}}, {user, {Name{"y"}}}}});
+    checkRejected(world, CreateDefinition{unknown, "unknown material", encodeVolume(solidBox({2, 2, 2}, 99)), {}});
+    checkRejected(world, SaveBlueprint{unknown, true});
+    // A group cannot contain a copy of itself, however deep.
+    for (const Uuid inner : {definition, outer, outermost}) checkRejected(world, CreateEntity{generateUuid(), {Name{"x"}, GroupRef{inner}}, definition});
+    checkRejected(world, CreateMaterial{material, "again", 9, {}});
+    checkRejected(world, CreateMaterial{unknown, "number in use", blue, {}});
+    checkRejected(world, CreateMaterial{unknown, "air", 0, {}});
+    checkRejected(world, CreateMaterial{unknown, "bad", 9, {.roughness = 7.0f}});
+    checkRejected(world, SetMaterial{material, {.emission = -1.0f}});
+    checkRejected(world, SetMaterial{material, {.tintDistance = 0.0f}});
+    checkRejected(world, SetMaterial{unknown, {}});
+    checkRejected(world, RenameAsset{unknown, "x"});
+    checkRejected(world, RenameAsset{definition, ""});
+    for (const float size : {0.0f, -1.0f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()})
+        checkRejected(world, SetVoxelSize{size});
+}
+
+VX_TEST("core.volume_codec_round_trip") {
+    std::mt19937 rng(3);
+    for (const int runs : {0, 1, 10, 500}) {
+        VoxelVolume volume;
+        applyRuns(volume, randomRuns(rng, runs, 60'000));
+        if (runs > 0) applyRuns(volume, std::vector{runAt({-kReach.x, 0, kReach.z - 1}, 5)});
+        if (runs > 10) fillBox(volume, {320, 0, 0}, {384, 32, 32}, 65'535);
+        std::string error;
+        const std::optional<VoxelVolume> copy = decodeVolume(*encodeVolume(volume), error);
+        CHECK_MSG(copy, "{}", error);
+        CHECK(sameCells(*copy, volume) && copy->usage == volume.usage);
+        for (const auto& [coord, chunk] : volume.chunks) CHECK(sameCells(*decodeChunk(*encodeChunk(chunk)), chunk));
+    }
+    CHECK(encodeVolume({})->size() < 20 && !encodeChunk({}));
+}
+
+VX_TEST("core.volume_codec_refuses_damaged_data") {
+    VoxelVolume volume;
+    applyRuns(volume, std::vector{runAt({0, 0, 0}, 2, 50), runAt({3, 39, 29}, 300, 40), runAt({5, 5, 5}, 200)});
+    const std::vector<std::byte> good = *encodeVolume(volume);
+    const auto decodes = [](std::span<const std::byte> bytes) {
+        std::string error;
+        const bool ok = decodeVolume(bytes, error).has_value();
+        CHECK(ok || !error.empty());
+        return ok;
+    };
+    CHECK(decodes(good));
+    for (std::size_t length = 0; length < good.size(); ++length) CHECK_MSG(!decodes(std::span(good).first(length)), "cut to {} bytes", length);
+    for (std::size_t i = 0; i < good.size(); ++i) {
+        std::vector<std::byte> bad = good;
+        bad[i] ^= std::byte{0x41};
+        CHECK_MSG(!decodes(bad), "byte {} changed", i);
+    }
+    std::vector<std::byte> longer = good;
+    longer.push_back(std::byte{0});
+    CHECK(!decodes(longer));
+}
+
+VX_TEST("core.volume_codec_refuses_files_that_need_too_much_memory") { // a few bytes can stand for a whole chunk
+    const auto file = [](uint32_t chunks, bool mixed) {
+        ByteWriter out;
+        for (const uint32_t c : {0x56u, 0x58u, 0x4Du, 0x1Au}) out.u8(c);
+        out.u32(kVolumeFormatVersion);
+        out.u32(chunks);
+        for (uint32_t i = 0; i < chunks; ++i) {
+            for (const int c : {int(i / 16384) - 256, int(i / 256 % 64) - 32, int(i % 256) - 128}) out.u16(uint32_t(c) & 0xFFFFu);
+            if (mixed) {
+                out.varint(1);
+                out.u16(2);
+            }
+            out.varint(kChunkCells - (mixed ? 1 : 0));
+            out.u16(1);
+        }
+        out.u32(crc32(out.bytes));
+        return out.bytes;
+    };
+    std::string error;
+    const std::vector<std::byte> bomb = file(kMostMixedChunks + 1, true); // 1 MB that would become 4 GiB
+    CHECK(bomb.size() < 1'100'000 && !decodeVolume(bomb, error) && error.find("too much memory") != std::string::npos);
+    error.clear();
+    CHECK(!decodeVolume(file(11, true), error, 10) && !error.empty());
+    CHECK(decodeVolume(file(10, true), error, 10)->chunks.size() == 10 && error.empty());
+    CHECK(decodeVolume(file(5000, false), error, 0)->chunks.size() == 5000); // chunks of one material need next to nothing
+}
+
+// ---- groups ------------------------------------------------------------------------------------------
+
+namespace {
+// What the tree must be, straight from the definition of a copy (design v2.5 6.3).
+struct Expected {
+    Uuid id, parent;
+    std::vector<AnyComponent> components;
+    glm::ivec3 origin; // of the group it is in
+    bool hidden;
+};
+void expect(const World& world, Uuid owner, Uuid copy, glm::ivec3 origin, bool hidden, std::vector<Expected>& all) {
+    for (const EntityRecord& record : recordsOf(world, owner)) {
+        const Uuid id = copy.isNull() ? record.id : combine(copy, record.id);
+        const bool isHidden = hidden || componentOf<Disabled>(record);
+        all.push_back({id, copy, record.components, origin, isHidden});
+        const Transform* t = componentOf<Transform>(record);
+        if (const GroupRef* ref = componentOf<GroupRef>(record)) expect(world, ref->definition, id, origin + glm::ivec3(glm::round(t ? t->position : glm::vec3(0))), isHidden, all);
     }
 }
+void checkTree(const World& world) {
+    std::vector<Expected> all;
+    expect(world, {}, {}, glm::ivec3(0), false, all);
+    const entt::registry& registry = world.registry();
+    const std::vector<SceneTree::Node>& nodes = world.tree().nodes;
+    CHECK(nodes.size() == all.size() && registry.view<const PersistentId>().size() == all.size() + 1);
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        const Entity entity = nodes[i].entity;
+        CHECK(idOf(registry, entity) == all[i].id && world.find(all[i].id) == entity);
+        CHECK(snapshot(registry, entity) == all[i].components);
+        CHECK(registry.all_of<Hidden>(entity) == all[i].hidden);
+        const Entity parent = parentOf(world, entity);
+        CHECK(parent == (all[i].parent.isNull() ? Entity{entt::null} : world.find(all[i].parent)) && parentOrigin(world, entity) == all[i].origin);
+        const WorldTransform* pose = registry.try_get<WorldTransform>(entity);
+        if (const Transform* t = registry.try_get<Transform>(entity)) {
+            CHECK(pose);
+            if (!registry.all_of<GroupRef>(entity)) CHECK(glm::distance(glm::vec3(pose->worldFromLocal[3]), t->position + glm::vec3(all[i].origin)) < 1e-3f);
+        } else {
+            CHECK(!pose || registry.all_of<GroupRef>(entity));
+        }
+    }
+}
+} // namespace
+
+VX_TEST("core.copies_of_groups_are_expanded") {
+    World world;
+    const glm::quat quarterTurn = glm::angleAxis(glm::radians(90.0f), glm::vec3(0, 1, 0));
+    const Uuid window = addDefinition(world, solidBox({2, 2, 1}), "window");
+    const Uuid house = addDefinition(world, solidBox({9, 9, 9}), "house");
+    const Uuid lamp = addEntity(world, "lamp", {Transform{{0.5f, 3, 0}, quarterTurn}, PointLight{}}, house);
+    addGroup(world, window, {1, 0, 0}, house);
+    addGroup(world, window, {5, 0, 0}, house);
+    const Uuid first = addGroup(world, house, {10, 0, 0});
+    const Uuid second = addEntity(world, "turned and between cells", {Transform{{-20.4f, 0.6f, 0}, quarterTurn}, GroupRef{house}});
+    updateDerived(world);
+    checkTree(world);
+    CHECK(world.tree().nodes.size() == 2 + 2 * 3);
+    const auto position = [&](Uuid id) { return glm::vec3(world.registry().get<WorldTransform>(world.find(id)).worldFromLocal[3]); };
+    CHECK(position(combine(first, lamp)) == glm::vec3(10.5f, 3, 0));
+    CHECK(position(combine(second, lamp)) == glm::vec3(-19.5f, 4, 0)); // on whole voxels, and not swung around
+    CHECK(std::abs(glm::dot(toTransform(world.registry().get<WorldTransform>(world.find(combine(second, lamp))).worldFromLocal).rotation, quarterTurn)) > 0.9999f);
+    CHECK((keyOf(world.registry(), world.find(combine(second, lamp))) == EntityKey{house, lamp}));
+    CHECK(groupsUsing(world, window).size() == 2 && groupsUsing(world, house).size() == 2);
+    CHECK((definitionsInUse(world).size() == 2));
+
+    // A change to the definition shows in all copies, and what stays keeps its entity.
+    const Entity kept = world.find(combine(second, lamp));
+    mustApply(world, SetComponent{lamp, PointLight{{1, 0, 0}, 5, 5}, house});
+    const Uuid extra = addEntity(world, "extra", {}, house);
+    updateDerived(world);
+    checkTree(world);
+    CHECK(world.find(combine(second, lamp)) == kept && world.registry().get<PointLight>(kept).intensity == 5);
+    CHECK(world.find(combine(first, extra)) != entt::null);
+
+    // Hiding a copy hides what is in it, but not the other copy.
+    mustApply(world, SetComponent{first, Disabled{}});
+    updateDerived(world);
+    checkTree(world);
+    CHECK(placedVolumes(world).size() == 1 + 3);
+
+    mustApply(world, DestroyEntity{first});
+    updateDerived(world);
+    checkTree(world);
+    CHECK(world.find(combine(first, lamp)) == entt::null);
+    mustApply(world, DestroyEntity{second});
+    CHECK(definitionsInUse(world).empty() && groupsUsing(world, window).empty());
+    mustApply(world, SaveBlueprint{house, true});
+    CHECK(definitionsInUse(world).size() == 2 && groupsUsing(world, window).size() == 2);
+}
+
+VX_TEST("core.later_groups_are_seen_first") { // design v2.5 3.3
+    World world;
+    const Uuid inner = addDefinition(world, solidBox({2, 2, 2}), "inner"), outer = addDefinition(world, solidBox({4, 4, 4}), "outer");
+    const Uuid nested = addGroup(world, inner, {}, outer);
+    const Uuid a = addGroup(world, outer), b = addGroup(world, inner);
+    setVoxels(world, {}, {runAt({0, 0, 0}, 1)});
+    updateDerived(world);
+    const auto order = [&](Uuid open = {}) {
+        std::vector<Uuid> ids;
+        for (const PlacedVolume& v : placedVolumes(world, open)) {
+            CHECK(ids.empty() ? v.priority == 0 : v.priority == ids.size());
+            ids.push_back(v.entity);
+        }
+        return ids;
+    };
+    CHECK((order() == std::vector{kLooseVoxels, a, combine(a, nested), b}));
+    CHECK((order(a) == std::vector{kLooseVoxels, b, a, combine(a, nested)})); // the open one, with what is in it
+    mustApply(world, MoveEntity{b, 0});
+    updateDerived(world);
+    CHECK((order() == std::vector{kLooseVoxels, b, a, combine(a, nested)}));
+    CHECK(isInside(world, world.find(combine(a, nested)), world.find(a)) && !isInside(world, world.find(b), world.find(a)));
+}
+
+VX_TEST("core.copies_stay_right_in_random_sessions") {
+    for (const uint32_t seed : {1u, 2u, 3u, 4u}) {
+        World world;
+        for (int i = 0; i < 3; ++i) addGroup(world, addDefinition(world, solidBox({2, 2, 2})));
+        RandomCommands commands(world, seed);
+        for (int i = 0; i < 600; ++i) {
+            world.apply(commands.next());
+            if (i % 5 != 0) continue;
+            updateDerived(world);
+            if (world.tree().nodes.size() > 3000) break; // copies in copies grow quickly
+            checkTree(world);
+        }
+    }
+}
+
+// ---- whole sessions ----------------------------------------------------------------------------------
 
 VX_TEST("core.random_session_unwinds_to_the_start") {
-    // The v2 undo stack in miniature: 300 random commands, then all inverses in reverse order.
-    World world;
-    const Uuid model = addModel(world, {48, 48, 48});
-    std::vector<Uuid> ids;
-    for (int i = 0; i < 5; ++i) ids.push_back(addEntity(world, "start", {Transform{}}));
-    const WorldState start = capture(world);
-    const VoxelModel startModel = modelOf(world, model);
-
-    std::mt19937 rng(42);
-    std::vector<Command> inverses;
-    const auto pick = [&] { return ids[rng() % ids.size()]; };
-    const auto coord = [&](uint32_t limit) { return uint16_t(rng() % limit); };
-    int accepted = 0;
-    for (int i = 0; i < 300; ++i) {
-        const glm::uvec3 dims = modelOf(world, model).dims;
-        Command command;
-        switch (rng() % 7) {
-        case 0: ids.push_back(generateUuid()); command = CreateEntity{ids.back(), {Name{"new"}, Transform{}}}; break;
-        case 1: command = DestroyEntity{pick()}; break;
-        case 2: command = SetComponent{pick(), Hierarchy{pick(), coord(9)}}; break;
-        case 3: command = SetComponent{pick(), ActiveCamera{}}; break;
-        case 4: command = RemoveComponent{pick(), rng() % kComponentTypeCount}; break;
-        case 5: command = SetVoxels{model, {{coord(dims.x), coord(dims.y), coord(dims.z), uint8_t(rng() % 16)}}}; break;
-        default: command = ResizeModel{model, {20 + coord(50), 20 + coord(50), 20 + coord(50)}, {}}; break;
+    for (const uint32_t seed : {1u, 2u, 3u}) {
+        World world;
+        for (int i = 0; i < 5; ++i) addGroup(world, addDefinition(world));
+        const WorldState start = capture(world);
+        RandomCommands commands(world, seed);
+        std::vector<Command> inverses;
+        for (int i = 0; i < 400; ++i) { // random commands may be invalid; those must have no effect
+            if (ApplyResult result = world.apply(commands.next()); result.ok) inverses.push_back(std::move(result.inverse));
         }
-        ApplyResult result = world.apply(command);
-        if (!result.ok) continue; // random commands may be invalid; those must have no effect
-        ++accepted;
-        inverses.push_back(std::move(result.inverse));
+        CHECK(inverses.size() > 100);
+        const WorldState end = capture(world);
+        std::vector<Command> redo;
+        for (; !inverses.empty(); inverses.pop_back()) redo.push_back(mustApply(world, inverses.back()).inverse);
+        CHECK(capture(world) == start);
+        for (; !redo.empty(); redo.pop_back()) mustApply(world, redo.back());
+        CHECK(capture(world) == end);
     }
-    CHECK(accepted > 100);
-    while (!inverses.empty()) {
-        mustApply(world, inverses.back());
-        inverses.pop_back();
-    }
-    CHECK(capture(world) == start);
-    CHECK(sameContents(modelOf(world, model), startModel));
 }
 
 VX_TEST("core.entity_destroyed_is_queued_not_immediate") {
@@ -331,26 +773,4 @@ VX_TEST("core.entity_destroyed_is_queued_not_immediate") {
     CHECK(listener.seen.empty());
     world.events().update();
     CHECK(listener.seen == std::vector<Uuid>{id});
-}
-
-VX_TEST("core.transforms_propagate_through_the_hierarchy") {
-    World world;
-    const glm::quat quarterTurn = glm::angleAxis(glm::radians(90.0f), glm::vec3(0, 1, 0));
-    const Uuid root = addEntity(world, "root", {Transform{{10, 0, 0}, quarterTurn, 2.0f}});
-    const Uuid group = addEntity(world, "no transform", {Hierarchy{root, 0}});
-    const Uuid leaf = addEntity(world, "leaf", {Hierarchy{group, 0}, Transform{{1, 0, 0}, {1, 0, 0, 0}, 1.0f}});
-    propagateTransforms(world);
-    const auto worldMatrix = [&](Uuid id) { return world.registry().get<WorldTransform>(world.find(id)).worldFromLocal; };
-
-    const glm::vec3 position(worldMatrix(leaf)[3]);
-    CHECK(glm::length(position - glm::vec3(10, 0, -2)) < 1e-5f); // +X turned to -Z, scaled by 2
-    CHECK(!world.registry().all_of<WorldTransform>(world.find(group)));
-
-    const Transform back = toTransform(worldMatrix(leaf));
-    CHECK(std::abs(back.scale - 2.0f) < 1e-5f);
-    CHECK(std::abs(glm::dot(back.rotation, quarterTurn)) > 0.9999f);
-
-    mustApply(world, RemoveComponent{leaf, componentIndex<Transform>()});
-    propagateTransforms(world);
-    CHECK(!world.registry().all_of<WorldTransform>(world.find(leaf)));
 }

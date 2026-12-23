@@ -1,5 +1,6 @@
 #include "gpu/context.h"
 
+#include "core/gpu_shared.h"
 #include "core/log.h"
 #include "gpu/vma.h"
 
@@ -44,7 +45,7 @@ DeviceReport inspect(VkPhysicalDevice handle, VkSurfaceKHR surface) {
     report.name = basic.deviceName;
     report.type = basic.deviceType;
     report.apiVersion = basic.apiVersion;
-    report.maxImageDimension3D = basic.limits.maxImageDimension3D;
+    report.maxStorageBufferRange = basic.limits.maxStorageBufferRange;
 
     const bool api13 = basic.apiVersion >= VK_API_VERSION_1_3;
     VkPhysicalDeviceVulkan13Features f13{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
@@ -78,6 +79,7 @@ DeviceReport inspect(VkPhysicalDevice handle, VkSurfaceKHR surface) {
                            {"dynamicRendering", f13.dynamicRendering == VK_TRUE},
                            {"synchronization2", f13.synchronization2 == VK_TRUE},
                            {"scalarBlockLayout", f12.scalarBlockLayout == VK_TRUE},
+                           {"10 storage buffers", basic.limits.maxPerStageDescriptorStorageBuffers >= 10},
                            {surface ? "graphics+compute+present queue" : "graphics+compute queue",
                             report.queueFamily != ~0u}};
     if (surface) {

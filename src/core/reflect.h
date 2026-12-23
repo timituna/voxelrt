@@ -4,39 +4,25 @@
 // A visitor is any object callable as v(name, field) and v(name, field, attribute).
 #pragma once
 
+#include "core/assets.h"
+#include "core/attributes.h"
 #include "core/components.h"
 
 #include <string_view>
 
 namespace vx {
 
-// ---- attributes: how a field may be edited and which values are valid ---------------------------
-struct Range { // inclusive
-    float min, max;
-};
-struct Color {};     // linear RGB, components >= 0
-struct Angle {       // stored in radians, shown in degrees
-    float min, max;
-};
-struct EntityRef {}; // Uuid of an entity; zero = none
-struct AssetRef {};  // Uuid of a voxel model asset; zero = none
-
 // ---- field lists --------------------------------------------------------------------------------
 template <class V> void visit(Name& c, V& v) {
     v("value", c.value);
 }
-template <class V> void visit(Hierarchy& c, V& v) {
-    v("parent", c.parent, EntityRef{});
-    v("order", c.order);
-}
 template <class V> void visit(Transform& c, V& v) {
     v("position", c.position);
     v("rotation", c.rotation);
-    v("scale", c.scale, Range{0.001f, 1000.0f});
 }
 template <class V> void visit(Disabled&, V&) {}
-template <class V> void visit(VoxelModelRef& c, V& v) {
-    v("model", c.model, AssetRef{});
+template <class V> void visit(GroupRef& c, V& v) {
+    v("definition", c.definition, AssetRef{});
 }
 template <class V> void visit(Camera& c, V& v) {
     v("fovY", c.fovY, Angle{0.0175f, 3.0f});
@@ -56,16 +42,24 @@ template <class V> void visit(Environment& c, V& v) {
     v("skyTop", c.skyTop, Color{});
     v("skyBottom", c.skyBottom, Color{});
     v("ambient", c.ambient, Range{0.0f, 10.0f});
-    v("maxSteps", c.maxSteps, Range{1.0f, 4096.0f});
+}
+
+// Not a component, but edited, saved and validated in the same way.
+template <class V> void visit(MaterialAsset& m, V& v) {
+    v("albedo", m.albedo, Color{});
+    v("roughness", m.roughness, Range{0.0f, 1.0f});
+    v("metallic", m.metallic, Range{0.0f, 1.0f});
+    v("emission", m.emission, Range{0.0f, 1000.0f});
+    v("transmission", m.transmission, Range{0.0f, 1.0f});
+    v("tintDistance", m.tintDistance, Range{0.01f, 10000.0f});
 }
 
 // ---- names --------------------------------------------------------------------------------------
 template <class T> constexpr std::string_view componentName() = delete;
 template <> constexpr std::string_view componentName<Name>() { return "Name"; }
-template <> constexpr std::string_view componentName<Hierarchy>() { return "Hierarchy"; }
 template <> constexpr std::string_view componentName<Transform>() { return "Transform"; }
 template <> constexpr std::string_view componentName<Disabled>() { return "Disabled"; }
-template <> constexpr std::string_view componentName<VoxelModelRef>() { return "VoxelModelRef"; }
+template <> constexpr std::string_view componentName<GroupRef>() { return "GroupRef"; }
 template <> constexpr std::string_view componentName<Camera>() { return "Camera"; }
 template <> constexpr std::string_view componentName<ActiveCamera>() { return "ActiveCamera"; }
 template <> constexpr std::string_view componentName<SunLight>() { return "SunLight"; }

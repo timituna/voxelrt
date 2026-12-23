@@ -2,161 +2,178 @@
 // A new component type needs no change here.
 #include "core/reflect.h"
 #include "core/systems.h"
+#include "editor/field_editor.h"
 #include "editor/panels.h"
 #include "editor/widgets.h"
 
-#include <imgui_stdlib.h>
-
 #include <algorithm>
-#include <cmath>
+#include <cctype>
 #include <format>
 #include <string>
 
 namespace vx::editor {
 namespace {
 
-glm::vec3 toDegrees(const glm::quat& q) {
-    return glm::degrees(glm::eulerAngles(q));
+std::string lowerFirst(std::string text) {
+    if (!text.empty()) text[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(text[0])));
+    return text;
 }
 
-// One widget per field. `changed` tells whether the visited copy differs from the world.
-class InspectorVisitor {
-public:
-    InspectorVisitor(const World& world, Uuid entity, EulerCache& euler) : world_(world), entity_(entity), euler_(euler) {}
-
-    bool changed = false;
-
-    void operator()(const char* name, std::string& value) {
-        rowLabel(name);
-        changed |= ImGui::InputText(id(name), &value);
-    }
-    void operator()(const char* name, glm::vec3& value) {
-        rowLabel(name);
-        const float largest = std::max({std::abs(value.x), std::abs(value.y), std::abs(value.z)});
-        changed |= ImGui::DragFloat3(id(name), &value.x, std::max(0.05f, largest * 0.002f), 0.0f, 0.0f, "%.2f");
-    }
-    void operator()(const char* name, glm::vec3& value, Color) {
-        rowLabel(name);
-        changed |= ImGui::ColorEdit3(id(name), &value.x, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
-        value = glm::max(value, glm::vec3(0.0f));
-    }
-    void operator()(const char* name, glm::quat& value) {
-        rowLabel(name);
-        const bool cached = euler_.entity == entity_ && std::abs(glm::dot(euler_.rotation, value)) > 0.999999f;
-        if (!cached) euler_ = {entity_, value, toDegrees(value)};
-        if (ImGui::DragFloat3(id(name), &euler_.degrees.x, 0.25f, 0.0f, 0.0f, "%.1f°")) {
-            value = glm::normalize(glm::quat(glm::radians(euler_.degrees)));
-            euler_.rotation = value;
-            changed = true;
-        }
-        helpTooltip("Rotation around X, Y and Z in degrees");
-    }
-    void operator()(const char* name, float& value, Range range) {
-        rowLabel(name);
-        changed |= ImGui::DragFloat(id(name), &value, std::max(0.005f, std::abs(value) * 0.005f), range.min, range.max,
-                                    "%.3f", ImGuiSliderFlags_AlwaysClamp);
-    }
-    void operator()(const char* name, float& value, Angle range) {
-        rowLabel(name);
-        float degrees = glm::degrees(value);
-        if (ImGui::DragFloat(id(name), &degrees, 0.2f, glm::degrees(range.min), glm::degrees(range.max), "%.1f°",
-                             ImGuiSliderFlags_AlwaysClamp)) {
-            value = std::clamp(glm::radians(degrees), range.min, range.max);
-            changed = true;
-        }
-    }
-    void operator()(const char* name, uint32_t& value) {
-        rowLabel(name);
-        changed |= ImGui::DragScalar(id(name), ImGuiDataType_U32, &value, 0.1f);
-    }
-    void operator()(const char* name, uint32_t& value, Range range) {
-        rowLabel(name);
-        const auto lo = static_cast<uint32_t>(range.min), hi = static_cast<uint32_t>(range.max);
-        changed |= ImGui::DragScalar(id(name), ImGuiDataType_U32, &value, 2.0f, &lo, &hi, "%u", ImGuiSliderFlags_AlwaysClamp);
-    }
-    void operator()(const char* name, Uuid& value, EntityRef) {
-        rowLabel(name);
-        changed |= entityCombo(id(name), world_, value, entity_);
-    }
-    void operator()(const char* name, Uuid& value, AssetRef) {
-        rowLabel(name);
-        changed |= assetCombo(id(name), world_, value);
-    }
-
-private:
-    const char* id(const char* name) {
-        id_ = std::format("##{}", name);
-        return id_.c_str();
-    }
-
-    const World& world_;
-    Uuid entity_;
-    EulerCache& euler_;
-    std::string id_;
-};
-
-// Things the component's fields cannot say: v1 renders one model and one sun.
+// Things the component's fields cannot say.
 void drawNotes(const PanelContext& c, Entity entity, std::size_t type) {
-    const auto explain = [&](Entity rendered, const char* what) {
-        if (rendered == entity) return;
-        if (rendered == entt::null || c.world.registry().all_of<Disabled>(entity)) return;
-        warningText(std::format("Not shown: v1 renders one {}, and \"{}\" comes first in the scene. Disable that one to see this.",
-                                what, nameOf(c.world.registry(), rendered))
-                        .c_str());
-    };
-    if (type == componentIndex<VoxelModelRef>()) explain(renderedModel(c.world), "voxel model");
-    if (type == componentIndex<SunLight>()) explain(renderedSun(c.world), "sun");
-    const bool needsPose = type == componentIndex<VoxelModelRef>() || type == componentIndex<Camera>() ||
-                           type == componentIndex<SunLight>() || type == componentIndex<PointLight>();
-    if (needsPose && !c.world.registry().all_of<Transform>(entity)) warningText("Has no effect without a Transform.");
+    const entt::registry& registry = c.world.registry();
+    if (type == componentIndex<SunLight>()) {
+        const Entity sun = renderedSun(c.world);
+        if (sun != entity && sun != entt::null && !registry.any_of<Disabled, Hidden>(entity))
+            warningText(std::format("Not used: a scene has one sun, and \"{}\" comes first. Hide that one to see this.", nameOf(registry, sun)).c_str());
+    }
+    const bool needsPose = type == componentIndex<Camera>() || type == componentIndex<SunLight>() || type == componentIndex<PointLight>();
+    if (needsPose && !registry.all_of<Transform>(entity)) warningText("Has no effect without a Transform.");
 }
 
-void drawComponent(const PanelContext& c, Entity entity, Uuid id, std::size_t type) {
-    std::optional<AnyComponent> component = getComponent(c.world.registry(), entity, type);
+// What a group contains is changed in the image, not here.
+void groupContents(const PanelContext& c, Uuid id, const GroupRef& ref) {
+    const GroupDefinition* group = c.world.assets().groups.get(ref.definition);
+    if (!group) return warningText("The file with the contents of this group is missing or damaged, so it is not shown.");
+    drawVoxelInfo(c, group->voxels);
+    if (const std::size_t inside = group->children.size(); inside > 0) ImGui::Text("%zu %s inside", inside, inside == 1 ? "entry" : "entries");
+    else if (group->voxels.chunks.empty()) ImGui::TextDisabled("Empty. Open it and draw something.");
+
+    const float half = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
+    if (ImGui::Button("Open", {half, 0})) openGroup(c, id);
+    ImGui::SetItemTooltip("Then new voxels belong to it, and what is inside can be selected and changed.\nThe same as a double-click in the image.");
+    ImGui::SameLine();
+    if (ImGui::Button("Ungroup", {half, 0})) ungroupSelected(c);
+    ImGui::SetItemTooltip("Ctrl+Shift+G: what is in it moves one level up");
+    if (isShared(c.world, id)) {
+        const std::size_t copies = linkedCopies(c.world, ref.definition);
+        warningText(copies > 1 ? std::format("{} linked copies: a change inside one of them changes all.", copies).c_str()
+                               : "A group in it has linked copies elsewhere.");
+        if (ImGui::Button("Make independent", {-FLT_MIN, 0})) makeSelectedIndependent(c);
+        ImGui::SetItemTooltip("Gives this copy contents of its own");
+    }
+    bool saved = group->savedAsBlueprint;
+    if (ImGui::Checkbox("Keep as a blueprint", &saved)) c.act(saved ? "Save blueprint" : "Remove blueprint", {SaveBlueprint{ref.definition, saved}});
+    helpTooltip("Then it stays in the Blueprints panel, even when no copy of it is left in the scene.");
+}
+
+// Voxels do not rotate and stand on the grid of the world, so the Transform of a group is three whole
+// numbers (ADR-0034).
+void groupPosition(const PanelContext& c, Entity entity, Uuid id, Transform& transform, FieldEditor& fields) {
+    rowLabel("Position");
+    glm::ivec3 position(glm::round(transform.position));
+    const glm::ivec3 before = position;
+    if (!ImGui::DragInt3("##position", &position.x, 0.1f)) return;
+    if (parentOf(c.world, entity) != entt::null) helpTooltip("In the group around it");
+    const std::optional<CellBox> box = boundsOf(c.world, id);
+    transform.position = glm::vec3(before + (box ? movementWithinWorld(*box, position - before) : position - before));
+    fields.changed = true;
+}
+
+// The sun only has a direction (its position would change nothing).
+void sunDirection(const PanelContext& c, Entity entity, Uuid id, Transform& transform, FieldEditor& fields) {
+    const WorldTransform* pose = c.world.registry().try_get<WorldTransform>(entity);
+    if (!pose) return;
+    const glm::vec3 towards = glm::normalize(glm::vec3(pose->worldFromLocal[2]));
+    SunCache& sun = c.state.sun;
+    if (sun.entity != id || glm::dot(towardsSun(sun.angles), towards) < 0.999999f) sun = {id, sunAngles(towards)};
+    rowLabel("Direction");
+    bool edited = ImGui::DragFloat("##direction", &sun.angles.direction, 0.5f, 0.0f, 360.0f, "%.1f°", ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_WrapAround);
+    helpTooltip("Where the sun stands, seen from above: 0° is towards -z, 90° towards +x.");
+    rowLabel("Height");
+    edited |= ImGui::SliderFloat("##height", &sun.angles.height, -90.0f, 90.0f, "%.1f°", ImGuiSliderFlags_AlwaysClamp);
+    helpTooltip("Above the horizon: 0° is sunset, 90° is straight overhead.");
+    ImGui::TextDisabled("Or turn the rings in the image.");
+    if (!edited) return;
+    transform.rotation = sunRotation(sun.angles); // groups do not turn what is in them
+    fields.changed = true;
+}
+
+void drawComponent(const PanelContext& c, Entity entity, Uuid id, const EntityKey& key, std::size_t type) {
+    const entt::registry& registry = c.world.registry();
+    std::optional<AnyComponent> component = getComponent(registry, entity, type);
     if (!component) return;
-    const std::string title(componentName(type));
-    const bool removable = type != componentIndex<Name>() && type != componentIndex<ActiveCamera>();
+    const GroupRef* group = std::get_if<GroupRef>(&*component);
+    const bool isHidden = type == componentIndex<Disabled>();
+    const std::string title = group ? "Group" : isHidden ? "Hidden" : displayName(componentName(type));
+    const bool belongsToGroup = group || (registry.all_of<GroupRef>(entity) && type == componentIndex<Transform>());
+    const bool removable = type != componentIndex<Name>() && type != componentIndex<ActiveCamera>() && !belongsToGroup;
     ImGui::PushID(static_cast<int>(type));
     bool keep = true;
     const bool open = ImGui::CollapsingHeader(title.c_str(), removable ? &keep : nullptr, ImGuiTreeNodeFlags_DefaultOpen);
     if (open) {
-        InspectorVisitor visitor(c.world, id, c.state.euler);
-        std::visit([&](auto& value) { visit(value, visitor); }, *component);
-        if (visitor.changed) c.emit(SetComponent{id, *component});
+        FieldEditor visitor(id, c.state.euler);
+        Transform* transform = std::get_if<Transform>(&*component);
+        if (transform && registry.all_of<SunLight>(entity)) sunDirection(c, entity, id, *transform, visitor);
+        else if (transform && registry.all_of<GroupRef>(entity)) groupPosition(c, entity, id, *transform, visitor);
+        else if (group) groupContents(c, id, *group);
+        else std::visit([&](auto& value) { visit(value, visitor); }, *component);
+        if (visitor.changed) {
+            const Name* name = std::get_if<Name>(&*component);
+            // Renaming a group also renames what it is a copy of, if it is the only one.
+            if (!name) c.change("Change " + lowerFirst(title), {SetComponent{key.id, *component, key.owner}});
+            else if (!name->value.empty()) c.change("Rename", renameEntity(c.world, id, name->value).commands);
+        }
         drawNotes(c, entity, type);
         if (type == componentIndex<ActiveCamera>()) ImGui::TextDisabled("The scene is seen through this camera.");
-        if (type == componentIndex<Disabled>()) ImGui::TextDisabled("This entity is not rendered.");
+        if (isHidden) ImGui::TextDisabled("Not shown, and neither is anything in it.");
         ImGui::Spacing();
     }
-    if (!keep) c.emit(RemoveComponent{id, type});
+    if (!keep) c.act("Remove " + lowerFirst(title), {RemoveComponent{key.id, type, key.owner}});
     ImGui::PopID();
 }
 
-void drawAddComponentMenu(const PanelContext& c, Entity entity, Uuid id) {
+void drawAddComponentMenu(const PanelContext& c, Entity entity, const EntityKey& key) {
     if (ImGui::Button("Add component", ImVec2(-FLT_MIN, 0.0f))) ImGui::OpenPopup("add component");
     if (!ImGui::BeginPopup("add component")) return;
     for (std::size_t type = 0; type < kComponentTypeCount; ++type) {
-        if (hasComponent(c.world.registry(), entity, type)) continue;
-        const std::string name(componentName(type));
-        if (ImGui::MenuItem(name.c_str())) c.emit(SetComponent{id, defaultComponent(type)});
+        if (hasComponent(c.world.registry(), entity, type) || type == componentIndex<GroupRef>()) continue; // groups are made of a selection
+        const bool onlyInScene = type == componentIndex<ActiveCamera>() || type == componentIndex<Environment>();
+        if (onlyInScene && !key.owner.isNull()) continue;
+        const std::string name = displayName(componentName(type));
+        if (ImGui::MenuItem(name.c_str())) c.act("Add " + lowerFirst(name), {SetComponent{key.id, defaultComponent(type), key.owner}});
     }
     ImGui::EndPopup();
+}
+
+void drawEntity(const PanelContext& c, Uuid id) {
+    const Entity entity = c.world.find(id);
+    if (entity == entt::null) return;
+    const EntityKey key = keyOf(c.world.registry(), entity);
+    ImGui::PushID(static_cast<int>(entt::to_integral(entity)));
+    for (std::size_t type = 0; type < kComponentTypeCount; ++type) drawComponent(c, entity, id, key, type);
+    drawAddComponentMenu(c, entity, key);
+    ImGui::TextDisabled("%s", toString(key.id).c_str());
+    ImGui::PopID();
+}
+
+// Several entries: what they have in common is that they can be moved, grouped and so on.
+void drawSeveral(const PanelContext& c) {
+    const std::vector<Uuid>& entities = c.state.selection.entities;
+    ImGui::SeparatorText("Selected entries");
+    constexpr std::size_t kMostShown = 20;
+    for (std::size_t i = 0; i < std::min(entities.size(), kMostShown); ++i) {
+        ImGui::PushID(int(i));
+        if (ImGui::Selectable(nameOf(c.world.registry(), c.world.find(entities[i])).c_str())) selectEntity(c, entities[i]);
+        ImGui::PopID();
+    }
+    if (entities.size() > kMostShown) ImGui::TextDisabled("and %zu more", entities.size() - kMostShown);
+    const bool anyShared = std::any_of(entities.begin(), entities.end(), [&](Uuid id) { return isGroup(c.world, id) && isShared(c.world, id); });
+    if (anyShared && ImGui::Button("Make independent", {-FLT_MIN, 0})) makeSelectedIndependent(c);
 }
 
 } // namespace
 
 void drawInspectorPanel(const PanelContext& c) {
     if (ImGui::Begin(kInspectorWindow)) {
-        const Uuid id = c.state.selection;
-        const Entity entity = c.world.find(id);
-        if (entity == entt::null) {
-            ImGui::TextDisabled("Select an entity in the Scene panel.");
-        } else {
-            ImGui::PushID(static_cast<int>(entt::to_integral(entity)));
-            for (std::size_t type = 0; type < kComponentTypeCount; ++type) drawComponent(c, entity, id, type);
-            drawAddComponentMenu(c, entity, id);
-            ImGui::TextDisabled("%s", toString(id).c_str());
-            ImGui::PopID();
+        const Selection selection = c.state.selection; // a click in here may change it
+        if (!selection.cells.empty()) drawVoxelSelection(c);
+        if (selection.entities.size() == 1) drawEntity(c, selection.entities[0]);
+        else if (!selection.entities.empty()) drawSeveral(c);
+        if (selection.empty()) {
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextDisabled("Nothing is selected. Click something in the image or in the Scene panel.");
+            ImGui::PopTextWrapPos();
         }
     }
     ImGui::End();

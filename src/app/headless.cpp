@@ -43,16 +43,16 @@ private:
 HeadlessResult renderHeadless(gpu::Context& context, World& world, const HeadlessDesc& desc) {
     render::Renderer renderer(context, {.shaderDir = desc.shaderDir,
                                         .extent = desc.extent,
-                                        .reflections = desc.reflections,
+                                        .settings = desc.settings,
                                         .debugPrintf = desc.debugPrintf});
     gpu::FrameRing frames(context);
     gpu::GpuTimer timer(context);
     Statistics statistics;
 
     // The same phases as the windowed loop, minus platform, UI and present.
-    while (renderer.samples() < desc.samples || renderer.uploadsPending()) {
-        propagateTransforms(world);
-        render::SceneView view = render::extract(world);
+    while (renderer.samples() < desc.samples) {
+        updateDerived(world);
+        const render::SceneView view = render::extract(world);
         renderer.prepare(view);
         if (!renderer.problem().empty()) throw gpu::Error(renderer.problem());
 

@@ -1,4 +1,4 @@
-// Built-in scenes. v1 has no scene files (persistence is v2), so these are generated.
+// Generated scenes: the built-in ones for development and tests, and what a new project starts with.
 #pragma once
 
 #include "app/options.h"
@@ -8,5 +8,6 @@ namespace vx::app {
 
 // Fills an empty World. Entities are created through commands like everything else.
 void buildScene(World& world, SceneKind kind);
+void buildNewProject(World& world, float voxelSize);
 
 } // namespace vx::app

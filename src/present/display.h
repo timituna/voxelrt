@@ -15,7 +15,7 @@ namespace vx::present {
 
 struct DisplayDesc {
     bool vsync = true;
-    bool persistLayout = true; // keep the panel layout in the user's preferences directory
+    std::string layoutFile; // where to keep the panel layout; empty = nowhere
 };
 
 class Display {
@@ -27,7 +27,7 @@ public:
 
     // Registers the image to show; it must stay in VK_IMAGE_LAYOUT_GENERAL. Call again whenever the view
     // changed, with the device idle and outside beginGui()/endGui().
-    ImTextureID setSceneImage(VkImageView view);
+    ImTextureID setSceneImage(VkImageView view); // null: there is none any more
 
     void beginGui(); // phase 2, before any panel
     void endGui();   // phase 2, after the last panel
@@ -40,6 +40,7 @@ public:
 
     void setVsync(bool vsync);
     bool vsync() const { return vsync_; }
+    bool canDisableVsync() const { return swapchain_.canDisableVsync(); }
     VkExtent2D extent() const { return swapchain_.extent(); }
 
 private:

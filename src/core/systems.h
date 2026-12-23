@@ -1,8 +1,10 @@
 // Systems: free functions that process all entities with certain components (design 4.4).
 #pragma once
 
+#include "core/voxel_ops.h"
 #include "core/world.h"
 
+#include <optional>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -11,19 +13,44 @@ namespace vx {
 
 glm::mat4 toMatrix(const Transform& transform);
 
-// The Transform that produces `matrix`, which must be translation * rotation * uniform scale.
+// The Transform that produces `matrix`, which must be translation * rotation.
 Transform toTransform(const glm::mat4& matrix);
 
-// Phase 6: Hierarchy + Transform -> WorldTransform. An entity without a Transform passes its parent's
-// transform through to its children.
+// ---- phase 6, in this order ---------------------------------------------------------------------
+// Makes entities for what is in each copy of a group, and World::tree(). They keep their ids for as long as
+// the copy and its definition contain them. Does nothing if World::structure() is still the same.
+void expandGroups(World& world);
+// Transform -> WorldTransform, and Disabled -> Hidden. Groups stand on whole voxels and do not turn what is in
+// them.
 void propagateTransforms(World& world);
+void updateDerived(World& world); // both
 
-// All entities, depth first, siblings by (order, id): the order of the scene tree.
-std::vector<Entity> sceneOrder(const entt::registry& registry);
+// ---- where things are ---------------------------------------------------------------------------
+// The position of a group (or of the loose voxels) as a cell of the world: there is cell (0, 0, 0) of its voxels.
+glm::ivec3 gridOrigin(const entt::registry& registry, Entity group);
+// What an entity's own Transform is relative to: the origin of the group it is in.
+glm::ivec3 parentOrigin(const World& world, Entity entity);
+// The group it is in; entt::null at the top level.
+Entity parentOf(const World& world, Entity entity);
+bool isInside(const World& world, Entity entity, Entity group); // at any depth, or the group itself
 
-// Where the renderer supports only one of something, it takes the first enabled one in scene order.
-// Shared by extract (to pick it) and the editor (to tell the user which one it is).
-Entity renderedModel(const World& world); // entt::null if there is none
-Entity renderedSun(const World& world);
+// One visible group with voxels, or the loose ones.
+struct PlacedVolume {
+    Uuid entity; // the group, or kLooseVoxels
+    Uuid owner;  // its definition; null = the scene
+    const VoxelVolume* volume = nullptr; // valid until the World changes
+    glm::ivec3 origin{0};
+    uint32_t priority = 0; // the highest is seen where several have a voxel in the same cell (design v2.5 3.3)
+};
+// Lowest priority first: the loose voxels, then the groups in the order of the Scene panel, a group before
+// what is inside it. `openGroup` and everything in it come last.
+std::vector<PlacedVolume> placedVolumes(const World& world, Uuid openGroup = {});
+
+// The renderer supports one sun: the first enabled one in scene order. Shared by extract (to pick it) and
+// the editor (to tell the user which one it is).
+Entity renderedSun(const World& world); // entt::null if there is none
+
+// What the voxels of the project need on the GPU if everything is shown, in chunks.
+std::size_t mixedChunksInUse(const World& world);
 
 } // namespace vx

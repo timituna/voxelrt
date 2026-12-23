@@ -11,6 +11,7 @@
 #include "include/dda.glsl"
 #include "include/sky.glsl"
 #include "include/brdf.glsl"
+#include "include/transparency.glsl"
 #include "include/integrator.glsl"
 #include "include/tonemap.glsl"
 
@@ -22,6 +23,33 @@ Ray cameraRay(ivec2 pixel, ivec2 size) {
     return Ray(frame.camPos, normalize(frame.camForward + offset.x * frame.camRight + offset.y * frame.camUp));
 }
 
+// What the cursor points at (design v2 6.3): the user clicks what this very image shows.
+void reportPick(bool found, Hit hit) {
+    PickResult result = PickResult(ivec3(0), 0u, 0u, 0u);
+    if (found) {
+        const vec3 axes = abs(hit.normal);
+        const uint axis = axes.x > 0.5 ? 0u : axes.y > 0.5 ? 1u : 2u;
+        const uint up = hit.normal[axis] > 0.0 ? 1u : 0u;
+        result = PickResult(hit.cell, 2u * axis + up, hit.instance, 1u);
+    }
+    picks[frame.pickSlot] = result;
+}
+
+// Selected voxels shine through in orange, with a line around each while they are large enough on screen.
+vec3 highlight(vec3 radiance, Hit hit, float pixel) {
+    const vec3 inCell = fract(hit.position);
+    const vec3 border = min(inCell, 1.0 - inCell) + abs(hit.normal);
+    const float line = hit.t * pixel * 1.2;
+    const bool onLine = min(border.x, min(border.y, border.z)) < line;
+    const float lineStrength = mix(0.9, 0.42, smoothstep(0.06, 0.2, line)); // fades out with the distance
+    return mix(radiance, vec3(1.0, 0.36, 0.03), onLine ? lineStrength : 0.42);
+}
+
+// What is outside of the group that is being edited.
+vec3 dimmed(vec3 radiance) {
+    return mix(radiance, vec3(dot(radiance, vec3(0.2126, 0.7152, 0.0722))), 0.45) * 0.45;
+}
+
 void main() {
     const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
     const ivec2 size = imageSize(sceneImage);
@@ -29,7 +57,13 @@ void main() {
 
     uint rng = seedRng(uvec2(pixel));
     const Ray ray = cameraRay(pixel, size);
-    vec3 radiance = sampleRadiance(ray, rng);
+    bool found;
+    Hit first;
+    vec3 radiance = sampleRadiance(ray, rng, found, first);
+    if (uvec2(pixel) == frame.cursor) reportPick(found, first);
+    const uint flags = found ? instances[first.instance].flags : scene.dimSky * kDimmed;
+    if ((flags & kHighlighted) != 0u) radiance = highlight(radiance, first, 2.0 * frame.tanHalfFovY / float(size.y));
+    if ((flags & kDimmed) != 0u) radiance = dimmed(radiance);
 
     // Running average over the samples since the last reset.
     if (frame.resetAccum == 0u) {
@@ -42,10 +76,8 @@ void main() {
 #ifdef VX_DEBUG_PRINTF
     // --debug-printf: extend as needed while debugging; this variant is never used otherwise.
     if (pixel == size / 2 && frame.sampleIndex == 0u) {
-        Hit hit;
-        const bool found = traceScene(ray, frame.maxDistance, hit);
-        debugPrintfEXT("frame %u centre pixel: hit %d t %f material %u radiance %v3f", frame.frameIndex,
-                       int(found), found ? hit.t : -1.0, found ? hit.material : 0u, radiance);
+        debugPrintfEXT("frame %u centre pixel: hit %d t %f material %u radiance %v3f", frame.frameIndex, int(found),
+                       found ? first.t : -1.0, found ? first.material : 0u, radiance);
     }
 #endif
 }

@@ -25,10 +25,7 @@ Display::Display(gpu::Context& context, Window& window, VkSurfaceKHR surface, co
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
     io.ConfigWindowsMoveFromTitleBarOnly = true; // dragging in the viewport must not move the window
-    if (char* directory = desc.persistLayout ? SDL_GetPrefPath("", "voxel-app") : nullptr) {
-        layoutFile_ = std::string(directory) + "imgui.ini";
-        SDL_free(directory);
-    }
+    layoutFile_ = desc.layoutFile;
     io.IniFilename = layoutFile_.empty() ? nullptr : layoutFile_.c_str();
 
     ImGui::StyleColorsDark();
@@ -68,7 +65,8 @@ Display::~Display() {
 
 ImTextureID Display::setSceneImage(VkImageView view) {
     if (sceneTexture_) ImGui_ImplVulkan_RemoveTexture(sceneTexture_);
-    sceneTexture_ = ImGui_ImplVulkan_AddTexture(view, VK_IMAGE_LAYOUT_GENERAL);
+    sceneTexture_ = view ? ImGui_ImplVulkan_AddTexture(view, VK_IMAGE_LAYOUT_GENERAL) : VK_NULL_HANDLE;
+    if (!sceneTexture_) return ImTextureID_Invalid;
     return static_cast<ImTextureID>(reinterpret_cast<uintptr_t>(sceneTexture_));
 }
 

@@ -1,17 +1,21 @@
 # voxel-app
 
-A voxel ray tracer and editor for Linux. A Vulkan 1.3 compute shader traces a voxel volume of up to
-1024³ cells, an entity–component world (EnTT) describes the scene, and a docked Dear ImGui interface
-edits it live.
+A voxel scene editor for Linux with a ray-traced view. You draw voxels with the mouse, group them into
+objects, give them materials such as metal, light or glass, and save the scene as a project. The image is
+traced by a Vulkan 1.3 compute shader while you work.
 
-![The editor with the default 512³ scene](docs/screenshot.jpg)
+![A village in the editor. The wall was just drawn and grouped; the arrows move it](docs/screenshot.jpg)
 
-This is **v1** of [the design document](docs/design.md): the renderer and editing by fields. Saving
-scenes, undo and mouse picking come in v2. Choices the design left open, and known limits, are in
-[docs/v1-notes.md](docs/v1-notes.md).
+- **Projects** in ordinary folders, with undo for every change, automatic copies, and recovery after a crash
+- **Drawing anywhere** in one large voxel grid: place, erase, paint, fill boxes
+- **Groups** made from any voxels you select, to move, copy, nest, open and take apart again. Linked copies change
+  together
+- **Materials** shared by the whole project: colour, roughness, metal, emission and tinted glass that casts
+  coloured shadows
+- **Import** of MagicaVoxel `.vox` files
 
 - [Install and build](#install-and-build): [Fedora 45](#fedora-45), [Ubuntu 24.04](#ubuntu-2404)
-- [Using it](#using-it)
+- [Using it](#using-it): [first steps](#first-steps), [tools](#tools-in-the-viewport), [projects](#projects), [command line](#command-line)
 - [Developing](#developing)
 - [Troubleshooting](#troubleshooting)
 
@@ -108,7 +112,22 @@ expected one. The last line should be `Self-test passed`.
 ```
 
 There is nothing to install system-wide. To move the app, copy the whole `build/release/bin` folder: the
-program loads its shader from the `shaders` folder next to it. To uninstall, delete the clone.
+program loads its shader from the `shaders` folder next to it. To uninstall, delete the clone, and
+`~/.local/share/voxel-app` with your settings. Your projects are wherever you created them.
+
+**Updating later.** In the `voxelrt` folder, get the new source and compile it again:
+
+```bash
+git pull
+```
+
+```bash
+cmake --preset release
+```
+
+```bash
+cmake --build --preset release
+```
 
 <details>
 <summary>What the packages are for</summary>
@@ -131,33 +150,145 @@ Xvfb for the window tests. CI uses the same script on both distributions.
 
 ## Using it
 
-| Do this | How |
+### First steps
+
+1. Start the app. The launcher opens. Enter a name under **New project** and choose **Create project**.
+   You get a piece of ground, a sun, a camera and some materials.
+2. **Look around:** hold the right mouse button on the image and move the mouse. **Fly** with `W` `A` `S`
+   `D`, and `Q` / `E` for down / up.
+3. **Draw:** choose a material in the **Materials** panel, then **Box fill** above the image. Drag a rectangle on
+   the ground, release the button, move the mouse up to set the height, and click. Try **Place** and **Erase**, too.
+4. **Group it:** choose **Box select** and do the same around what you built. What is in the box turns orange. Press
+   `Ctrl+G`: now it is one object.
+5. **Move it:** drag the arrows. `Ctrl+D` makes a copy, and `Ctrl+Shift+D` one that is *linked*: a change to one of
+   them changes both.
+6. Save with `Ctrl+S`.
+
+### Loose voxels and groups
+
+Voxels that you draw are **loose** at first. They belong to no group, like the ground of a new project. Draw as
+much as you like and group things later, or never.
+
+A **group** is an object: it can be moved, copied, hidden, renamed, and put into another group. A closed group is
+protected: *Erase* and *Paint* do not change it. A group also does not harm what it touches: move it away, and the
+voxels below it are still there. Where groups overlap, you see the one that comes later in the **Scene** panel; drag
+entries there to change the order.
+
+| To do this | Do that |
 |---|---|
-| Look around | Hold the right mouse button on the image and drag |
-| Move | `W` `A` `S` `D`, `Q` / `E` for down / up, `Shift` for four times the speed |
-| Change the speed | Drag the *speed* field above the image, or double-click it to type |
-| Select an entity | Click it in the **Scene** panel |
-| Add an entity | **Add** in the Scene panel, or right-click an entity to add a child |
-| Rename, delete | `F2`, `Delete`, or the right-click menu |
-| Change the parent | Drag an entity onto another one |
-| Hide an entity | Clear its checkbox |
-| Edit components | **Inspector**: drag a number, or double-click it to type |
-| Edit voxels | **Voxel Editor**: enter x, y, z, choose a material, then **Place** or **Delete** |
-| Resize the voxel model | **Voxel Editor**, *Model size* |
-| Change the render resolution | The list above the image: 720p, 1080p or *Match viewport* |
-| Restore the panels | **View → Reset layout** |
-| Quit | `Esc`, or close the window |
+| Make a group | Select something, then `Ctrl+G`. A group can contain voxels, lights, cameras and other groups |
+| Change what is in a group | Double-click it with **Select**: it is **open**. What you draw now belongs to it, and everything else is dimmed and protected. `Esc`, or a double-click outside, closes it |
+| See where you are | The path above the image, such as `Scene > House > Door`. Click a part of it to go back there |
+| Add something to a group | Select it, choose **Add to group...**, then click the group. Or drag it onto the group in the **Scene** panel |
+| Take something out of a group | Open the group, select it, `Ctrl+Shift+G` |
+| Take a group apart | Select it, `Ctrl+Shift+G` |
+| Copy a group | `Ctrl+D` for an independent copy, `Ctrl+Shift+D` for a **linked** one. **Make independent** in the Inspector separates a linked copy from the others |
+| Use a group many times | Drag it from the **Blueprints** panel into the image. That panel lists all groups with linked copies, and those that you save there |
 
-The image refines while nothing changes: each frame adds one sample per pixel.
+**Moving voxels.** Selected voxels *float* while you move them: they do no harm on the way, and you can move them as
+often as you like. They replace what is in their place when you deselect them or choose another tool.
 
-Without a window, for example on a server:
+### Tools in the viewport
+
+Buttons above the image, or the number keys.
+
+| Key | Tool | What it does |
+|---|---|---|
+| `1` | Select | Click a group, a loose voxel or the icon of a light or camera. Drag the arrows to move what is selected, by whole voxels |
+| `2` | Place | Adds voxels of the active material: on whatever you point at, or on the floor where nothing is. A drag stays in one layer |
+| `3` | Erase | Removes voxels, also one layer per drag |
+| `4` | Paint | Changes the material of voxels and follows the surface |
+| `5` | Pick | Makes the material of the clicked voxel the active one |
+| `6` | Box fill | Fills the empty places in a box |
+| `7` | Box erase | Removes the voxels in a box |
+| `8` | Box select | Selects the voxels in a box, and the groups that are completely inside |
+| `9` | Brush select | Selects the voxels that you paint over |
+| `0` | Connected | Selects the clicked voxel with everything that touches it, if you like only of the same material |
+
+**Boxes:** drag a rectangle on any surface, release the button, move the mouse to set the height or depth, and click.
+The mouse wheel sets the depth, too. `Esc` cancels.
+
+**Selecting:** `Shift` adds to the selection. `Alt` or `Ctrl` removes from it; many desktops keep `Alt`+click for
+themselves.
+
+### Shortcuts
+
+| Keys | Action |
+|---|---|
+| Right mouse button | Look around; `W` `A` `S` `D` `Q` `E` to fly, `Shift` for four times the speed |
+| `Ctrl+Z`, `Ctrl+Shift+Z` or `Ctrl+Y` | Undo, redo |
+| `Ctrl+S` | Save |
+| `Ctrl+G`, `Ctrl+Shift+G` | Group, ungroup (or take out of the open group) |
+| `Ctrl+A` | Select all loose voxels, or all of the open group |
+| `Ctrl+D`, `Ctrl+Shift+D` | Duplicate, duplicate linked |
+| `Delete`, `F2` | Delete, rename |
+| `Esc` | One step back: cancel a box, close the group, deselect, go back to Select |
+| `Ctrl+Q` | Quit |
+
+### Panels
+
+- **Scene:** everything in the scene. Where groups overlap, the lower one in this list is seen. Drag entries to change
+  the order or to put them into a group. The checkbox hides an entry with everything in it.
+- **Inspector:** what is selected. Drag a number, or double-click it to type.
+- **Materials:** editing one changes every voxel that has it. *Make unique* gives the selected voxels or the
+  selected group a copy. Deleting one gives its voxels the *Default* material. For glass, raise *Transmission*;
+  *Tint distance* is the thickness, in voxels, at which the glass has its full colour.
+- **Blueprints:** groups to use again. Drag one into the image to place a linked copy.
+- **Voxels:** what new voxels belong to, which materials are in there, and editing by coordinates.
+- **Settings:** render resolution, reflections and other graphics options. They belong to you, not to the
+  project, and are remembered.
+- **Stats:** frame rate, GPU times and memory.
+
+**View → Reset layout** puts the panels back.
+
+Everything is measured in voxels. How large one voxel is in metres is a single number per project, in
+**File → Project settings...**; it can be changed at any time without changing the scene.
+
+**The sun** has a direction and no position. Select it and turn the rings in the middle of the scene, or set
+*Direction* and *Height* in the Inspector. The arrow shows where the light comes from.
+
+**In the background** the app saves power: a minimized window draws nothing at all, and one without the focus
+about ten pictures per second.
+
+### Projects
+
+A project is a folder. Copy, rename or move the folder as a whole; use **Locate...** in the launcher if a
+project in the list has moved.
+
+- **Unsaved work is safe.** Every three minutes the app writes a copy to `.recovery/` inside the project. If
+  the program or the computer stops, the launcher offers that copy the next time you open the project. If a
+  save fails, for example because the disk is full, the previous save is untouched.
+- **MagicaVoxel:** **File → Import .vox...** adds a scene to the open project, as one undo step. Each object
+  becomes a group. There is no export.
+- **Limits:** the world has 8192 × 8192 voxels and is 2048 high; the editor shows its end when you come near. A project
+  can have 4096 materials. The nearest 4096 groups are drawn; the Stats panel tells you when some are left out.
+- **Older projects** open as before. The first save converts them, and versions before 0.4 cannot open them afterwards.
+  The old files are kept in the project's folder, in `backup of version 1` or `backup of version 2`. Delete that when
+  you no longer need it. In projects from version 0.2, the ground is a group: select it and press `Ctrl+Shift+G` to draw
+  on it freely.
+- With git, put `.recovery/` into the project's `.gitignore`.
+
+### Command line
 
 ```bash
-./build/release/bin/voxel-app --headless image.png --size 1080p --samples 64
+./build/release/bin/voxel-app --project ~/voxels/village
 ```
 
-`--help` lists all options. The most useful are `--size 720p|1080p|WxH|viewport`,
-`--device <number or name>`, `--vsync off` and `--reflections`.
+| Option | Effect |
+|---|---|
+| `--project FOLDER` | Opens this project instead of the launcher |
+| `--scene NAME` | A built-in scene to try things: `default` (a landscape 512 voxels wide), `test`, `models` (19 groups on some ground), `glass` or `village` (500 groups on 1024 × 1024 voxels) |
+| `--headless FILE.png` | Renders an image without a window, for example on a server |
+| `--size 720p`, `1080p`, `WxH` or `viewport` | Render resolution, for this run only |
+| `--samples N` | Headless: how many samples per pixel |
+| `--reflections` | Glossy reflections, for this run only |
+| `--device N` or `NAME` | Chooses a GPU. `--self-test` lists them |
+
+`--help` lists the rest. For example, a finished picture of a project:
+
+```bash
+./build/release/bin/voxel-app --project ~/voxels/village --headless village.png --size 1080p --samples 64 --reflections
+```
 
 ## Developing
 
@@ -209,17 +340,24 @@ design 4.2 and checked by the `rules` test.
 
 | Folder | Contents |
 |---|---|
-| `src/core` | World, components, commands, voxel models, systems. No Vulkan, no GUI |
+| `src/core` | World, components, assets, commands, undo, systems. No Vulkan, no GUI |
 | `src/gpu` | Vulkan device, memory, frames in flight, swapchain, timers |
-| `src/render` | Extracts the scene from the world, uploads it and dispatches the tracer |
-| `src/present` | Window and drawing the GUI to it (SDL3, ImGui backends) |
-| `src/editor` | Panels. They read the world and return commands, and never change it themselves |
-| `src/io` | PNG files |
-| `src/app` | `main.cpp` with the frame loop, options, headless mode, built-in scenes |
+| `src/render` | Extracts the scene from the world, uploads it, dispatches the tracer and answers what is under a pixel |
+| `src/present` | Window, file dialogs and drawing the GUI (SDL3, ImGui backends) |
+| `src/editor` | Launcher, panels and tools. They read the world and return commands, and never change it themselves |
+| `src/io` | Project, settings and image files, `.vox` import |
+| `src/app` | The frame loop, the open project, options, headless mode, built-in scenes |
 | `shaders` | `trace.comp` and what it includes |
-| `tests` | Test program and golden images |
+| `tests` | Test program, golden images, and a sample project of every file version |
 
-More: [design document](docs/design.md), [v1 notes](docs/v1-notes.md), [performance](docs/perf.md).
+**Versions** follow [Semantic Versioning](https://semver.org). As long as the first number is 0, a new second number can
+also mean an incompatible change, such as a new version of the project files:
+[ADR-0037](docs/adr/0037-semantic-versioning.md).
+
+More: the design in three parts, [the renderer](docs/design.md), [the scene editor](docs/design-v2.md) and
+[free drawing and groups](docs/design-v2.5.md). Where they differ, the later one wins. What was decided on the way is in
+the notes to each part ([1](docs/v1-notes.md), [2](docs/v2-notes.md), [3](docs/v2.5-notes.md)) and in the
+[decision records](docs/adr). Measurements are in [performance](docs/perf.md).
 
 ## Troubleshooting
 
@@ -241,5 +379,15 @@ them with a number; choose one with `--device 1` or `--device nvidia`.
 
 **`VK_LAYER_KHRONOS_validation is not installed`.** Install `vulkan-validation-layers` (Fedora) or
 `vulkan-validationlayers` (Ubuntu). The app works without it but does not check itself.
+
+**"This desktop offers no file dialog" after *Browse...*.** Type the path instead. Usual desktops have a
+dialog; in a minimal one, install `zenity`.
+
+**A project opens with a list of problems.** Files were missing or damaged. The rest of the project is there. Groups
+that lost their place because of the damage are in the **Blueprints** panel. Saving keeps the damaged files and deletes
+no group. Restore the files from a backup and open the project again.
+
+**The picture is slow with glass or reflections.** Both cost extra rays. In the **Settings** panel, choose
+720p, turn reflections off, or lower *Max transparent surfaces*.
 
 **`no display available`.** There is no desktop session, for example over SSH. Use `--headless`.

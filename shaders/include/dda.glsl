@@ -1,13 +1,44 @@
-// Voxel traversal (Amanatides & Woo 1987) with a coarse occupancy skip: one byte per 8^3 brick says
-// whether the brick contains anything, so empty space is crossed a brick at a time.
+// Voxel traversal (Amanatides & Woo 1987) in four steps: empty regions, chunks and bricks are crossed as one, and
+// only bricks that contain something cell by cell.
 #ifndef VX_DDA_GLSL
 #define VX_DDA_GLSL
 
 struct GridHit {
     float t;
     uint material;
-    vec3 normal;   // axis-aligned, in grid space
+    ivec3 cell;    // of the world
+    vec3 normal;   // axis-aligned
 };
+
+// Where a ray that starts inside a transparent material leaves it (design v2 7.1).
+struct Leave {
+    float t;
+    vec3 normal;   // outwards
+};
+
+// What every volume needs to know about a ray.
+struct GridRay {
+    vec3 origin, dir;   // dir without zeros
+    vec3 inv;           // 1 / dir
+    ivec3 forward;      // 1 where the ray goes up the axis
+};
+GridRay gridRay(Ray ray) {
+    GridRay r;
+    r.origin = ray.origin;
+    r.dir = vec3(abs(ray.dir.x) < 1e-20 ? 1e-20 : ray.dir.x,
+                 abs(ray.dir.y) < 1e-20 ? 1e-20 : ray.dir.y,
+                 abs(ray.dir.z) < 1e-20 ? 1e-20 : ray.dir.z);
+    r.inv = 1.0 / r.dir;
+    r.forward = ivec3(greaterThan(r.dir, vec3(0.0)));
+    return r;
+}
+
+// Does a voxel stop a ray that travels through `medium`? Voxels of the same material are one solid.
+bool isSurface(uint material, uint medium) {
+    if (!TRANSPARENCY || medium == kAir) return true;
+    if (medium == kIgnoreTransparent) return transmissionOf(materials[material]) == 0.0;
+    return material != medium;
+}
 
 // One-hot mask of the smallest component (exactly one axis, also on ties).
 vec3 minAxis(vec3 v) {
@@ -15,109 +46,171 @@ vec3 minAxis(vec3 v) {
     return v.y < v.z ? vec3(0, 1, 0) : vec3(0, 0, 1);
 }
 
-// Walks the ray o + t*d through a grid of unit cells spanning [0, dims). `d` need not be normalized,
-// and t keeps the caller's units. Distances are always computed from the ray origin, never summed up,
-// so there is no drift. Returns false if nothing is hit in [0, tMax] or maxSteps runs out.
-bool traceGrid(vec3 o, vec3 d, ivec3 dims, float tMax, uint maxSteps, out GridHit hit) {
-    const vec3 safe = vec3(abs(d.x) < 1e-20 ? 1e-20 : d.x,
-                           abs(d.y) < 1e-20 ? 1e-20 : d.y,
-                           abs(d.z) < 1e-20 ? 1e-20 : d.z);
-    const vec3 inv = 1.0 / safe;
-    const vec3 lo = -o * inv;
-    const vec3 hi = (vec3(dims) - o) * inv;
+// Walks a ray through the cells of one volume, which lie in the box of `node`. Returns false if nothing is hit
+// in [0, tMax] or maxSteps runs out. Distances are always computed from the ray origin and the cells of the
+// world, never summed up: there is no drift, and faces in the same place have exactly the same distance in
+// every volume.
+// `leave` is set if the ray starts in this volume, inside the medium; otherwise leave.t is 0.
+bool traceVolume(Node node, GridRay ray, float tMax, uint medium, out GridHit hit, out Leave leave) {
+    leave = Leave(0.0, vec3(0.0));
+    const vec3 lo = (node.lo - ray.origin) * ray.inv;
+    const vec3 hi = (node.hi - ray.origin) * ray.inv;
     const vec3 near = min(lo, hi);
     const vec3 far = max(lo, hi);
     const float tBox = max(near.x, max(near.y, near.z));
-    const float tExit = min(tMax, min(far.x, min(far.y, far.z)));
+    const float tExit = min(far.x, min(far.y, far.z));
     float t = max(tBox, 0.0);
-    if (t >= tExit) return false;
+    if (t >= tExit || t > tMax) return false;
 
-    const ivec3 forward = ivec3(greaterThan(safe, vec3(0.0)));   // 1 where the ray goes up the axis
-    const ivec3 stepDir = forward * 2 - 1;
+    const ivec3 boxLo = ivec3(node.lo), boxHi = ivec3(node.hi);
+    const ivec3 origin = ivec3(instances[node.instance].worldFromLocal[3].xyz);
+    const ivec3 regionMin = instances[node.instance].regionMin;
+    const uvec3 regionDims = instances[node.instance].regionDims;
+    const uint directory = instances[node.instance].directory;
+    const ivec3 stepDir = ray.forward * 2 - 1;
 
     // The axis we last crossed: the entry face, or the dominant direction when starting inside.
-    vec3 axis = tBox > 0.0 ? minAxis(-near) : minAxis(-abs(safe));
-    ivec3 cell = clamp(ivec3(floor(o + safe * t)), ivec3(0), dims - 1);
+    vec3 axis = tBox > 0.0 ? minAxis(-near) : minAxis(-abs(ray.dir));
+    ivec3 cell = clamp(ivec3(floor(ray.origin + ray.dir * t)), boxLo, boxHi - 1); // of the world
     if (tBox > 0.0) {
-        const ivec3 entry = (1 - forward) * (dims - 1);
+        const ivec3 entry = mix(boxHi - 1, boxLo, equal(ray.forward, ivec3(1)));
         cell = ivec3(mix(vec3(cell), vec3(entry), axis));
     }
 
-    ivec3 brick = ivec3(-1);
-    bool occupied = false;
-    for (uint i = 0u; i < maxSteps; ++i) {
-        const ivec3 here = cell / int(kBrick);
-        if (here != brick) {
-            brick = here;
-            occupied = texelFetch(voxelOccupancy, brick, 0).r != 0u;
+    ivec3 chunk = ivec3(0x7FFFFFFF);
+    uint page = 0u;               // of the region, see VolumeInstance
+    uint stored = 0u;             // the entry of the chunk
+    uvec2 bricks = uvec2(0u);
+    bool inMedium = TRANSPARENCY && medium < kIgnoreTransparent && tBox <= 0.0;
+    for (uint i = 0u; i < scene.maxSteps; ++i) {
+        const ivec3 local = cell - origin;
+        const ivec3 here = local >> 5;
+        if (here != chunk) {
+            chunk = here;
+            const uvec3 r = uvec3((here >> 3) - regionMin);
+            page = chunkTable[directory + r.x + regionDims.x * (r.y + regionDims.y * r.z)];
+            const uvec3 c = uvec3(here) & 7u;
+            stored = page == 0u ? 0u : chunkTable[page + c.x + 8u * (c.y + 8u * c.z)];
+            if (stored != 0u && (stored & kUniform) == 0u) bricks = chunkBricks[stored - 1u];
         }
-
-        if (occupied) {
-            const uint material = texelFetch(voxelCells, cell, 0).r;
-            if (material != 0u) {
-                hit.t = t;
-                hit.material = material;
-                hit.normal = -axis * vec3(stepDir);
-                return true;
+        // The block around the cell in which all cells are the same: the whole region or chunk, an empty brick, or
+        // just the cell.
+        int size = page == 0u ? int(kRegion * kChunk) : int(kChunk);
+        uint material = 0u;
+        if ((stored & kUniform) != 0u) {
+            material = stored & 0xFFFFu;
+        } else if (stored != 0u) {
+            const uvec3 b = uvec3(local >> 3) & 3u;
+            const uint brick = b.x + 4u * (b.y + 4u * b.z);
+            size = int(kBrick);
+            if (((brick < 32u ? bricks.x >> brick : bricks.y >> (brick - 32u)) & 1u) != 0u) {
+                const uvec3 p = uvec3(local) & 7u;
+                const uint at = brick * 512u + p.x + 8u * (p.y + 8u * p.z);
+                material = (chunkCells[(stored - 1u) * 16384u + (at >> 1)] >> ((at & 1u) * 16u)) & 0xFFFFu;
+                size = 1;
             }
-            const vec3 tNext = (vec3(cell + forward) - o) * inv;
+        }
+        const bool stops = material != 0u && isSurface(material, medium);
+        if (inMedium && (material == 0u || stops)) {
+            leave = Leave(t, axis * vec3(stepDir));
+            inMedium = false;
+        }
+        if (stops) {
+            hit.t = t;
+            hit.material = material;
+            hit.cell = cell;
+            hit.normal = -axis * vec3(stepDir);
+            return true;
+        }
+        if (size == 1) {
+            const vec3 tNext = (vec3(cell + ray.forward) - ray.origin) * ray.inv;
             axis = minAxis(tNext);
             t = dot(tNext, axis);
             cell += ivec3(axis) * stepDir;
         } else {
-            // Leave the whole brick through its nearest far face.
-            const ivec3 base = brick * int(kBrick);
-            const vec3 tNext = (vec3(base + forward * int(kBrick)) - o) * inv;
+            // Leave the whole block through its nearest far face.
+            const ivec3 base = cell - (local & (size - 1));
+            const vec3 tNext = (vec3(base + ray.forward * size) - ray.origin) * ray.inv;
             axis = minAxis(tNext);
             t = dot(tNext, axis);
-            const ivec3 inside = clamp(ivec3(floor(o + safe * t)), base, base + int(kBrick) - 1);
-            const ivec3 beyond = base + forward * (int(kBrick) + 1) - 1;   // first cell of the next brick
+            const ivec3 inside = clamp(ivec3(floor(ray.origin + ray.dir * t)), base, base + size - 1);
+            const ivec3 beyond = base + ray.forward * (size + 1) - 1;   // first cell of the next block
             cell = ivec3(mix(vec3(inside), vec3(beyond), axis));
         }
-        if (t >= tExit || any(lessThan(cell, ivec3(0))) || any(greaterThanEqual(cell, dims))) return false;
+        if (t > tMax || any(lessThan(cell, boxLo)) || any(greaterThanEqual(cell, boxHi))) break;
     }
+    if (inMedium) leave = Leave(min(t, min(tMax, tExit)), axis * vec3(stepDir));
     return false;
 }
 
-bool traceModel(uint index, Ray ray, float tMax, out GridHit hit) {
-    // The direction is not renormalized, so t stays a world-space distance under any model scale.
-    const float toCells = 1.0 / models[index].cellSize;
-    const vec3 o = (models[index].localFromWorld * vec4(ray.origin, 1.0)).xyz * toCells;
-    const vec3 d = (models[index].localFromWorld * vec4(ray.dir, 0.0)).xyz * toCells;
-    return traceGrid(o, d, ivec3(models[index].dims), tMax, scene.maxSteps, hit);
+// Is there anything in this part of the tree, nearer than tMax?
+bool reaches(Node node, GridRay ray, float tMax) {
+    const vec3 a = (node.lo - ray.origin) * ray.inv;
+    const vec3 b = (node.hi - ray.origin) * ray.inv;
+    const vec3 near = min(a, b);
+    const vec3 far = max(a, b);
+    return max(max(near.x, max(near.y, near.z)), 0.0) <= min(tMax, min(far.x, min(far.y, far.z)));
 }
 
-// Nearest hit over all models. v1 has one; v2 only makes modelCount larger.
-bool traceScene(Ray ray, float tMax, out Hit hit) {
-    bool found = false;
-    vec3 gridNormal = vec3(0.0);
-    hit.t = tMax;
-    for (uint m = 0u; m < scene.modelCount; ++m) {
-        GridHit candidate;
-        if (!traceModel(m, ray, hit.t, candidate)) continue;
-        found = true;
-        hit.t = candidate.t;
-        hit.model = m;
-        hit.material = candidate.material;
-        gridNormal = candidate.normal;
-    }
-    if (!found) return false;
+// Far enough from a surface to be on the right side of it, whatever the rounding.
+float surfaceBias(vec3 a, vec3 b) {
+    const vec3 magnitude = abs(a) + abs(b);
+    return 2e-3 + 1e-6 * (magnitude.x + magnitude.y + magnitude.z);
+}
 
-    const vec3 worldNormal = (models[hit.model].worldFromLocal * vec4(gridNormal, 0.0)).xyz;
-    const float scale = length(worldNormal);   // uniform scale: the length of any transformed unit axis
-    hit.normal = worldNormal / scale;
-    hit.cellWorld = scale * models[hit.model].cellSize;
+// Nearest hit over all volumes. Where several have a voxel in the same cell, the highest priority is seen.
+bool traceScene(Ray ray, float tMax, uint medium, out Hit hit, out Leave leave) {
+    const GridRay r = gridRay(ray);
+    hit.t = tMax;
+    hit.instance = kNone;
+    hit.medium = medium;
+    leave = Leave(0.0, vec3(0.0));
+    uint priority = 0u;
+    for (uint n = 0u; n < scene.nodeCount;) {
+        const Node node = nodes[n];
+        if (!reaches(node, r, hit.t)) {
+            n = node.next;
+            continue;
+        }
+        ++n;
+        if (node.instance == kNone) continue;
+        GridHit candidate;
+        Leave end;
+        const bool isHit = traceVolume(node, r, hit.t, medium, candidate, end);
+        if (TRANSPARENCY && end.t > leave.t) leave = end;
+        if (!isHit) continue;
+        const uint candidatePriority = instances[node.instance].priority;
+        if (candidate.t == hit.t && hit.instance != kNone && candidatePriority < priority) continue;
+        priority = candidatePriority;
+        hit.t = candidate.t;
+        hit.instance = node.instance;
+        hit.material = candidate.material;
+        hit.cell = candidate.cell;
+        hit.normal = candidate.normal;
+    }
+    if (hit.instance == kNone) return false;
+
     hit.position = ray.origin + hit.t * ray.dir;
-    const vec3 magnitude = abs(hit.position) + abs(ray.origin);
-    const float bias = 2e-3 * hit.cellWorld + 1e-6 * (magnitude.x + magnitude.y + magnitude.z);
-    hit.rayOrigin = hit.position + hit.normal * bias;
+    hit.rayOrigin = hit.position + hit.normal * surfaceBias(hit.position, ray.origin);
     return true;
+}
+bool traceScene(Ray ray, float tMax, uint medium, out Hit hit) {
+    Leave leave;
+    return traceScene(ray, tMax, medium, hit, leave);
 }
 
 bool isOccluded(Ray ray, float tMax) {
-    for (uint m = 0u; m < scene.modelCount; ++m) {
+    const GridRay r = gridRay(ray);
+    for (uint n = 0u; n < scene.nodeCount;) {
+        const Node node = nodes[n];
+        if (!reaches(node, r, tMax)) {
+            n = node.next;
+            continue;
+        }
+        ++n;
         GridHit hit;
-        if (traceModel(m, ray, tMax, hit)) return true;
+        Leave leave;
+        if (node.instance != kNone && traceVolume(node, r, tMax, kAir, hit, leave)) return true;
     }
     return false;
 }

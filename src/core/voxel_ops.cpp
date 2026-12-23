@@ -3,180 +3,179 @@
 #include <algorithm>
 #include <bit>
 #include <cassert>
-#include <cstring>
+#include <utility>
 
 namespace vx {
 namespace {
 
 using gpu::kBrick;
-using gpu::kEditChunk;
+using gpu::kChunk;
 
-bool isBrickOccupied(const VoxelModel& m, glm::uvec3 brick) {
-    const glm::uvec3 base = brick * kBrick;
-    for (uint32_t z = 0; z < kBrick; ++z) {
-        for (uint32_t y = 0; y < kBrick; ++y) {
-            static_assert(kBrick == sizeof(uint64_t)); // one row of a brick is one 64-bit word
-            uint64_t row = 0;
-            std::memcpy(&row, &m.cells[cellIndex(m, base.x, base.y + y, base.z + z)], sizeof(row));
-            if (row != 0) return true;
-        }
-    }
-    return false;
+void sortUnique(std::vector<ChunkCoord>& chunks) {
+    std::sort(chunks.begin(), chunks.end());
+    chunks.erase(std::unique(chunks.begin(), chunks.end()), chunks.end());
 }
 
-template <class T> void sortUnique(std::vector<T>& items) {
-    std::sort(items.begin(), items.end());
-    items.erase(std::unique(items.begin(), items.end()), items.end());
+void count(VoxelVolume& v, const Chunk& chunk, bool add) {
+    forEachStretch(chunk, [&](uint32_t, uint32_t length, MaterialNumber material) {
+        if (material == kAir) return;
+        if (add) {
+            v.usage[material] += length;
+            return;
+        }
+        const auto entry = v.usage.find(material);
+        entry->second -= length;
+        if (entry->second == 0) v.usage.erase(entry);
+    });
 }
 
-// Collects the bricks and chunks touched by a batch, then refreshes the derived data once per item.
-class TouchedCells {
-public:
-    void add(uint32_t x, uint32_t y, uint32_t z) {
-        const ChunkCoord brick{x / kBrick, y / kBrick, z / kBrick};
-        if (bricks_.empty() || bricks_.back() != brick) bricks_.push_back(brick);
-    }
-
-    void refresh(VoxelModel& m) {
-        sortUnique(bricks_);
-        constexpr uint32_t kBricksPerChunk = kEditChunk / kBrick;
-        for (const ChunkCoord& b : bricks_) {
-            m.occupancy[brickIndex(m, b.x, b.y, b.z)] = isBrickOccupied(m, {b.x, b.y, b.z}) ? 1 : 0;
-            m.dirtyChunks.push_back({b.x / kBricksPerChunk, b.y / kBricksPerChunk, b.z / kBricksPerChunk});
-        }
-        sortUnique(m.dirtyChunks);
-    }
-
-private:
-    std::vector<ChunkCoord> bricks_; // in units of kBrick here
-};
-
-void reallocate(VoxelModel& m, glm::uvec3 capacity) {
-    VoxelModel grown;
-    grown.capacity = capacity;
-    grown.cells.assign(std::size_t(capacity.x) * capacity.y * capacity.z, 0);
-    for (uint32_t z = 0; z < m.dims.z; ++z) {
-        for (uint32_t y = 0; y < m.dims.y; ++y) {
-            std::memcpy(&grown.cells[cellIndex(grown, 0, y, z)], &m.cells[cellIndex(m, 0, y, z)], m.dims.x);
-        }
-    }
-    m.capacity = capacity;
-    m.cells = std::move(grown.cells);
-    rebuildOccupancy(m);
-}
-
-// Clears [x0, x1) of one row and records its solid cells as runs.
-void cutRow(VoxelModel& m, uint32_t x0, uint32_t x1, uint32_t y, uint32_t z, std::vector<VoxelRun>& runs,
-            TouchedCells& touched) {
-    for (uint32_t x = x0; x < x1;) {
-        if (x % kBrick == 0 && m.occupancy[brickIndex(m, x / kBrick, y / kBrick, z / kBrick)] == 0) {
-            x += kBrick;
-            continue;
-        }
-        const uint8_t material = cellAt(m, x, y, z);
-        if (material == 0) {
-            ++x;
-            continue;
-        }
-        const uint32_t start = x;
-        while (x < x1 && cellAt(m, x, y, z) == material) {
-            m.cells[cellIndex(m, x, y, z)] = 0;
-            touched.add(x, y, z);
-            ++x;
-        }
-        runs.push_back({uint16_t(start), uint16_t(y), uint16_t(z), uint16_t(x - start), material});
-    }
+void markDirty(VoxelVolume& v, ChunkCoord coord) {
+    const auto at = std::lower_bound(v.dirtyChunks.begin(), v.dirtyChunks.end(), coord);
+    if (at == v.dirtyChunks.end() || *at != coord) v.dirtyChunks.insert(at, coord);
 }
 
 } // namespace
 
-glm::uvec3 capacityFor(glm::uvec3 dims) {
-    return {std::max(kEditChunk, std::bit_ceil(dims.x)), std::max(kEditChunk, std::bit_ceil(dims.y)),
-            std::max(kEditChunk, std::bit_ceil(dims.z))};
+std::optional<CellBox> solidBounds(const VoxelVolume& v) {
+    std::optional<CellBox> all;
+    for (const auto& [coord, chunk] : v.chunks) {
+        const CellBox box{firstCell(coord) + glm::ivec3(chunk.lo), firstCell(coord) + glm::ivec3(chunk.hi)};
+        all = all ? together(*all, box) : box;
+    }
+    return all;
 }
 
-VoxelModel makeVoxelModel(glm::uvec3 dims, float cellSize) {
-    assert(dims.x > 0 && dims.y > 0 && dims.z > 0);
-    VoxelModel m;
-    m.dims = dims;
-    m.capacity = capacityFor(dims);
-    m.cellSize = cellSize;
-    const glm::uvec3 bricks = m.capacity / kBrick;
-    m.cells.assign(std::size_t(m.capacity.x) * m.capacity.y * m.capacity.z, 0);
-    m.occupancy.assign(std::size_t(bricks.x) * bricks.y * bricks.z, 0);
-    return m;
+// ---- chunks -------------------------------------------------------------------------------------
+
+MaterialNumber* writableCells(Chunk& chunk) {
+    if (chunk.cells.empty()) chunk.cells.assign(kChunkCells, chunk.uniform);
+    return chunk.cells.data();
 }
 
-void rebuildOccupancy(VoxelModel& m) {
-    const glm::uvec3 bricks = m.capacity / kBrick;
-    m.occupancy.resize(std::size_t(bricks.x) * bricks.y * bricks.z);
-    for (uint32_t z = 0; z < bricks.z; ++z) {
-        for (uint32_t y = 0; y < bricks.y; ++y) {
-            for (uint32_t x = 0; x < bricks.x; ++x) {
-                m.occupancy[brickIndex(m, x, y, z)] = isBrickOccupied(m, {x, y, z}) ? 1 : 0;
+void settle(Chunk& chunk) {
+    if (!chunk.cells.empty() && std::all_of(chunk.cells.begin(), chunk.cells.end(), [&](MaterialNumber m) { return m == chunk.cells[0]; })) {
+        chunk.uniform = chunk.cells[0];
+        chunk.cells = {};
+    }
+    if (chunk.cells.empty()) {
+        const bool isSolid = chunk.uniform != kAir;
+        chunk.occupancy = isSolid ? ~uint64_t(0) : 0;
+        chunk.filled = isSolid ? kChunkCells : 0;
+        chunk.lo = glm::u8vec3(0);
+        chunk.hi = glm::u8vec3(isSolid ? kChunk : 0u);
+        return;
+    }
+    chunk.uniform = kAir;
+    chunk.occupancy = 0;
+    chunk.filled = 0;
+    glm::uvec3 lo(kChunk), hi(0);
+    const MaterialNumber* row = chunk.cells.data();
+    for (uint32_t z = 0; z < kChunk; ++z) {
+        for (uint32_t y = 0; y < kChunk; ++y, row += kChunk) {
+            uint32_t bits = 0; // one per cell
+            for (uint32_t x = 0; x < kChunk; ++x) bits |= uint32_t(row[x] != kAir) << x;
+            if (bits == 0) continue;
+            chunk.filled += static_cast<uint32_t>(std::popcount(bits));
+            lo = glm::min(lo, glm::uvec3(std::countr_zero(bits), y, z));
+            hi = glm::max(hi, glm::uvec3(32 - std::countl_zero(bits), y + 1, z + 1));
+            for (uint32_t bx = 0; bx < kBricksPerChunk; ++bx)
+                if ((bits >> (bx * kBrick) & 0xFFu) != 0) chunk.occupancy |= uint64_t(1) << (bx + kBricksPerChunk * (y / kBrick + kBricksPerChunk * (z / kBrick)));
+        }
+    }
+    chunk.lo = glm::u8vec3(lo);
+    chunk.hi = glm::u8vec3(hi);
+}
+
+bool sameCells(const Chunk& a, const Chunk& b) { // both settled
+    return a.uniform == b.uniform && a.cells == b.cells;
+}
+
+// ---- volumes ------------------------------------------------------------------------------------
+
+void setChunk(VoxelVolume& v, ChunkCoord coord, Chunk chunk) {
+    const auto old = v.chunks.find(coord);
+    if (old != v.chunks.end()) count(v, old->second, false);
+    count(v, chunk, true);
+    if (chunk.filled > 0) {
+        if (old != v.chunks.end()) old->second = std::move(chunk);
+        else v.chunks.emplace(coord, std::move(chunk));
+    } else if (old != v.chunks.end()) {
+        v.chunks.erase(old);
+    }
+    markDirty(v, coord);
+}
+
+void applyRuns(VoxelVolume& v, std::span<const VoxelRun> runs) {
+    std::map<ChunkCoord, Chunk> touched;
+    ChunkCoord current{};
+    MaterialNumber* cells = nullptr; // of the chunk at `current`
+    for (const VoxelRun& run : runs) {
+        assert(isInReach(run));
+        for (int x = run.x, end = int(run.x) + int(run.length); x < end;) { // the part in each chunk
+            const glm::ivec3 cell(x, run.y, run.z);
+            const ChunkCoord coord = chunkOf(cell);
+            const int partEnd = std::min(end, (coord.x + 1) * int(kChunk));
+            if (!cells || coord != current) {
+                const auto [entry, isNew] = touched.try_emplace(coord);
+                if (const auto stored = v.chunks.find(coord); isNew && stored != v.chunks.end()) entry->second = stored->second;
+                cells = writableCells(entry->second);
+                current = coord;
             }
+            std::fill_n(cells + indexInChunk(cell), partEnd - x, run.material);
+            x = partEnd;
         }
+    }
+    for (auto& [coord, chunk] : touched) {
+        settle(chunk);
+        const auto stored = v.chunks.find(coord);
+        if (stored == v.chunks.end() ? chunk.filled == 0 : sameCells(stored->second, chunk)) continue;
+        setChunk(v, coord, std::move(chunk));
     }
 }
 
-std::vector<VoxelEdit> applySetVoxels(VoxelModel& m, std::span<const VoxelEdit> edits) {
-    std::vector<VoxelEdit> previous;
-    previous.reserve(edits.size());
-    TouchedCells touched;
-    for (const VoxelEdit& e : edits) {
-        assert(e.x < m.dims.x && e.y < m.dims.y && e.z < m.dims.z && e.material < gpu::kMaterialCount);
-        uint8_t& cell = m.cells[cellIndex(m, e.x, e.y, e.z)];
-        if (cell == e.material) continue;
-        previous.push_back({e.x, e.y, e.z, cell});
-        cell = e.material;
-        touched.add(e.x, e.y, e.z);
+void rebuildDerived(VoxelVolume& v) {
+    v.usage.clear();
+    for (auto it = v.chunks.begin(); it != v.chunks.end();) {
+        settle(it->second);
+        if (it->second.filled == 0) {
+            it = v.chunks.erase(it);
+            continue;
+        }
+        count(v, it->second, true);
+        ++it;
     }
-    touched.refresh(m);
-    std::reverse(previous.begin(), previous.end()); // so that repeated edits of one cell unwind correctly
-    return previous;
+    sortUnique(v.dirtyChunks);
 }
 
-std::vector<VoxelRun> applyResize(VoxelModel& m, glm::uvec3 dims, std::span<const VoxelRun> restored) {
-    std::vector<VoxelRun> cut;
-    TouchedCells touched;
-    for (uint32_t z = 0; z < m.dims.z; ++z) {
-        for (uint32_t y = 0; y < m.dims.y; ++y) {
-            const uint32_t keep = (z < dims.z && y < dims.y) ? std::min(dims.x, m.dims.x) : 0;
-            if (keep < m.dims.x) cutRow(m, keep, m.dims.x, y, z, cut, touched);
-        }
+std::vector<VoxelRun> allRuns(const VoxelVolume& v) {
+    std::vector<VoxelRun> runs;
+    for (const auto& [coord, chunk] : v.chunks) {
+        const glm::ivec3 base = firstCell(coord);
+        forEachStretch(chunk, [&](uint32_t at, uint32_t length, MaterialNumber material) {
+            if (material == kAir) return;
+            for (const uint32_t end = at + length; at < end;) { // row by row
+                const uint32_t part = std::min(end - at, kChunk - at % kChunk);
+                runs.push_back(runAt(base + glm::ivec3(at % kChunk, at / kChunk % kChunk, at / (kChunk * kChunk)), material, int(part)));
+                at += part;
+            }
+        });
     }
-
-    const glm::uvec3 needed = glm::max(m.capacity, capacityFor(dims));
-    if (needed != m.capacity) {
-        m.dims = glm::min(m.dims, dims);
-        reallocate(m, needed);
-    }
-    m.dims = dims;
-
-    for (const VoxelRun& run : restored) {
-        for (uint32_t i = 0; i < run.length; ++i) {
-            m.cells[cellIndex(m, run.x + i, run.y, run.z)] = run.material;
-            touched.add(run.x + i, run.y, run.z);
-        }
-    }
-    touched.refresh(m);
-    return cut;
+    return runs;
 }
 
-bool sameContents(const VoxelModel& a, const VoxelModel& b) {
-    if (a.dims != b.dims || a.cellSize != b.cellSize || a.pivot != b.pivot) return false;
-    if (std::memcmp(a.palette.data(), b.palette.data(), sizeof(a.palette)) != 0) return false;
-    for (uint32_t z = 0; z < a.dims.z; ++z) {
-        for (uint32_t y = 0; y < a.dims.y; ++y) {
-            if (std::memcmp(&a.cells[cellIndex(a, 0, y, z)], &b.cells[cellIndex(b, 0, y, z)], a.dims.x) != 0)
-                return false;
-        }
-    }
-    return true;
+bool sameCells(const VoxelVolume& a, const VoxelVolume& b) {
+    return std::equal(a.chunks.begin(), a.chunks.end(), b.chunks.begin(), b.chunks.end(),
+                      [](const auto& x, const auto& y) { return x.first == y.first && sameCells(x.second, y.second); });
 }
 
-std::size_t countSolidCells(const VoxelModel& m) {
-    return m.cells.size() - static_cast<std::size_t>(std::count(m.cells.begin(), m.cells.end(), uint8_t{0}));
+uint64_t countVoxels(const VoxelVolume& v) {
+    uint64_t total = 0;
+    for (const auto& [material, cells] : v.usage) total += cells;
+    return total;
+}
+
+std::size_t countMixed(const VoxelVolume& v) {
+    return std::size_t(std::count_if(v.chunks.begin(), v.chunks.end(), [](const auto& entry) { return !entry.second.cells.empty(); }));
 }
 
 } // namespace vx

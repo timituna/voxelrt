@@ -6,16 +6,26 @@
 
 layout(set = 0, binding = 0, rgba8) uniform writeonly image2D sceneImage;
 layout(set = 0, binding = 1, rgba32f) uniform image2D accumImage;
-layout(set = 0, binding = 2) uniform usampler3D voxelCells;
-layout(set = 0, binding = 3) uniform usampler3D voxelOccupancy;
+layout(set = 0, binding = 2, scalar) readonly buffer CellBlock { uint chunkCells[]; };    // brick by brick, 2 cells per word
+layout(set = 0, binding = 3, scalar) readonly buffer BrickBlock { uvec2 chunkBricks[]; }; // Chunk::occupancy
 layout(set = 0, binding = 4, scalar) uniform SceneBlock { Scene scene; };
 layout(set = 0, binding = 5, scalar) readonly buffer PointLightBlock { PointLight pointLights[kMaxPointLights]; };
-layout(set = 0, binding = 6, scalar) readonly buffer ModelBlock { ModelInstance models[kMaxModels]; };
+layout(set = 0, binding = 6, scalar) readonly buffer InstanceBlock { VolumeInstance instances[]; };
+layout(set = 0, binding = 7, scalar) readonly buffer MaterialBlock { Material materials[]; };   // by number
+layout(set = 0, binding = 8, scalar) writeonly buffer PickBlock { PickResult picks[2]; };   // one per frame in flight
+layout(set = 0, binding = 9, scalar) readonly buffer TableBlock { uint chunkTable[]; };     // see kUniform
+layout(set = 0, binding = 10, scalar) readonly buffer NodeBlock { Node nodes[]; };
 layout(push_constant, scalar) uniform FrameBlock { Frame frame; };
 
 // Must match the ids in renderer.cpp.
-layout(constant_id = 0) const uint MAX_BOUNCES = 0u;      // 0 in v1/v2: direct lighting only
+layout(constant_id = 0) const uint MAX_BOUNCES = 0u;      // 0: direct lighting only
 layout(constant_id = 1) const bool REFLECTIONS = false;   // --reflections: one glossy ray per pixel
+
+layout(constant_id = 2) const bool TRANSPARENCY = false;  // set while something transparent is in the scene
+
+// What a ray travels through, besides the number of a transparent material:
+const uint kAir = 0xFFFFFFFFu;
+const uint kIgnoreTransparent = 0xFFFFFFFEu;   // as if transparent voxels were not there
 
 const float PI = 3.14159265358979;
 const float kFar = 1e30;
@@ -26,17 +36,23 @@ struct Ray {
 };
 
 struct Hit {
-    float t;          // distance along the ray, in world units
+    float t;          // distance along the ray, in voxels
     vec3 position;    // world
     vec3 normal;      // world, unit
     vec3 rayOrigin;   // position pushed off the surface: start secondary rays here
-    uint model;       // index into models[]
-    uint material;    // 1..15
-    float cellWorld;  // edge of one voxel in world units
+    uint instance;    // index into instances[]
+    uint material;    // its number
+    ivec3 cell;       // of the world
+    uint medium;      // what is in front of the surface
 };
 
 Material materialOf(Hit hit) {
-    return models[hit.model].palette[hit.material];
+    return materials[hit.material];
+}
+
+// The share of the light that a surface lets through. Metals let nothing through.
+float transmissionOf(Material m) {
+    return m.transmission * (1.0 - m.metallic);
 }
 
 #endif

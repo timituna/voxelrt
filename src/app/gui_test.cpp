@@ -16,9 +16,11 @@ std::size_t entityCount(const World& world) {
 
 } // namespace
 
-GuiTest::GuiTest(present::Window& window, const World& world, const render::Renderer& renderer, const present::Display& display)
-    : window_(window), world_(world), renderer_(renderer), display_(display), entitiesAtStart_(entityCount(world)) {
-    world.assets().forEach([&](AssetHandle<VoxelModel>, const AssetInfo& info, const VoxelModel&) { model_ = info.id; });
+GuiTest::GuiTest(present::Window& window, Session& session, const render::Renderer& renderer, const present::Display& display)
+    : window_(window), session_(session), world_(session.world()), renderer_(renderer), display_(display), material_(world_.nextMaterialNumber()), entitiesAtStart_(entityCount(world_)) {
+    world_.assets().groups.forEach([&](AssetHandle<GroupDefinition>, const AssetInfo& info, const GroupDefinition& group) {
+        if (!group.voxels.chunks.empty()) group_ = info.id;
+    });
 }
 
 void GuiTest::expect(bool condition, const char* what) {
@@ -26,17 +28,25 @@ void GuiTest::expect(bool condition, const char* what) {
     if (!condition) failures_.push_back(what);
 }
 
+void GuiTest::whileHidden() {
+    if (waitsWhileHidden_++ == 0) samplesWhenHidden_ = renderer_.samples();
+    if (waitsWhileHidden_ < 4) return;
+    expect(renderer_.samples() == samplesWhenHidden_, "nothing is rendered while the window is hidden");
+    window_.setVisible(true);
+}
+
 bool GuiTest::step(const Actions& a) {
     if (++frame_ % kFramesPerStep != 0) return true;
-    const auto model = [&]() -> const VoxelModel& { return *world_.assets().get(world_.assets().find(model_)); };
+    const auto group = [&]() -> const VoxelVolume& { return *world_.volume(group_); };
     const auto isExtent = [](VkExtent2D e, uint32_t w, uint32_t h) { return e.width == w && e.height == h; };
     const auto swapchainFitsWindow = [&] {
         const VkExtent2D size = window_.pixelSize();
         return isExtent(display_.extent(), size.width, size.height);
     };
+    const auto edit = [&](std::vector<Command> commands) { a.edits.push_back({"Test", std::move(commands), 0, true}); };
 
     // Each step checks the effect of the one before it.
-    const std::array<std::function<void()>, 13> steps{
+    const std::array<std::function<void()>, 17> steps{
         [&] { window_.resize(900, 700); },
         [&] {
             expect(swapchainFitsWindow(), "swapchain follows a smaller window");
@@ -44,44 +54,72 @@ bool GuiTest::step(const Actions& a) {
         },
         [&] {
             expect(swapchainFitsWindow(), "swapchain follows a larger window");
-            a.setResolution(false, {640, 360});
+            settings_.render.resolution = RenderResolution::R720p;
+            a.changeSettings(settings_);
         },
         [&] {
-            expect(isExtent(renderer_.extent(), 640, 360), "render resolution is independent of the window");
-            a.setResolution(true, {});
+            expect(isExtent(renderer_.extent(), 1280, 720), "render resolution is independent of the window");
+            settings_.render.resolution = RenderResolution::MatchViewport;
+            settings_.render.reflections = true;
+            a.changeSettings(settings_);
         },
-        [&] { a.setVsync(!display_.vsync()); },
+        [&] {
+            expect(!isExtent(renderer_.extent(), 1280, 720), "render resolution can match the viewport");
+            settings_.display.vsync = !settings_.display.vsync;
+            settings_.render.reflections = false;
+            a.changeSettings(settings_);
+        },
         [&] {
             expect(renderer_.samples() > 1, "the image accumulates while nothing changes");
             lamp_ = generateUuid();
-            a.commands.push_back(CreateEntity{lamp_, {Name{"Lamp"}, Transform{{0, 20, 0}, {1, 0, 0, 0}, 1.0f}, PointLight{{1, 1, 1}, 5.0f, 100.0f}}});
+            edit({CreateEntity{lamp_, {Name{"Lamp"}, Transform{{0, 30, 0}, {1, 0, 0, 0}}, PointLight{{1, 1, 1}, 5.0f, 160.0f}}}});
         },
         [&] {
             expect(world_.find(lamp_) != entt::null, "an entity can be added");
-            std::vector<VoxelEdit> edits;
-            for (uint16_t i = 0; i < 20; ++i) edits.push_back({i, uint16_t(i + 3), i, 11});
-            a.commands.push_back(SetVoxels{model_, edits});
+            std::vector<VoxelRun> runs;
+            for (int i = 0; i < 20; ++i) runs.push_back(runAt({i, i + 3, i}, material_));
+            edit({CreateMaterial{generateUuid(), "Test", material_, {}}});
+            a.edits.push_back({"Test", {voxelEdit(world_, group_, runs)}, 0, true});
         },
         [&] {
-            expect(cellAt(model(), 5, 8, 5) == 11 && model().dirtyChunks.empty(), "voxel edits are applied and uploaded");
+            expect(cellAt(group(), {5, 8, 5}) == material_ && group().dirtyChunks.empty(), "voxel edits are applied and uploaded");
             expect(renderer_.samples() <= kFramesPerStep, "an edit restarts accumulation");
-            a.commands.push_back(ResizeModel{model_, {30, 30, 30}, {}});
+            memory_ = renderer_.voxelMemory();
+            std::vector<VoxelRun> runs; // a slab of 512 x 32 x 512: 256 chunks, more than there is room for
+            for (int z = -256; z < 256; ++z)
+                for (int y = -40; y < -8; ++y) runs.push_back(runAt({-256, y, z}, y % 2 == 0 ? kDefaultNumber : material_, 512)); // chunks of only one take none
+            edit({voxelEdit(world_, {}, runs)});
         },
         [&] {
-            expect(model().dims == glm::uvec3(30), "a model can be shrunk");
-            a.commands.push_back(ResizeModel{model_, {70, 40, 56}, {}}); // more than the allocated 64
+            expect(renderer_.voxelMemory() > memory_ && renderer_.problem().empty(), "large edits get more memory");
+            edit({voxelEdit(world_, {}, std::array{runAt(kWorldLo, 1), runAt(kWorldHi - 1, 1)})});
         },
         [&] {
-            expect(model().capacity.x == 128 && renderer_.problem().empty(), "a model can grow beyond its capacity");
-            a.commands.push_back(DestroyEntity{lamp_});
-            a.commands.push_back(SetComponent{lamp_, Transform{}}); // rejected: it is gone by then
+            expect(renderer_.problem().empty(), "voxels can be anywhere in the world");
+            pick_ = render::PickRequest{{renderer_.extent().width / 2, renderer_.extent().height / 2}, 7};
+        },
+        [&] {
+            expect(picked_ && picked_->request.id == 7 && picked_->hit && !picked_->entity.isNull(), "the pixel in the middle shows an entity");
+            pick_.reset();
+            edit({DestroyEntity{lamp_}});
+            edit({DestroyEntity{lamp_}}); // rejected: it is gone by then
         },
         [&] {
             expect(entityCount(world_) == entitiesAtStart_, "an entity can be deleted");
-            a.setResolution(false, {1280, 720});
+            while (session_.history().canUndo()) session_.history().undo(session_.world());
+        },
+        [&] {
+            expect(world_.looseVoxels().chunks.empty() && cellAt(group(), {5, 8, 5}) != material_, "everything can be undone");
+            settings_.render.resolution = RenderResolution::R720p;
+            a.changeSettings(settings_);
         },
         [&] {
             expect(isExtent(renderer_.extent(), 1280, 720), "back to 720p");
+            window_.setVisible(false);
+        },
+        [&] { window_.setVisible(true); }, // in case it was never reported as hidden
+        [&] {
+            expect(waitsWhileHidden_ >= 4, "a hidden window is noticed");
             window_.resize(320, 240);
         },
         [&] { expect(swapchainFitsWindow(), "the smallest window works"); },

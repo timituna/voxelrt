@@ -40,7 +40,7 @@ int runSelfTest(const Options& options, const std::filesystem::path& baseDir) {
         for (const auto& requirement : d.requirements)
             line += std::format("{} {}  ", requirement.met ? "✓" : "✗", requirement.name);
         print(line);
-        print(std::format("      maxImageDimension3D {}, timestamps {}", d.maxImageDimension3D, d.timestamps ? "yes" : "no"));
+        print(std::format("      room for {} MiB of voxels, timestamps {}", d.maxStorageBufferRange >> 20, d.timestamps ? "yes" : "no"));
     }
 
     context.selectDevice(VK_NULL_HANDLE, options.device);
