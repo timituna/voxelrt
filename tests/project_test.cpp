@@ -5,6 +5,7 @@
 #include "app/scenes.h"
 #include "app/session.h"
 #include "io/files.h"
+#include "io/image_io.h"
 #include "io/project_file.h"
 #include "io/recent_projects.h"
 #include "temp_dir.h"
@@ -41,6 +42,18 @@ void replaceIn(const fs::path& file, const std::string& from, const std::string&
     const std::size_t at = text.find(from);
     CHECK_MSG(at != std::string::npos, "{} not in {}", from, file.string());
     writeText(file, text.replace(at, from.size(), to));
+}
+// Like a merge that dropped some lines: without the entries of a list that contain this text. They have no lists of
+// objects in them.
+std::string withoutEntry(std::string text, const std::string& part) {
+    for (std::size_t at; (at = text.find(part)) != std::string::npos;) {
+        const std::size_t from = text.rfind('{', at), end = text.find('}', at) + 1;
+        const std::size_t comma = text.find_first_not_of(" \n", end), before = text.find_last_not_of(" \n", from - 1);
+        if (text[comma] == ',') text.erase(from, comma + 1 - from);
+        else if (text[before] == ',') text.erase(before, end - before);
+        else text.erase(from, end - from);
+    }
+    return text;
 }
 
 // What a file keeps of a World: definitions that nothing uses are left out (design v2.5 8).
@@ -324,12 +337,16 @@ VX_TEST("project.damaged_keys_become_the_default_ones") {
         CHECK_MSG(project.warnings.size() == warnings, "{} warnings", project.warnings.size());
         return project.world->input();
     };
-    CHECK(loadedWith("{", "[", 1) == defaultInput());
-    CHECK(loadedWith("\"directions\"", "\"pedals\"", 1) == defaultInput());
-    CHECK(loadedWith("\"steer\"", "\"fire\"", 1) == defaultInput()); // twice
+    CHECK(loadedWith("{", "[", 2) == defaultInput()); // the second one says that the file is kept
+    CHECK(loadedWith("\"directions\"", "\"pedals\"", 2) == defaultInput());
+    CHECK(loadedWith("\"steer\"", "\"fire\"", 2) == defaultInput()); // twice
     InputMap changed = map;
     changed[1].keys[1] = Key::None;
-    CHECK(loadedWith("\"Left\"", "\"Levt\"", 1) == changed); // the others keep their places
+    CHECK(loadedWith("\"Left\"", "\"Levt\"", 2) == changed); // the others keep their places
+    const std::string damaged = readText(file);
+    io::LoadedProject project = io::loadProject(dir.path());
+    io::saveProject(dir.path(), *project.world, "Keys", project.saved, storage);
+    CHECK(readText(dir.path() / "input.json.damaged") == damaged && io::loadProject(dir.path()).warnings.empty());
     fs::remove(file);
     CHECK(io::loadProject(dir.path()).world->input() == defaultInput());
 }
@@ -417,7 +434,7 @@ VX_TEST("project.damaged_loose_voxels") {
 
     storage.write(file, std::span(bytes).first(60)); // damaged: saving keeps it under another name
     auto damaged = app::Session::open(session->folder());
-    CHECK(damaged->warnings().size() == 1 && damaged->world().looseVoxels().chunks.empty());
+    CHECK(damaged->warnings().size() == 2 && damaged->warnings()[1].find("scenes/main.vxm.") != std::string::npos && damaged->world().looseVoxels().chunks.empty());
     CHECK(!fs::exists(kept));
     damaged->save(storage);
     CHECK(io::readFile(kept).size() == 60 && app::Session::open(session->folder())->warnings().empty());
@@ -429,6 +446,13 @@ VX_TEST("project.damaged_loose_voxels") {
     damaged->autosave(storage);
     app::Session::open(session->folder(), true)->save(storage);
     CHECK(fs::exists(kept) && io::readFile(kept).size() == 60 && app::Session::open(session->folder())->warnings().empty());
+
+    storage.write(file, std::span(bytes).first(70)); // damaged once more: the first one is not overwritten
+    app::Session::open(session->folder())->save(storage);
+    CHECK(io::readFile(kept).size() == 60 && io::readFile(fs::path(kept).concat(" 2")).size() == 70);
+    storage.write(file, std::span(bytes).first(70)); // the same again: it is there already
+    app::Session::open(session->folder())->save(storage);
+    CHECK(!fs::exists(fs::path(kept).concat(" 3")));
 
     fs::remove(file); // gone: start again without loose voxels
     damaged = app::Session::open(session->folder());
@@ -456,7 +480,7 @@ VX_TEST("project.groups_that_contain_themselves") { // design v2.5 8: loading ch
                           toString(generateUuid()), toString(a)));
     const io::LoadedProject project = io::loadProject(dir.path());
     CHECK(!project.warnings.empty() && project.warnings[0].find("copy of itself") != std::string::npos);
-    CHECK(project.warnings.size() <= 2); // depending on where the circle was cut, nothing uses one of them any more
+    CHECK(project.warnings.size() <= 3); // depending on where the circle was cut, nothing uses one of them any more
     CHECK(capture(*project.world).entities == capture(world).entities && project.world->assets().groups.count() == 3);
 }
 
@@ -476,8 +500,154 @@ VX_TEST("project.unknown_material_numbers") {
 
     replaceIn(dir.path() / "materials.json", "\"number\": -1", "\"number\": 40000");
     const io::LoadedProject other = io::loadProject(dir.path());
-    CHECK(other.warnings.size() == 1 && other.warnings[0].find("unknown materials") != std::string::npos);
-    CHECK(cellAt(other.world->looseVoxels(), {0, 0, 0}) == kDefaultNumber);
+    CHECK(other.warnings.size() == 1 && other.warnings[0].find(std::format("material number {}", red)) != std::string::npos);
+    CHECK(cellAt(other.world->looseVoxels(), {0, 0, 0}) == red && other.world->assets().materials.count() == 4);
+}
+
+// In 0.5.0, voxels whose material was not in the list became Default for good with the next save, and an image that only
+// such a material had was deleted.
+VX_TEST("project.a_material_that_disappears_can_come_back") {
+    const TempDir dir;
+    World world;
+    const Uuid image = generateUuid();
+    mustApply(world, CreateImage{image, "bricks.jpg", io::imageFrom(jpegFile())});
+    MaterialAsset look;
+    look.albedo = {0.8f, 0.1f, 0.1f};
+    look.images.fill(image);
+    const MaterialNumber bricks = addMaterial(world, "Bricks", look), blue = addMaterial(world, "Blue");
+    setVoxels(world, {}, {runAt({0, 0, 0}, bricks, 10), runAt({0, 1, 0}, blue, 10)});
+    addGroup(world, addDefinition(world, solidBox({4, 4, 4}, bricks), "Wall"));
+    io::SavedFiles saved;
+    io::Storage storage;
+    io::saveProject(dir.path(), world, "p", saved, storage);
+    const WorldState whole = capture(world);
+    const std::string materials = readText(dir.path() / "materials.json"), project = readText(dir.path() / "project.vxproj");
+    const fs::path picture = dir.path() / "textures" / (toString(image) + ".jpg");
+    CHECK(fs::exists(picture));
+
+    writeText(dir.path() / "materials.json", withoutEntry(materials, "\"Bricks\""));
+    io::LoadedProject damaged = io::loadProject(dir.path());
+    const auto mentions = [&](const std::string& text) {
+        return std::count_if(damaged.warnings.begin(), damaged.warnings.end(), [&](const std::string& w) { return w.find(text) != std::string::npos; });
+    };
+    const std::string placeholder = std::format("Missing material {}", bricks);
+    CHECK(damaged.warnings.size() == 2 && mentions(placeholder) == 1 && mentions("bricks.jpg") == 1);
+    CHECK(cellAt(damaged.world->looseVoxels(), {0, 0, 0}) == bricks && cellAt(damaged.world->looseVoxels(), {0, 1, 0}) == blue);
+    CHECK(damaged.world->assets().materials.info(damaged.world->materialId(bricks))->name == placeholder);
+    for (int i = 0; i < 2; ++i) { // also after the project was opened without a problem in between
+        io::saveProject(dir.path(), *damaged.world, "p", damaged.saved, storage);
+        damaged = io::loadProject(dir.path());
+        CHECK(damaged.warnings.empty() && fs::exists(picture));
+    }
+
+    // With the file as it was, everything is: no matter whether the list of images comes back, too.
+    writeText(dir.path() / "materials.json", materials);
+    CHECK(capture(*io::loadProject(dir.path()).world).materials == whole.materials && capture(*io::loadProject(dir.path()).world).looseVoxels == whole.looseVoxels);
+    writeText(dir.path() / "project.vxproj", project);
+    const io::LoadedProject repaired = io::loadProject(dir.path());
+    CHECK(repaired.warnings.empty() && capture(*repaired.world) == whole);
+}
+
+// In 0.5.0 there was no warning, and the next save deleted the group's files.
+VX_TEST("project.a_group_that_is_not_listed_is_found") {
+    const TempDir dir;
+    io::Storage storage;
+    auto session = app::Session::create(dir.path(), "p", 0.1f, storage);
+    const fs::path folder = session->folder(), file = folder / "project.vxproj";
+    const Uuid wheel = addDefinition(session->world(), solidBox({2, 2, 2}), "Wheel"), cart = addDefinition(session->world(), solidBox({5, 2, 5}), "Cart");
+    addGroup(session->world(), wheel, {1, 0, 0}, cart);
+    mustApply(session->world(), SaveBlueprint{cart, true});
+    session->save(storage);
+    const auto files = filesIn(folder);
+    const WorldState whole = capture(session->world());
+    const auto forget = [&] { writeText(file, withoutEntry(withoutEntry(readText(file), "\"Cart\""), "\"Wheel\"")); };
+    forget();
+    session = app::Session::open(folder);
+    CHECK(session->warnings().size() == 1 && session->warnings()[0].find("Cart") != std::string::npos && capture(session->world()) == whole);
+    session->save(storage);
+    CHECK(filesIn(folder) == files && app::Session::open(folder)->warnings().empty());
+
+    // The user can still delete it.
+    forget();
+    session = app::Session::open(folder);
+    CHECK(session->history().perform(session->world(), {"Delete", {SaveBlueprint{cart, false}}, 0, true}).empty());
+    session->save(storage);
+    CHECK(filesIn(folder / "groups").empty() && app::Session::open(folder)->warnings().empty());
+
+    // What came into the folder while the project was open is not deleted either.
+    for (const auto& [name, bytes] : files)
+        if (name.starts_with("groups/")) storage.write(folder / name, bytes);
+    session->save(storage);
+    CHECK(filesIn(folder / "groups").size() == 4 && app::Session::open(folder)->world().assets().groups.get(cart));
+}
+
+// Groups and loose voxels that are too many only together: in 0.5.0 the file of the latter was overwritten, although
+// the program said that it would keep it.
+VX_TEST("project.too_many_voxels_together") {
+    const TempDir dir;
+    World world;
+    const Uuid group = addDefinition(world, solidBox({70, 3, 3}), "Beam"); // 3 chunks
+    addGroup(world, group);
+    setVoxels(world, {}, {runAt({0, 0, 0}, 1, 5), runAt({40, 0, 0}, 1, 5), runAt({80, 0, 0}, 1, 5)});
+    io::SavedFiles saved;
+    io::Storage storage;
+    io::saveProject(dir.path(), world, "p", saved, storage);
+    const fs::path file = dir.path() / "scenes/main.vxm";
+    const std::vector<std::byte> bytes = io::readFile(file);
+    CHECK(io::loadProject(dir.path(), 6).warnings.empty());
+    io::LoadedProject project = io::loadProject(dir.path(), 5);
+    CHECK(project.warnings.size() == 2 && project.world->looseVoxels().chunks.empty() && project.world->volume(group));
+    io::saveProject(dir.path(), *project.world, "p", project.saved, storage);
+    CHECK(io::readFile(fs::path(file).concat(".damaged")) == bytes && io::readFile(file) != bytes);
+}
+
+// What the program cannot use is still in a copy of the file, whatever it was.
+VX_TEST("project.what_is_left_out_is_kept_in_a_copy") {
+    const TempDir dir;
+    io::Storage storage;
+    auto session = app::Session::create(dir.path(), "p", 0.1f, storage);
+    const fs::path folder = session->folder();
+    const Uuid box = addDefinition(session->world(), solidBox({3, 3, 3}), "Box", {{generateUuid(), {Name{"Lamp"}, Transform{}, PointLight{}}}});
+    addGroup(session->world(), box);
+    session->save(storage);
+    const auto good = filesIn(folder);
+    const std::string group = "groups/" + toString(box) + ".json";
+    const std::vector<std::tuple<std::string, std::string, std::string>> damages{
+        {"scenes/main.vxscene", "\"SunLight\"", "\"FutureLight\""}, {group, "\"PointLight\"", "\"FutureLight\""},
+        {"materials.json", "\"roughness\": ", "\"roughness\": \"very\", \"was\": "}, {"project.vxproj", "\"gravity\": ", "\"gravity\": \"low\", \"was\": "}};
+    for (const auto& [file, from, to] : damages) {
+        replaceIn(folder / file, from, to);
+        const std::vector<std::byte> bytes = io::readFile(folder / file);
+        session = app::Session::open(folder);
+        CHECK_MSG(session->warnings().size() == 2 && session->warnings()[1].find(file) != std::string::npos, "{}", file);
+        for (int allowed = 0;; ++allowed) { // also if the disk is full, or the computer goes off
+            FailingStorage failing(allowed);
+            try {
+                session->save(failing);
+                break;
+            } catch (const std::runtime_error&) {
+                const auto now = filesIn(folder);
+                CHECK_MSG(now.at(file) == bytes || now.at(file + ".damaged") == bytes, "{} after {} steps", file, allowed);
+            }
+        }
+        CHECK(io::readFile(folder / (file + ".damaged")) == bytes && !fs::exists(folder / (file + ".damaged 2")));
+        CHECK(app::Session::open(folder)->warnings().empty());
+        fs::remove(folder / (file + ".damaged"));
+        for (const auto& [name, contents] : good) storage.write(folder / name, contents);
+    }
+
+    // A group that cannot be shown stays as it is until the user deletes it; its files are kept even then.
+    const fs::path json = folder / group, voxels = folder / ("groups/" + toString(box) + ".vxm");
+    storage.write(voxels, std::span(good.at("groups/" + toString(box) + ".vxm")).first(20));
+    session = app::Session::open(folder);
+    CHECK(session->warnings().size() == 1);
+    session->save(storage);
+    CHECK(io::readFile(voxels).size() == 20 && io::readFile(json) == good.at(group));
+    CHECK(session->history().perform(session->world(), {"Delete", {DestroyEntity{session->world().sceneEntities().back()}}, 0, true}).empty());
+    session->save(storage);
+    CHECK(!fs::exists(json) && !fs::exists(voxels));
+    CHECK(io::readFile(fs::path(json).concat(".damaged")) == good.at(group) && io::readFile(fs::path(voxels).concat(".damaged")).size() == 20);
+    CHECK(app::Session::open(folder)->warnings().empty()); // and it does not come back
 }
 
 VX_TEST("project.newer_and_foreign_folders_are_refused") {
@@ -749,6 +919,15 @@ VX_TEST("project.autosave_and_recovery") { // E13
     session->discardRecovery();
     CHECK(!fs::exists(copy) && !Session::newerRecovery(folder));
     CHECK(session->autosaveIfDue(later(std::chrono::hours(1)), storage)); // but the project stayed open after all
+
+    // The copy of a session that ended in a crash, but the user opened the project itself: nothing of it gets into the next.
+    const Uuid other = generateUuid();
+    edit(*session, CreateDefinition{other, "other", encodeVolume(solidBox({2, 1, 1})), {}, true});
+    session->autosave(storage);
+    session = Session::open(folder);
+    edit(*session, SetVoxelSize{0.6f});
+    session->autosave(storage);
+    CHECK(Session::open(folder, true)->warnings().empty() && !Session::open(folder, true)->world().assets().groups.get(other));
 
     fs::last_write_time(folder / "project.vxproj", fs::last_write_time(copy / "project.vxproj") + std::chrono::seconds(5));
     CHECK(!Session::newerRecovery(folder)); // older than the save: not offered

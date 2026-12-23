@@ -115,7 +115,7 @@ VX_TEST("example.lighthouse_is_what_was_built") {
     World built;
     buildLighthouse(built);
     if (environmentFlag("VX_WRITE_EXAMPLES")) {
-        io::SavedFiles saved;
+        io::SavedFiles saved = io::savedFilesIn(kFolder);
         io::Storage storage;
         io::saveProject(kFolder, built, "Lighthouse", saved, storage);
     }

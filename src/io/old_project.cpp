@@ -247,6 +247,7 @@ private:
 
 void readOldProject(const fs::path& folder, const Json& project, LoadedProject& out) {
     OldLoader(folder, out).run(project);
+    out.saved = {}; // the first save keeps all of the old files, see backupFolder()
 }
 
 } // namespace vx::io

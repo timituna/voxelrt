@@ -69,7 +69,7 @@ std::unique_ptr<Session> Session::open(const fs::path& folder, bool useRecovery)
         return session;
     }
     session->project_ = io::loadProject(session->folder_ / kRecoveryFolder);
-    session->project_.saved.states.clear(); // that was about the copy: the next save writes everything
+    session->project_.saved = io::savedFilesIn(session->folder_); // what we have is about the copy, but the next save goes there
     session->history_.markUnsaved();
     return session;
 }
@@ -113,7 +113,13 @@ void Session::autosave(io::Storage& storage, const std::optional<Edit>& unfinish
     if (unfinished)
         for (const Command& command : unfinished->commands)
             if (ApplyResult result = world().apply(command); result.ok) performed.inverses.push_back(std::move(result.inverse));
-    io::saveProject(folder_ / kRecoveryFolder, world(), project_.name, recovered_, storage);
+    const fs::path copy = folder_ / kRecoveryFolder;
+    if (recovered_.states.empty()) { // the first one of this session. What is there is from another one
+        std::error_code error;
+        if (io::isProjectFolder(copy)) recovered_ = io::savedFilesIn(copy);
+        else fs::remove_all(copy, error); // it was never finished
+    }
+    io::saveProject(copy, world(), project_.name, recovered_, storage);
     recoveredState_ = history_.state();
 }
 

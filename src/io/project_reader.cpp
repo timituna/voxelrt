@@ -1,6 +1,7 @@
 #include "io/project_reader.h"
 
 #include "io/files.h"
+#include "io/image_io.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -58,6 +59,18 @@ std::string nameIn(const Json& object, const char* fallback) {
     return it != object.end() && it->is_string() && !it->get_ref<const std::string&>().empty() ? it->get<std::string>() : fallback;
 }
 
+std::string imageFile(Uuid id, const char* extension) {
+    return std::format("{}/{}{}", kTexturesFolder, toString(id), extension);
+}
+
+void ProjectReader::keep(const std::string& file) {
+    out_.saved.damaged.insert(file);
+    out_.saved.keepUnused = true;
+}
+void ProjectReader::lost(std::string text) {
+    keep(reading_);
+    warn(std::move(text));
+}
 void ProjectReader::warn(std::string text) {
     constexpr std::size_t kMost = 50; // one more line says that there are others
     if (out_.warnings.size() < kMost) out_.warnings.push_back(std::move(text));
@@ -74,13 +87,27 @@ void ProjectReader::readSettings(const Json& project) {
     out_.name = nameIn(project, "Untitled");
     const auto size = project.find("voxelSize");
     if (size == project.end() || !size->is_number() || !apply(SetVoxelSize{size->get<float>()}))
-        warn(std::format("The voxel size is damaged; using {} m.", world_.voxelSize()));
+        lost(std::format("The voxel size is damaged; using {} m.", world_.voxelSize()));
     const auto gravity = project.find("gravity"); // new in version 4
     if (gravity != project.end() && (!gravity->is_number() || !apply(SetGravity{gravity->get<float>()})))
-        warn(std::format("The gravity is damaged; using {} metres per second squared.", world_.gravity()));
+        lost(std::format("The gravity is damaged; using {} metres per second squared.", world_.gravity()));
+}
+
+void ProjectReader::readImage(Uuid id, const std::string& name) {
+    CreateImage command{id, name, {}};
+    std::string file = imageFile(id, ".png"), error;
+    if (std::error_code ignored; !fs::exists(folder_ / file, ignored)) file = imageFile(id, ".jpg");
+    try {
+        command.image = imageFrom(io::readFile(folder_ / file));
+    } catch (const std::runtime_error& failure) { // a placeholder: references and files stay as they are
+        warn(std::format("The image \"{}\" is missing or damaged, and materials that have it are plain. {}: {}.", name, file, failure.what()));
+    }
+    if (!apply(command, &error)) return lost(std::format("The image \"{}\" was left out: {}.", name, error));
+    if (command.image.file) out_.saved.states[file] = kNeverChanges;
 }
 
 void ProjectReader::readMaterials(bool numbered) {
+    const Reading reading(*this, kMaterialsFile);
     const Json root = readJson(folder_ / kMaterialsFile);
     const Json* materials = arrayIn(root, "materials");
     if (!materials) throwDamaged(folder_ / kMaterialsFile);
@@ -93,28 +120,29 @@ void ProjectReader::readMaterials(bool numbered) {
     const auto create = [&](const Entry& entry, MaterialNumber number) {
         std::string error;
         if (apply(CreateMaterial{entry.id, entry.name, number, entry.value}, &error)) return;
-        warn(std::format("Material \"{}\": {}.", entry.name, error));
+        lost(std::format("Material \"{}\": {}.", entry.name, error));
         apply(CreateMaterial{entry.id, entry.name, number, {}}); // keep the voxels that use it together
     };
     for (const Json& json : *materials) {
         const std::optional<Uuid> id = idIn(json);
         if (!id) {
-            warn("A material without a valid id was skipped.");
+            lost("A material without a valid id was skipped.");
             continue;
         }
         Entry entry{*id, nameIn(json, "Material"), {}};
         JsonReader reader(json);
         visit(entry.value, reader);
-        if (!reader.problem().empty()) warn(std::format("Material \"{}\": {}; using the default.", entry.name, reader.problem()));
+        if (!reader.problem().empty()) lost(std::format("Material \"{}\": {}; using the default.", entry.name, reader.problem()));
         for (const Uuid image : entry.value.images) {
             if (image.isNull() || world_.assets().images.find(image).isValid()) continue;
-            if (!apply(CreateImage{image, "missing image", {}})) entry.value.images = {};
-            warn(std::format("Material \"{}\" has an image that the project does not know: {}.", entry.name, toString(image)));
+            warn(std::format("Material \"{}\" has an image that the project does not list: {}.", entry.name, toString(image)));
+            readImage(image, "unknown image");
+            if (!world_.assets().images.find(image).isValid()) entry.value.images = {}; // there are too many
         }
         if (*id == kDefaultMaterial) { // every World has it from the start
             std::string error;
             apply(RenameAsset{*id, entry.name});
-            if (!apply(SetMaterial{*id, entry.value}, &error)) warn(std::format("Material \"{}\": {}.", entry.name, error));
+            if (!apply(SetMaterial{*id, entry.value}, &error)) lost(std::format("Material \"{}\": {}.", entry.name, error));
             continue;
         }
         const auto number = json.find("number");
@@ -122,7 +150,7 @@ void ProjectReader::readMaterials(bool numbered) {
             world_.materialId(number->get<MaterialNumber>()).isNull()) {
             create(entry, number->get<MaterialNumber>());
         } else {
-            if (numbered) warn(std::format("Material \"{}\" has no valid number. Voxels that had it may be shown as Default.", entry.name));
+            if (numbered) lost(std::format("Material \"{}\" has no valid number, so it is not known which voxels had it.", entry.name));
             withoutNumber.push_back(std::move(entry));
         }
     }
@@ -146,11 +174,11 @@ void ProjectReader::createEntity(Uuid owner, Uuid id, const std::vector<AnyCompo
         return;
     }
     if (!apply(CreateEntity{id, {components.front()}, owner}, &error)) {
-        warn(std::format("\"{}\" was left out: {}.", name, error));
+        lost(std::format("\"{}\" was left out: {}.", name, error));
         return;
     }
     for (std::size_t i = 1; i < components.size(); ++i)
-        if (!apply(SetComponent{id, components[i], owner}, &error)) warn(std::format("\"{}\": {}.", name, error));
+        if (!apply(SetComponent{id, components[i], owner}, &error)) lost(std::format("\"{}\": {}.", name, error));
 }
 
 } // namespace vx::io
