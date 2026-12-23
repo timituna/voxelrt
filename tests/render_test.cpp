@@ -520,6 +520,48 @@ VX_TEST("render.groups_that_overlap") { // design v2.5 3.3: the later one in the
     });
 }
 
+// In 0.5.0, solid voxels were seen inside of glass that was in the same cells, and disappeared when both became one volume.
+VX_TEST("render.of_all_voxels_in_a_cell_one_is_seen_also_through_glass") {
+    withGpu([](gpu::Context& context) {
+        for (const unsigned seed : {1u, 2u, 3u, 4u, 5u}) {
+            Stage stage;
+            stage.set(stage.materials[0], {.albedo = {0.8f, 0.2f, 0.4f}, .roughness = 0.1f, .transmission = 0.9f, .tintDistance = 10.0f});
+            stage.set(stage.materials[1], {.albedo = {0.3f, 0.4f, 0.9f}, .roughness = 0.1f, .transmission = 0.7f, .tintDistance = 5.0f});
+            std::mt19937 rng(seed);
+            const auto someBoxes = [&](int count) {
+                VoxelVolume volume;
+                for (int i = 0; i < count; ++i) {
+                    const glm::ivec3 lo(int(rng() % 40) - 22, int(rng() % 24) - 14, int(rng() % 20) - 12), size(2 + int(rng() % 18), 2 + int(rng() % 14), 1 + int(rng() % 12));
+                    vxtest::fillBox(volume, lo, lo + size, stage.materials[rng() % 3]);
+                }
+                return volume;
+            };
+            vxtest::setVoxels(stage.world, {}, allRuns(someBoxes(6)));
+            for (int i = 0; i < 6; ++i) {
+                const glm::ivec3 position(int(rng() % 9) - 4, int(rng() % 9) - 4, int(rng() % 9) - 4);
+                stage.place(vxtest::addDefinition(stage.world, someBoxes(3)), glm::vec3(position));
+            }
+            Session session(context, kSmall);
+            const std::vector<uint8_t> apart = session.image(stage.world, 2);
+
+            VoxelVolume merged;
+            for (const PlacedVolume& placed : placedVolumes(stage.world)) { // from the lowest to the highest
+                std::vector<VoxelRun> runs = allRuns(*placed.volume);
+                for (VoxelRun& run : runs) run = runAt(run.cell() + placed.origin, run.material, run.length);
+                applyRuns(merged, runs);
+            }
+            const std::vector<Uuid> all = stage.world.sceneEntities();
+            for (const Uuid id : all)
+                if (stage.world.registry().all_of<GroupRef>(stage.world.find(id))) mustApply(stage.world, DestroyEntity{id});
+            vxtest::setVoxels(stage.world, {}, allRuns(merged));
+            const std::vector<uint8_t> together = session.image(stage.world, 2);
+            int worst = 0;
+            for (std::size_t i = 0; i < apart.size(); ++i) worst = std::max(worst, std::abs(int(apart[i]) - int(together[i])));
+            CHECK_MSG(worst <= 2, "seed {}: {}", seed, worst); // the tint is rounded where one group ends
+        }
+    });
+}
+
 VX_TEST("render.many_volumes_in_one_cell_have_one_winner") { // whatever the tree over them looks like
     withGpu([](gpu::Context& context) {
         Stage stage;
@@ -574,6 +616,50 @@ VX_TEST("render.grouping_does_not_change_the_image") { // design v2.5 3.4 and 9.
         perform(editor::ungroup(world, *editor::levelOf(world, {}), group.entities));
         CHECK_MSG(session.image(world, 2) == before, "ungrouped");
         while (history.canUndo()) history.undo(world);
+        CHECK_MSG(session.image(world, 2) == before, "undone");
+    });
+}
+
+// A pool and a wall in the same place, as after moving the pool there.
+VX_TEST("render.grouping_glass_does_not_change_the_image") {
+    withGpu([](gpu::Context& context) {
+        Stage stage;
+        World& world = stage.world;
+        stage.set(stage.materials[0], {.albedo = {0.3f, 0.6f, 0.9f}, .roughness = 0.1f, .transmission = 0.9f, .tintDistance = 12.0f});
+        VoxelVolume loose;
+        vxtest::fillBox(loose, {-30, -14, -20}, {30, -8, 14}, stage.materials[1]);
+        vxtest::fillBox(loose, {-6, -8, -6}, {6, 8, 0}, stage.materials[2]);
+        vxtest::setVoxels(world, {}, allRuns(loose));
+        const Uuid pool = stage.place(stage.box({30, 14, 16}, stage.materials[0]), {0, -4, 2});
+        updateDerived(world);
+        Session session(context, kSmall);
+        const std::vector<uint8_t> before = session.image(world, 2);
+        const auto isSame = [&] {
+            const std::vector<uint8_t> now = session.image(world, 2);
+            int worst = 0;
+            for (std::size_t i = 0; i < now.size(); ++i) worst = std::max(worst, std::abs(int(now[i]) - int(before[i])));
+            return worst <= 1;
+        };
+        UndoStack history;
+        const auto perform = [&](editor::Plan plan) {
+            CHECK_MSG(plan.problem.empty(), "{}", plan.problem);
+            CHECK(history.perform(world, {"step", plan.commands, 0, true}).empty());
+            updateDerived(world);
+            return plan.result;
+        };
+        const auto level = [&](Uuid group = {}) { return *editor::levelOf(world, group); };
+        perform(editor::ungroup(world, level(), std::array{pool}));
+        CHECK_MSG(isSame(), "ungrouped");
+        history.undo(world);
+        updateDerived(world);
+        const CellBox wall{{-6, -8, -6}, {6, 8, 0}};
+        perform(editor::addToGroup(world, level(), {solidCells(world.looseVoxels(), wall), {}}, pool));
+        CHECK_MSG(isSame(), "the wall joined the pool");
+        const editor::Level inside = level(pool);
+        perform(editor::takeOut(world, inside, {solidCells(*inside.voxels, *solidBounds(*inside.voxels)), {}}));
+        CHECK_MSG(isSame(), "all of it was taken out");
+        while (history.canUndo()) history.undo(world);
+        updateDerived(world);
         CHECK_MSG(session.image(world, 2) == before, "undone");
     });
 }

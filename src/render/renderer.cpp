@@ -565,6 +565,7 @@ void Renderer::updateWater(const SceneView& view) {
 void Renderer::updateInstances(const SceneView& view, gpu::Scene& scene) {
     std::vector<gpu::VolumeInstance> instances;
     std::vector<Box> boxes;
+    std::vector<uint32_t> covering; // those that are transparent somewhere
     drawnEntities_.clear();
     hasTransparency_ = false;
     for (const InstanceView& instance : view.instances) {
@@ -586,6 +587,7 @@ void Renderer::updateInstances(const SceneView& view, gpu::Scene& scene) {
         out.boxLo = box.lo;
         out.boxHi = box.hi;
         out.imageOffset = instance.imageOffset;
+        if (volume.transparent && instance.isOnGrid) covering.push_back(uint32_t(instances.size()));
         instances.push_back(out);
         if (instance.isOnGrid) {
             const glm::vec3 origin(instance.worldFromLocal[3]);
@@ -613,12 +615,16 @@ void Renderer::updateInstances(const SceneView& view, gpu::Scene& scene) {
         hasTransparency_ |= view.materials[water.material].transmission > 0.0f && view.materials[water.material].metallic < 1.0f;
     }
     hasWater_ = !view.waters.empty();
-    update(instances_, std::move(instances));
     if (boxes != boxes_) {
         boxes_ = std::move(boxes);
         std::vector<gpu::Node> nodes = buildTree(boxes_);
         if (!nodes.empty()) update(nodes_, std::move(nodes));
     }
+    for (const uint32_t above : covering)
+        forEachOverlap(nodes_.contents, boxes_[above], [&](uint32_t below) {
+            if (instances[below].priority < instances[above].priority && !(instances[below].flags & gpu::kWater)) instances[below].flags |= gpu::kMayBeCovered;
+        });
+    update(instances_, std::move(instances));
     scene.nodeCount = boxes_.empty() ? 0u : static_cast<uint32_t>(nodes_.contents.size());
 }
 

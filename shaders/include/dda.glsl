@@ -46,6 +46,44 @@ vec3 minAxis(vec3 v) {
     return v.y < v.z ? vec3(0, 1, 0) : vec3(0, 0, 1);
 }
 
+// The material at a place of a volume, in its own cells. 0: there is no voxel.
+uint materialAt(uint instance, ivec3 local) {
+    const ivec3 here = local >> 5;
+    const uvec3 r = uvec3((here >> 3) - instances[instance].regionMin);
+    const uvec3 dims = instances[instance].regionDims;
+    if (any(greaterThanEqual(r, dims))) return 0u;
+    const uint page = chunkTable[instances[instance].directory + r.x + dims.x * (r.y + dims.y * r.z)];
+    const uvec3 c = uvec3(here) & 7u;
+    const uint stored = page == 0u ? 0u : chunkTable[page + c.x + 8u * (c.y + 8u * c.z)];
+    if (stored == 0u || (stored & kUniform) != 0u) return stored & 0xFFFFu;
+    const uvec3 b = uvec3(local >> 3) & 3u, p = uvec3(local) & 7u;
+    const uint at = (b.x + 4u * (b.y + 4u * b.z)) * 512u + p.x + 8u * (p.y + 8u * p.z);
+    return (chunkCells[(stored - 1u) * 16384u + (at >> 1)] >> ((at & 1u) * 16u)) & 0xFFFFu;
+}
+
+// While a ray comes from the camera and something must not be in its way (design v3 7.3).
+bool isFromCamera = false;
+
+// Of all voxels in one cell of the world, the one with the highest priority is there, and the others are not seen
+// (design v2.5 3.3). A ray from outside meets all of them at the same distance. Only one that comes through
+// something transparent has to ask: it is in the cell already.
+bool isCovered(ivec3 cell, uint priority) {
+    const vec3 middle = vec3(cell) + 0.5;
+    for (uint n = 0u; n < scene.nodeCount;) {
+        const Node node = nodes[n];
+        if (any(lessThan(middle, node.lo)) || any(greaterThan(middle, node.hi))) {
+            n = node.next;
+            continue;
+        }
+        ++n;
+        if (node.instance == kNone || instances[node.instance].priority <= priority) continue;
+        const uint flags = instances[node.instance].flags;
+        if ((flags & (kWater | kTurned)) != 0u || (isFromCamera && (flags & kNotForCamera) != 0u)) continue;
+        if (materialAt(node.instance, cell - ivec3(instances[node.instance].worldFromLocal[3].xyz)) != 0u) return true;
+    }
+    return false;
+}
+
 // Walks a ray through the cells of one volume, which lie in the box of `node`. Returns false if nothing is hit
 // in [0, tMax] or maxSteps runs out. Distances are always computed from the ray origin and the cells of the
 // world, never summed up: there is no drift, and faces in the same place have exactly the same distance in
@@ -54,7 +92,8 @@ vec3 minAxis(vec3 v) {
 // `leave` is set if the ray starts in this volume, inside the medium; otherwise leave.t is 0.
 bool traceVolume(Node node, GridRay ray, float tMax, uint medium, out GridHit hit, out Leave leave) {
     leave = Leave(0.0, vec3(0.0));
-    const bool isTurned = (instances[node.instance].flags & kTurned) != 0u;
+    const uint flags = instances[node.instance].flags;
+    const bool isTurned = (flags & kTurned) != 0u;
     ivec3 boxLo = ivec3(node.lo), boxHi = ivec3(node.hi);
     ivec3 origin = ivec3(instances[node.instance].worldFromLocal[3].xyz);
     if (isTurned) {
@@ -91,6 +130,7 @@ bool traceVolume(Node node, GridRay ray, float tMax, uint medium, out GridHit hi
     uint stored = 0u;             // the entry of the chunk
     uvec2 bricks = uvec2(0u);
     bool inMedium = TRANSPARENCY && medium < kIgnoreTransparent && tBox <= 0.0;
+    const bool mayBeCovered = TRANSPARENCY && medium != kAir && !isTurned && (flags & kMayBeCovered) != 0u;
     for (uint i = 0u; i < scene.maxSteps; ++i) {
         const ivec3 local = cell - origin;
         const ivec3 here = local >> 5;
@@ -119,7 +159,12 @@ bool traceVolume(Node node, GridRay ray, float tMax, uint medium, out GridHit hi
                 size = 1;
             }
         }
-        const bool stops = material != 0u && isSurface(material, medium);
+        bool stops = material != 0u && isSurface(material, medium);
+        if (stops && mayBeCovered && isCovered(cell, instances[node.instance].priority)) {
+            stops = false;
+            material = 0u;
+            size = 1;
+        }
         if (inMedium && (material == 0u || stops)) {
             leave = Leave(t, axis * vec3(stepDir));
             inMedium = false;
@@ -180,9 +225,6 @@ float surfaceBias(vec3 a, vec3 b) {
     const vec3 magnitude = abs(a) + abs(b);
     return 2e-3 + 1e-6 * (magnitude.x + magnitude.y + magnitude.z);
 }
-
-// While a ray comes from the camera and something must not be in its way (design v3 7.3).
-bool isFromCamera = false;
 
 // Nearest hit over all volumes. Where several have a voxel in the same cell, the highest priority is seen.
 bool traceScene(Ray ray, float tMax, uint medium, out Hit hit, out Leave leave) {

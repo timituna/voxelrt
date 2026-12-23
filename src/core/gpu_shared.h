@@ -64,6 +64,7 @@ VX_CONST uint kNotForCamera   = 8u;    // the camera is inside of it: seen in re
 // regionMin.x where there are two for each 8 x 8 columns: the lowest one, and the highest one * 65536. regionDims.z is the
 // number of its material. Its cells are those of the world.
 VX_CONST uint kWater          = 16u;
+VX_CONST uint kMayBeCovered   = 32u;   // something transparent with a higher priority may have voxels in the same cells
 
 // One visible volume: a group or the loose voxels. The cells of those that are not turned lie on the grid of the
 // world, so where two of them share a face, rays reach both at exactly the same distance; the higher priority is
