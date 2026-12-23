@@ -52,7 +52,7 @@ private:
         whenSettled(c_, [name, components = std::move(components)](const PanelContext& c) {
             Plan plan = addEntity(c.world, c.level(), name, components);
             Selection result = std::move(plan.result);
-            if (c.act("Add " + quoted(name), std::move(plan))) select(c, std::move(result));
+            if (c.act("Add " + quoted(name), std::move(plan))) selectMade(c, std::move(result));
         });
     }
 
@@ -100,7 +100,7 @@ private:
             whenSettled(c_, [](const PanelContext& c) {
                 Plan plan = newWater(c.world);
                 Selection result = std::move(plan.result);
-                if (c.act("Add water", std::move(plan))) select(c, std::move(result));
+                if (c.act("Add water", std::move(plan))) selectMade(c, std::move(result));
             });
         }
         ImGui::SetItemTooltip("A sea or a pool. Voxels are always in front of it, so it fits any shore.");
@@ -160,7 +160,7 @@ private:
             Plan plan = moveInTree(c.world, moved, group, index);
             Selection result = std::move(plan.result);
             if (!c.act("Move " + name + " in the scene", std::move(plan))) return;
-            if (group == c.state.openGroup && !result.empty()) select(c, std::move(result));
+            if (group == c.state.openGroup && !result.empty()) selectMade(c, std::move(result));
         });
     }
     // Upper part of a row: before it. Lower part: after it. The middle of a group: into that.

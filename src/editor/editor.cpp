@@ -149,6 +149,7 @@ void Editor::onEntityDestroyed(const EntityDestroyed& event) {
 
 void Editor::onEditRefused(const Edit& edit, const std::string& reason) {
     showMessage("Not possible: " + reason);
+    state_->made.reset();
     std::optional<Floating>& floating = state_->floating;
     if (state_->tools.move && state_->tools.move->gesture == edit.gesture) state_->tools.move->isRefused = true;
     if (!floating || floating->gesture != edit.gesture) return;
@@ -185,6 +186,7 @@ glm::uvec2 Editor::viewportPixels() const {
 void Editor::select(Uuid entity) {
     state_->openGroup = {};
     state_->selection = {{}, {entity}};
+    state_->made.reset();
     state_->floating.reset();
     state_->isShownCurrent = false;
 }

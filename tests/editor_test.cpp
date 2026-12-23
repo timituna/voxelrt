@@ -1255,6 +1255,75 @@ VX_TEST("editor.duplicate_and_duplicate_linked") {
     CHECK(capture(s.world) == s.start);
 }
 
+// What an action makes exists only in the next frame. In 0.5.0 the Inspector asked for the names of several such
+// things in the same frame, and the program ended.
+VX_TEST("editor.actions_on_several_things_at_once") {
+    ToolSession s;
+    s.clickAt(kCrateTop);
+    s.press(ImGuiKey_D, {ImGuiMod_Ctrl});
+    const Uuid second = s.entityNamed("Crate 2");
+    constexpr glm::vec3 kSecondTop{17.5f, -1.0f, -11.5f};
+    const std::vector<Uuid> crates{s.crate, second};
+    const auto selectBoth = [&] {
+        s.clickAt(kCrateTop);
+        s.clickAt(kSecondTop, ImGuiMod_Shift);
+        CHECK(s.state().selection == editor::Selection({}, crates));
+    };
+    const auto areNewAndSelected = [&](std::size_t count) {
+        const std::vector<Uuid>& now = s.state().selection.entities;
+        return now.size() == count && std::none_of(now.begin(), now.end(), [&](Uuid id) { return s.world.find(id) == entt::null || id == s.crate || id == second; });
+    };
+    const WorldState before = capture(s.world);
+    selectBoth();
+    s.press(ImGuiKey_D, {ImGuiMod_Ctrl});
+    CHECK(areNewAndSelected(2) && s.history.undoName() == "Duplicate selection");
+    s.press(ImGuiKey_Z, {ImGuiMod_Ctrl});
+    selectBoth();
+    s.press(ImGuiKey_D, {ImGuiMod_Ctrl, ImGuiMod_Shift});
+    CHECK(areNewAndSelected(2) && s.definitionOf(s.state().selection.entities[0]) == s.crateDefinition);
+    s.press(ImGuiKey_Z, {ImGuiMod_Ctrl});
+    CHECK(capture(s.world) == before);
+
+    selectBoth();
+    s.press(ImGuiKey_G, {ImGuiMod_Ctrl});
+    const Uuid group = s.entityNamed("Group");
+    CHECK(s.isOnlySelected(group));
+    s.press(ImGuiKey_D, {ImGuiMod_Ctrl});
+    const Uuid copy = s.state().selection.entities.at(0);
+    CHECK(copy != group && s.world.find(copy) != entt::null);
+    s.press(ImGuiKey_G, {ImGuiMod_Ctrl, ImGuiMod_Shift});
+    CHECK(s.world.find(copy) == entt::null && s.state().selection.entities.size() == 2 && s.world.sceneEntities().size() == before.entities.size() + 1);
+    s.press(ImGuiKey_Delete);
+    s.editor.select(group);
+    s.frames(2);
+    s.press(ImGuiKey_G, {ImGuiMod_Ctrl, ImGuiMod_Shift});
+    CHECK((std::set<Uuid>(s.state().selection.entities.begin(), s.state().selection.entities.end()) == std::set<Uuid>(crates.begin(), crates.end())));
+    CHECK(capture(s.world).entities == before.entities);
+
+    // Together with voxels, whose copy floats.
+    s.build({-10, -4, 0}, {-4, 0, 1});
+    const uint64_t loose = s.looseCount();
+    selectBoth();
+    s.press(ImGuiKey_0);
+    s.clickAt({-7.5f, 0.0f, 0.5f}, ImGuiMod_Shift);
+    CHECK(s.selectedVoxels() > 0 && s.state().selection.entities == crates);
+    const std::size_t voxels = s.selectedVoxels();
+    s.press(ImGuiKey_D, {ImGuiMod_Ctrl});
+    CHECK(s.state().floating && areNewAndSelected(2) && s.selectedVoxels() == voxels);
+    s.press(ImGuiKey_Escape);
+    CHECK(s.looseCount() > loose && !s.state().floating && s.state().selection.empty());
+
+    // An action that the world refuses leaves the selection as it is.
+    selectBoth();
+    s.refuses = true;
+    s.press(ImGuiKey_D, {ImGuiMod_Ctrl});
+    CHECK(s.state().selection == editor::Selection({}, crates));
+    s.refuses = false;
+
+    s.undoAll();
+    CHECK(capture(s.world) == s.start);
+}
+
 VX_TEST("editor.nested_groups") {
     ToolSession s;
     mustApply(s.world, DestroyEntity{s.crate});

@@ -799,7 +799,7 @@ void acceptBlueprint(const PanelContext& c, const ViewportImage& image) {
                 Selection result = std::move(plan.result);
                 const AssetInfo* info = later.world.assets().groups.info(definition);
                 if (!later.act("Place " + quoted(info ? info->name : ""), std::move(plan))) return;
-                select(later, std::move(result));
+                selectMade(later, std::move(result));
                 later.state.tools.active = Tool::Select;
             });
         }

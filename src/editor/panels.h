@@ -147,9 +147,16 @@ struct EditedText { // a name that is not finished yet
     std::string text;
 };
 
+// What an edit of this frame makes, to be selected in the next one, when it exists.
+struct Made {
+    Uuid openGroup;
+    Selection selection;
+};
+
 struct Editor::State {
     Uuid openGroup;      // null: new voxels are loose. Otherwise they belong to this group
-    Selection selection; // on the level of the open group
+    Selection selection; // on the level of the open group; all of it exists
+    std::optional<Made> made;
     std::optional<Floating> floating;
     VoxelVolume shown;   // a copy of the selected voxels: the renderer draws it over everything else
     uint64_t shownNumber = 0; // of its last change
@@ -269,7 +276,8 @@ void whenSettled(const PanelContext& c, std::function<void(const PanelContext&)>
 bool putDown(const PanelContext& c); // false: nothing floats
 std::optional<Edit> landing(const World& world, const Editor::State& state); // the edit that puts them down
 
-void select(const PanelContext& c, Selection selection); // only when settled
+void select(const PanelContext& c, Selection selection); // only when settled, and only what exists
+void selectMade(const PanelContext& c, Selection selection); // what the edits of this frame make
 void selectEntity(const PanelContext& c, Uuid entity, Combine how = Combine::Replace); // on whatever level it is: opens the group around it
 void deselect(const PanelContext& c);
 void selectAll(const PanelContext& c); // all voxels of the level
