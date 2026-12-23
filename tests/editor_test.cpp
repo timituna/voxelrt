@@ -9,6 +9,7 @@
 #include "core/systems.h"
 #include "editor/actions.h"
 #include "editor/editor.h"
+#include "editor/field_editor.h"
 #include "editor/launcher.h"
 #include "editor/panels.h"
 #include "io/project_file.h"
@@ -1863,4 +1864,16 @@ VX_TEST("editor.many_mixed_steps_can_be_undone_and_redone") { // design v2.5 9.2
         updateDerived(f.world);
         CHECK_MSG(capture(f.world) == states[i] && pictureOf(f.world) == pictures[i], "redo to step {}", i);
     }
+}
+
+VX_TEST("editor.names") {
+    CHECK(editor::displayName("run_speed") == "Run speed" && editor::displayName("jumpHeight") == "Jump height" && editor::displayName("fovY") == "Fov Y");
+    EditorSession s;
+    const Uuid entity = s.world.sceneEntities().back();
+    s.click({kDisplay.x * 0.5f, kDisplay.y * 0.2f}); // the image has the focus, not the Scene panel
+    s.editor.select(entity);
+    s.press(ImGuiKey_F2);
+    s.type("Hut");
+    s.press(ImGuiKey_Enter);
+    CHECK_MSG(s.world.registry().get<Name>(s.world.find(entity)).value == "Hut", "it is called \"{}\"; last step: {}", s.world.registry().get<Name>(s.world.find(entity)).value, s.history.canUndo() ? s.history.undoName() : "none");
 }

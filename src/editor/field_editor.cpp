@@ -20,7 +20,7 @@ std::string displayName(std::string_view field) {
             text += ' ';
             const bool acronym = i + 1 == field.size() || std::isupper(static_cast<unsigned char>(field[i + 1]));
             text += static_cast<char>(acronym ? c : std::tolower(c)); // "fovY" -> "Fov Y"
-        } else text += field[i];
+        } else text += c == '_' ? ' ' : field[i]; // of a script: "run_speed" -> "Run speed"
     }
     return text;
 }
