@@ -45,7 +45,7 @@ public:
         readModels(project);
         readScene(project);
         const glm::mat4 none(1.0f);
-        for (const Uuid id : roots_) place(id, none, false, glm::ivec3(0), scene_);
+        for (const Uuid id : roots_) place(id, none, false, glm::ivec3(0), scene_, 1);
         for (const auto& [id, components] : scene_) createEntity({}, id, components);
         // Version 1 had a list of models apart from the scene. What nothing uses is still there: as a blueprint.
         for (const auto& [id, model] : models_)
@@ -169,8 +169,9 @@ private:
     // Turns the entity and everything below it into records for `out`, the contents of a group at `origin` or
     // the scene. `worldFromParent` includes rotations: groups do not have them, so what is inside keeps its
     // place in the world instead.
-    void place(Uuid id, const glm::mat4& worldFromParent, bool hidden, glm::ivec3 origin, Records& out) {
+    void place(Uuid id, const glm::mat4& worldFromParent, bool hidden, glm::ivec3 origin, Records& out, std::size_t level) {
         const OldEntity& old = entities_.at(id);
+        if (level > kMostLevels) return warn(std::format("\"{}\" was left out: groups can be at most {} deep in each other.", nameOf(old.components), kMostLevels));
         std::vector<AnyComponent> components = old.components;
         const Transform* local = find<Transform>(components);
         const glm::mat4 worldFromLocal = local ? worldFromParent * toMatrix(*local) : worldFromParent;
@@ -194,7 +195,7 @@ private:
         const glm::ivec3 position(glm::round(glm::clamp(glm::vec3(worldFromLocal[3]), -1e6f, 1e6f)));
         Records children;
         const bool isHidden = hidden || find<Disabled>(components);
-        for (const Uuid child : old.children) place(child, worldFromLocal, isHidden, position, children);
+        for (const Uuid child : old.children) place(child, worldFromLocal, isHidden, position, children, level + 1);
         const std::string name = nameOf(components);
         std::vector<AnyComponent> group{Name{name}, Transform{glm::vec3(position - origin), {1.0f, 0.0f, 0.0f, 0.0f}}, GroupRef{definitionOf(id, old.model, name, std::move(children))}};
         if (find<Disabled>(components)) group.push_back(Disabled{});

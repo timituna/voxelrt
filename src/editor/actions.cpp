@@ -264,13 +264,31 @@ bool Selection::contains(Uuid entity) const {
     return std::find(entities.begin(), entities.end(), entity) != entities.end();
 }
 
+std::string whyClosed(const World& world, Uuid group) {
+    const GroupRef* ref = groupRefOf(world, group);
+    if (!ref) return "it is no group";
+    if (isMissing(world, ref->definition)) return "the file of " + quoted(nameOf(world, group)) + " is missing or damaged";
+    // Further away than any group whose voxels are in the world. Only an edited file can have that, and the numbers of
+    // cells would not be large enough.
+    if (glm::any(glm::greaterThan(glm::abs(gridOrigin(world.registry(), world.find(group))), kReach * 2)))
+        return quoted(nameOf(world, group)) + " is far outside of the world. Give it another position first";
+    return {};
+}
+
 std::optional<Level> levelOf(const World& world, Uuid group) {
     if (group.isNull()) return Level{.group = {}, .owner = {}, .voxels = &world.looseVoxels()};
-    const GroupRef* ref = groupRefOf(world, group);
-    const VoxelVolume* voxels = ref ? world.volume(ref->definition) : nullptr;
-    if (!voxels) return std::nullopt;
-    return Level{group, ref->definition, gridOrigin(world.registry(), world.find(group)), voxels, world.assets().groups.get(ref->definition)->imageOffset};
+    if (!whyClosed(world, group).empty()) return std::nullopt;
+    const Uuid definition = groupRefOf(world, group)->definition;
+    return Level{group, definition, gridOrigin(world.registry(), world.find(group)), world.volume(definition), world.assets().groups.get(definition)->imageOffset};
 }
+
+namespace {
+// Loose voxels can only be in the world. Those of a group may stick out of it, if a file says so.
+bool isRoomFor(const Level& to, const std::optional<CellBox>& inWorld) {
+    return !to.group.isNull() || !inWorld || vx::contains({kWorldLo, kWorldHi}, *inWorld);
+}
+constexpr const char* kSticksOut = " reaches over the edge of the world. Move it inside first";
+} // namespace
 
 MaterialAsset withLayout(MaterialAsset material, TextureLayout layout) {
     const MaterialAsset before = material;
@@ -465,7 +483,7 @@ Plan renameEntity(const World& world, Uuid entity, const std::string& name) {
 
 Plan moveInTree(const World& world, std::span<const Uuid> entities, Uuid group, uint32_t index) {
     const std::optional<Level> to = levelOf(world, group);
-    if (!to) return impossible("the file of that group is missing or damaged");
+    if (!to) return impossible(whyClosed(world, group));
     const std::vector<Uuid> members = membersOf(world, *to);
     index = std::min(index, uint32_t(members.size()));
     std::set<Uuid> moved; // members that are taken out of the order first
@@ -542,7 +560,7 @@ Plan groupSelection(const World& world, const Level& level, const Selection& sel
 
 Plan addToGroup(const World& world, const Level& level, const Selection& selection, Uuid group) {
     const std::optional<Level> to = levelOf(world, group);
-    if (!to || !isGroup(world, group)) return impossible("the file of that group is missing or damaged");
+    if (!to || group.isNull()) return impossible(whyClosed(world, group));
     if (world.registry().all_of<Hidden>(world.find(group))) return impossible("that group is hidden. Show it first");
     const std::vector<Uuid> members = membersOf(world, level);
     std::vector<Uuid> selected = inOrder(members, selection);
@@ -580,6 +598,7 @@ Plan takeOut(const World& world, const Level& level, const Selection& selection)
     if (!to || (selected.empty() && selection.cells.empty())) return impossible("nothing is selected");
     if (!selection.cells.empty() && world.registry().all_of<Hidden>(world.find(to->voxelEntity()))) return impossible("the loose voxels are hidden. Show them first");
     const glm::ivec3 movement = level.origin - to->origin;
+    if (!selection.cells.empty() && !isRoomFor(*to, selection.cells.bounds()->movedBy(level.origin))) return impossible(quoted(nameOf(world, level.group)) + kSticksOut);
     Plan plan;
     if (!selection.cells.empty()) { // they were in front of the voxels around the group
         VolumeDraft draft(to->voxels);
@@ -607,14 +626,16 @@ Plan ungroup(const World& world, const Level& level, std::span<const Uuid> group
         const GroupRef* ref = groupRefOf(world, group);
         if (!ref) continue;
         const std::optional<Level> inside = levelOf(world, group);
-        if (!inside) return impossible("the file of " + quoted(nameOf(world, group)) + " is missing or damaged");
+        if (!inside) return impossible(whyClosed(world, group));
         if (world.registry().all_of<Hidden>(entity)) return impossible(quoted(nameOf(world, group)) + " is hidden. Show it first");
         if (!inside->voxels->chunks.empty() && world.registry().all_of<Hidden>(world.find(level.voxelEntity())))
             return impossible("the loose voxels are hidden. Show them first");
+        const std::optional<CellBox> box = solidBounds(*inside->voxels);
+        if (box && !isRoomFor(level, box->movedBy(inside->origin))) return impossible(quoted(nameOf(world, group)) + kSticksOut);
 
         const glm::ivec3 movement = inside->origin - level.origin;
         for (const VoxelRun& run : allRuns(*inside->voxels)) draft.set(runAt(run.cell() + movement, run.material, run.length));
-        if (const std::optional<CellBox> box = solidBounds(*inside->voxels)) plan.result.cells.add(solidCells(*inside->voxels, *box).movedBy(movement));
+        if (box) plan.result.cells.add(solidCells(*inside->voxels, *box).movedBy(movement));
         const EntityKey key = keyOf(world.registry(), entity);
         plan.commands.push_back(DestroyEntity{key.id, key.owner});
         order.erase(order.begin() + std::ptrdiff_t(i));

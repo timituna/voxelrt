@@ -178,6 +178,35 @@ ApplyResult World::apply(const Command& command) {
 
 // ---- entities -----------------------------------------------------------------------------------
 
+// How deep groups are in each other from here inwards, counting the first. They never form a circle.
+std::size_t World::levelsIn(Uuid definition) const {
+    std::set<Uuid> level{definition};
+    for (std::size_t count = 0;; ++count) {
+        if (level.empty()) return count;
+        std::set<Uuid> next;
+        for (const Uuid id : level)
+            if (const GroupDefinition* group = assets_.groups.get(id))
+                for (const EntityRecord& child : group->children)
+                    if (const GroupRef* ref = componentOf<GroupRef>(child)) next.insert(ref->definition);
+        level = std::move(next);
+    }
+}
+std::size_t World::levelsAround(Uuid definition) const { // and from there outwards
+    if (!assets_.groups.find(definition).isValid() || assets_.groups.count() < kMostLevels) return 1; // new, or it cannot matter
+    std::set<Uuid> level{definition};
+    for (std::size_t count = 0;; ++count) {
+        if (level.empty()) return count;
+        std::set<Uuid> next;
+        assets_.groups.forEach([&](AssetHandle<GroupDefinition>, const AssetInfo& info, const GroupDefinition& group) {
+            if (std::any_of(group.children.begin(), group.children.end(), [&](const EntityRecord& child) {
+                    const GroupRef* ref = componentOf<GroupRef>(child);
+                    return ref && level.contains(ref->definition);
+                })) next.insert(info.id);
+        });
+        level = std::move(next);
+    }
+}
+
 std::string World::check(Uuid owner, Uuid id, const AnyComponent& component) const {
     FieldValidator fields;
     AnyComponent copy = component; // visit() takes a mutable reference
@@ -195,6 +224,7 @@ std::string World::check(Uuid owner, Uuid id, const AnyComponent& component) con
     if (const auto* ref = std::get_if<GroupRef>(&component)) {
         if (!assets_.groups.find(ref->definition).isValid()) return "the group definition does not exist";
         if (!owner.isNull() && containsDefinition(*this, ref->definition, owner)) return "a group cannot contain a copy of itself";
+        if (!owner.isNull() && levelsAround(owner) + levelsIn(ref->definition) > kMostLevels) return std::format("groups can be at most {} deep in each other", kMostLevels);
     }
     if (!owner.isNull()) {
         if (std::holds_alternative<ActiveCamera>(component)) return "only a camera outside of groups can be the one that is used";

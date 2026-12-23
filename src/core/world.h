@@ -150,6 +150,8 @@ private:
     // Empty string = the component may be stored on this entity (which may not exist yet).
     std::string check(Uuid owner, Uuid id, const AnyComponent& component) const;
     std::string check(Uuid owner, const EntityRecord& entity) const; // of a new entity
+    std::size_t levelsIn(Uuid definition) const;
+    std::size_t levelsAround(Uuid definition) const;
     std::string checkAll(Uuid owner, Uuid id, const std::vector<AnyComponent>& components) const; // each one, and that none is there twice
     std::string checkMaterials(const Chunk& chunk) const;            // all of them exist
 
@@ -195,6 +197,9 @@ template <class T> const T* componentOf(const std::vector<AnyComponent>& compone
     return nullptr;
 }
 template <class T> const T* componentOf(const EntityRecord& record) { return componentOf<T>(record.components); }
+
+// Groups are in each other at most this deep. Everything that follows them into each other can rely on that.
+inline constexpr std::size_t kMostLevels = 256;
 
 // Definitions that belong to the project: used by the scene or saved as a blueprint, or used by such ones.
 std::vector<Uuid> definitionsInUse(const World& world); // sorted

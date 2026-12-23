@@ -572,6 +572,29 @@ VX_TEST("core.volume_codec_round_trip") {
     CHECK(encodeVolume({})->size() < 20 && !encodeChunk({}));
 }
 
+VX_TEST("core.groups_have_a_limited_depth") {
+    World world;
+    std::vector<Uuid> chain{addDefinition(world, solidBox({1, 1, 1}), "0")}; // each contains the one before
+    while (chain.size() < kMostLevels) {
+        chain.push_back(addDefinition(world, {}, std::to_string(chain.size())));
+        addGroup(world, chain[chain.size() - 2], {1, 0, 0}, chain.back());
+    }
+    addGroup(world, chain.back());
+    updateDerived(world);
+    CHECK(world.tree().nodes.size() == kMostLevels);
+    const auto refused = [&](const Command& command) {
+        const ApplyResult result = world.apply(command);
+        return !result.ok && result.error.find("deep") != std::string::npos;
+    };
+    const auto holding = [](Uuid definition) { return std::vector<AnyComponent>{Name{"g"}, Transform{}, GroupRef{definition}}; };
+    Uuid outer = addDefinition(world, {}, "outer");
+    CHECK(refused(CreateEntity{generateUuid(), holding(chain.back()), outer}));                                           // around all of them
+    CHECK(refused(CreateDefinition{generateUuid(), "new", encodeVolume({}), {{generateUuid(), holding(chain.back())}}})); // also in one go
+    CHECK(refused(CreateEntity{generateUuid(), holding(outer), chain.front()}));                                          // in the innermost
+    addGroup(world, outer, {}, chain[1]); // beside it: just as deep as before
+    addGroup(world, chain[chain.size() - 2], {}, outer = addDefinition(world, {}, "other"));
+}
+
 VX_TEST("core.volume_codec_refuses_damaged_data") {
     VoxelVolume volume;
     applyRuns(volume, std::vector{runAt({0, 0, 0}, 2, 50), runAt({3, 39, 29}, 300, 40), runAt({5, 5, 5}, 200)});

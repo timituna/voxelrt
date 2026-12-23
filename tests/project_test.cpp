@@ -484,6 +484,47 @@ VX_TEST("project.groups_that_contain_themselves") { // design v2.5 8: loading ch
     CHECK(capture(*project.world).entities == capture(world).entities && project.world->assets().groups.count() == 3);
 }
 
+// Files that describe thousands of groups in each other ended 0.5.0: much of the program follows them recursively.
+VX_TEST("project.groups_that_are_very_deep_in_each_other") {
+    const TempDir dir;
+    World world;
+    app::buildNewProject(world, 0.1f);
+    io::SavedFiles saved;
+    io::Storage storage;
+    io::saveProject(dir.path(), world, "p", saved, storage);
+    constexpr int kDeep = 1200;
+    const auto id = [](int n) { return toString(Uuid{0x1111111111114111ull, 0x8000000000000000ull + uint64_t(n)}); };
+    const auto entity = [&](int n) {
+        return std::format(R"({{"id": "{}", "components": {{"Name": {{"value": "Level {}"}}, "Transform": {{"position": [1, 0, 0]}}, "GroupRef": {{"definition": "{}"}}}}}})", id(n + kDeep), n, id(n));
+    };
+    const std::vector<std::byte> voxels = *encodeVolume(solidBox({2, 2, 2}));
+    std::string list;
+    for (int i = 0; i < kDeep; ++i) {
+        writeText(dir.path() / "groups" / (id(i) + ".json"),
+                  std::format(R"({{"version": 4, "name": "Level {}", "children": [{}]}})", i, i + 1 < kDeep ? entity(i + 1) : ""));
+        storage.write(dir.path() / "groups" / (id(i) + ".vxm"), voxels);
+        list += std::format(R"({}{{"id": "{}", "name": "Level {}"}})", i ? ", " : "", id(i), i);
+    }
+    const std::string project = readText(dir.path() / "project.vxproj");
+    const std::size_t at = project.find("\"groups\": []");
+    CHECK(at != std::string::npos);
+    writeText(dir.path() / "project.vxproj", std::string(project).replace(at, 12, "\"groups\": [" + list + "]"));
+    replaceIn(dir.path() / "scenes/main.vxscene", "\"entities\": [", "\"entities\": [" + entity(0) + ", ");
+
+    io::LoadedProject loaded = io::loadProject(dir.path());
+    CHECK(!loaded.warnings.empty() && loaded.warnings[0].find("256 deep") != std::string::npos);
+    CHECK(loaded.world->assets().groups.count() == kDeep); // all are there, only not all in each other
+    uint32_t deepest = 0;
+    for (const SceneTree::Node& node : loaded.world->tree().nodes) deepest = std::max(deepest, node.depth + 1);
+    CHECK_MSG(deepest <= kMostLevels && deepest > 0, "{}", deepest);
+    const auto deep = io::readFile(dir.path() / "groups" / (id(255) + ".json"));
+    io::saveProject(dir.path(), *loaded.world, "p", loaded.saved, storage);
+    CHECK(io::loadProject(dir.path()).warnings.empty());
+    std::size_t kept = 0;
+    for (const auto& [name, bytes] : filesIn(dir.path() / "groups")) kept += name.ends_with(".json.damaged");
+    CHECK_MSG(kept >= kDeep / kMostLevels, "{}", kept);
+}
+
 VX_TEST("project.unknown_material_numbers") {
     const TempDir dir;
     World world;

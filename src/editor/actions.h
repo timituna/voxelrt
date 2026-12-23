@@ -27,7 +27,8 @@ struct Level {
 
     Uuid voxelEntity() const { return group.isNull() ? kLooseVoxels : group; }
 };
-std::optional<Level> levelOf(const World& world, Uuid group); // nullopt: there is no such group, or its file is missing
+std::optional<Level> levelOf(const World& world, Uuid group); // nullopt: there is no such group, or see whyClosed()
+std::string whyClosed(const World& world, Uuid group);        // why nothing in it can be changed; empty: it can
 std::vector<Uuid> membersOf(const World& world, const Level& level); // the entities directly on it, in order
 Uuid memberId(const Level& level, Uuid record); // the entity that shows a record of the level's owner
 // The same material with another layout: sides that get a field of their own begin with the image they show now.

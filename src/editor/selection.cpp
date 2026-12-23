@@ -137,7 +137,7 @@ void selectEntity(const PanelContext& outer, Uuid entity, Combine how) {
         if (c.isPlaying()) return select(c, {{}, {entity}});
         const Uuid around = groupAround(c.world, entity);
         if (around != c.state.openGroup) { // only what is on the level can be selected
-            if (!levelOf(c.world, around)) return;
+            if (!levelOf(c.world, around)) return c.notify("Not possible: " + whyClosed(c.world, around) + ".");
             select(c, {});
             c.state.openGroup = around;
         }
@@ -197,7 +197,7 @@ std::string describeSelection(const PanelContext& c) { // counting bits would ta
 
 void openGroup(const PanelContext& outer, Uuid group) {
     whenSettled(outer, [group](const PanelContext& c) {
-        if (!levelOf(c.world, group)) return c.notify("The file with the contents of this group is missing or damaged.");
+        if (!levelOf(c.world, group)) return c.notify("Not possible: " + whyClosed(c.world, group) + ".");
         select(c, {});
         c.state.openGroup = group;
         c.state.showInTree = group;

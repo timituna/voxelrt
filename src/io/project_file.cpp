@@ -280,7 +280,7 @@ private:
             definition.components.erase(definition.components.begin()); // a Name, which entities always have
             addUnknownScripts(definition.components);
         }
-        const std::vector<AnyComponent> components = std::exchange(definition.components, {}); // one by one, so that a bad one costs only itself
+        const std::vector<AnyComponent> components = definition.components;
 
         std::string error;
         if (std::optional<VoxelVolume> volume = readVolume(voxelFile, name, error)) {
@@ -291,23 +291,20 @@ private:
         }
 
         open_.insert(id);
-        std::vector<std::pair<Uuid, std::vector<AnyComponent>>> entities = readEntities(*children);
+        const std::vector<std::pair<Uuid, std::vector<AnyComponent>>> entities = readEntities(*children);
         open_.erase(id);
-        if (!definition.voxels) { // nothing about it can be changed, so the children have to be there from the start
-            for (auto& [child, parts] : entities) definition.children.push_back({child, std::move(parts)});
-            definition.components = components;
-            if (!apply(definition, &error)) {
-                definition.children.clear();
-                definition.components.clear();
-                apply(definition);
-            }
-            return;
+        for (const auto& [child, parts] : entities) definition.children.push_back({child, parts});
+        definition.components = components;
+        if (!apply(definition)) { // something is not possible. One by one, it costs only itself
+            definition.children.clear();
+            definition.components.clear();
+            apply(definition);
+            if (!definition.voxels) return; // nothing about a placeholder can be changed
+            for (const AnyComponent& component : components)
+                if (!apply(SetComponent{id, component, id}, &error)) lost(std::format("\"{}\": {}.", name, error));
+            for (const auto& [child, parts] : entities) createEntity(id, child, parts);
         }
-        apply(definition);
-        for (const AnyComponent& component : components)
-            if (!apply(SetComponent{id, component, id}, &error)) lost(std::format("\"{}\": {}.", name, error));
-        for (const auto& [child, parts] : entities) createEntity(id, child, parts);
-        out_.saved.states[voxelFile] = world_.volume(id)->revision;
+        if (definition.voxels) out_.saved.states[voxelFile] = world_.volume(id)->revision;
     }
 
     std::vector<std::pair<Uuid, std::vector<AnyComponent>>> readEntities(const Json& list) {
@@ -327,6 +324,9 @@ private:
                 if (!ref || ref->definition.isNull()) continue;
                 if (open_.contains(ref->definition)) {
                     lost(std::format("\"{}\" was left out: a group cannot contain a copy of itself.", nameOf(values)));
+                    isPossible = false;
+                } else if (open_.size() >= kMostLevels) {
+                    lost(std::format("\"{}\" was left out: groups can be at most {} deep in each other.", nameOf(values), kMostLevels));
                     isPossible = false;
                 } else {
                     createGroup(ref->definition);

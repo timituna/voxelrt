@@ -1779,6 +1779,33 @@ VX_TEST("editor.adding_to_a_group_keeps_what_is_seen") {
     CHECK(now == picture);
 }
 
+// Only an edited file can have groups outside of the world. In 0.5.0, ungrouping one at x = 70,000 put its voxels at 4,464.
+VX_TEST("editor.groups_outside_of_the_world") {
+    ActionFixture f;
+    const auto put = [&](int x) {
+        mustApply(f.world, SetComponent{f.trees[0], Transform{{float(x), 0, 0}, {1, 0, 0, 0}}});
+        updateDerived(f.world);
+    };
+    const auto refused = [](const editor::Plan& plan, std::string_view why) { return plan.commands.empty() && plan.problem.find(why) != std::string::npos; };
+    CellSet cell;
+    cell.add({0, 0, 0});
+    for (const int x : {70'000, -70'000, 1'000'000, 40'000}) {
+        put(x);
+        CHECK(!editor::levelOf(f.world, f.trees[0]) && !editor::whyClosed(f.world, f.trees[0]).empty());
+        CHECK(refused(editor::ungroup(f.world, f.level(), std::array{f.trees[0]}), "outside of the world"));
+        CHECK(refused(editor::addToGroup(f.world, f.level(), f.only(f.trees[1]), f.trees[0]), "outside of the world"));
+        CHECK(refused(editor::moveInTree(f.world, std::array{f.trees[1]}, f.trees[0], 0), "outside of the world"));
+    }
+    put(4095); // it sticks out
+    CHECK(editor::levelOf(f.world, f.trees[0]) && refused(editor::ungroup(f.world, f.level(), std::array{f.trees[0]}), "edge of the world"));
+    const editor::Level inside = f.level(f.trees[0]);
+    CHECK(refused(editor::takeOut(f.world, inside, {solidCells(*inside.voxels, *solidBounds(*inside.voxels)), {}}), "edge of the world"));
+    put(4000);
+    const uint64_t before = countVoxels(f.world.looseVoxels()), tree = countVoxels(*f.world.volume(f.treeDefinition));
+    f.perform("ungroup", editor::ungroup(f.world, f.level(), std::array{f.trees[0]}));
+    CHECK(countVoxels(f.world.looseVoxels()) == before + tree);
+}
+
 VX_TEST("editor.a_group_cannot_contain_itself") {
     ActionFixture f;
     const Uuid house = f.houses[0], other = f.houses[1];
