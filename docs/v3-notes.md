@@ -85,7 +85,8 @@ up the stairs, around the balcony, up with the lift, and digging. Afterwards the
 - The [guide](scripting.md) was followed step by step in the real window, up to a walking character, starting with a new
   project. A test runs all scripts in it. Whether somebody who does not know the program gets there, too, only such a
   person can say.
-- **Not checked:** the frame rate on the RTX 4080 (§12.1). The commands for that are in [performance](perf.md).
+- The targets for speed (§12.1) are met. On the RTX 4080 laptop, the lighthouse takes 6.5 ms per picture at 1080p:
+  [performance](perf.md).
 
 ## Known limits
 

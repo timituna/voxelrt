@@ -4,8 +4,8 @@ GPU timestamps, release build, default camera of a built-in scene.
 
 ## Version 0.5: the lighthouse
 
-The targets of [design v3](design-v3.md) 12.1 are for the RTX 4080 laptop with the example project at 1080p. **The one for
-the GPU is not measured yet.** This plays ten seconds of it, 600 frames, and prints all three numbers:
+The targets of [design v3](design-v3.md) 12.1 are for the RTX 4080 laptop with the example project at 1080p. All three are
+met. This plays ten seconds of it, 600 frames, and prints the times:
 
 ```bash
 ./build/release/bin/voxel-app --project examples/lighthouse --headless lighthouse.png --size 1080p --samples 1 --play 600
@@ -13,11 +13,22 @@ the GPU is not measured yet.** This plays ten seconds of it, 600 frames, and pri
 
 | Target | Value | Measured |
 |---|---|---|
-| Frame rate at 1 sample per pixel | At least 30 per second, so a `trace` median of at most 33.3 ms | Not yet |
-| CPU time per frame for scripts, simulation, water and particles | At most 8 ms | **4.2 ms** in the median of 300 frames, on one core of a 2.1 GHz Xeon |
-| Delay after pressing Play | Under 0.5 s | **0.03 s**: 4 ms for the copy and the scripts, 25 ms for the first frame, in which the coastline is found |
+| Frame rate at 1 sample per pixel | At least 30 per second, so a `trace` median of at most 33.3 ms | **6.5 ms** on the RTX 4080 laptop |
+| CPU time per frame for scripts, simulation, water and particles | At most 8 ms | **1.8 ms** on the same laptop, 4.2 ms on one core of a 2.1 GHz Xeon |
+| Delay after pressing Play | Under 0.5 s | **0.03 s** on the Xeon: 4 ms for the copy and the scripts, 25 ms for the first frame, in which the coastline is found |
 
-Most of the CPU time is the sea with its 1024 × 1024 columns:
+The run on the laptop, version 0.5.0 on Fedora 45, 2026-12-23. The camera stands behind the character on the beach, so other
+views can cost more, and the editor's own panels are not included:
+
+| What | Median | Worst |
+|---|---|---|
+| GPU upload | 0.18 ms | 0.28 ms |
+| GPU trace | 6.46 ms | 9.55 ms |
+| CPU play | 1.80 ms | 15.05 ms |
+
+On the Xeon, the worst CPU time is that of the first frame, 25 ms. All others stay below 7 ms.
+
+Most of the CPU time is the sea with its 1024 × 1024 columns. This and the following were measured on the Xeon:
 
 | Water, four waves | Heights | Heights and shore contacts |
 |---|---|---|
