@@ -1352,7 +1352,7 @@ VX_TEST("editor.many_mixed_steps_can_be_undone_and_redone") { // design v2.5 9.2
     std::vector<Picture> pictures{pictureOf(f.world)};
     std::mt19937 rng(50);
     std::map<int, int> done;
-    for (int step = 0; step < 84; ++step) {
+    for (int step = 0; step < 98; ++step) {
         // On a random level, with a random selection.
         std::vector<Uuid> groups{{}};
         for (const SceneTree::Node& node : f.world.tree().nodes)

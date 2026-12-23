@@ -1,4 +1,4 @@
-// Rays that go on through transparent materials (design v2 7, ADR-0029). Light passes straight through and
+// Rays that go on through transparent materials (design v2 7, ADR-0031). Light passes straight through and
 // takes the colour of the material with distance: no bending, no blur.
 #ifndef VX_TRANSPARENCY_GLSL
 #define VX_TRANSPARENCY_GLSL

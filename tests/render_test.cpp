@@ -10,6 +10,7 @@
 #include "app/self_test.h"
 #include "core/raycast.h"
 #include "core/systems.h"
+#include "core/undo.h"
 #include "core/volume_codec.h"
 #include "core/voxel_ops.h"
 #include "gpu/barrier.h"
@@ -19,6 +20,10 @@
 #include "render/renderer.h"
 #include "temp_dir.h"
 #include "world_state.h"
+
+#if VX_HAS_EDITOR
+#include "editor/actions.h"
+#endif
 
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -658,6 +663,44 @@ VX_TEST("render.many_volumes_in_one_cell_have_one_winner") { // whatever the tre
         }
     });
 }
+
+#if VX_HAS_EDITOR
+VX_TEST("render.grouping_does_not_change_the_image") { // design v2.5 3.4 and 9.2
+    withGpu([](gpu::Context& context) {
+        World world;
+        app::buildScene(world, app::SceneKind::Models);
+        Session session(context, kSmall);
+        const std::vector<uint8_t> before = session.image(world, 2);
+        UndoStack history;
+        const auto perform = [&](editor::Plan plan) {
+            CHECK_MSG(plan.problem.empty(), "{}", plan.problem);
+            CHECK(history.perform(world, {"step", plan.commands, 0, true}).empty());
+            updateDerived(world);
+            return plan.result;
+        };
+        // Every second group, the lights, and the loose voxels on one side.
+        editor::Selection selection;
+        for (std::size_t i = 0; i < world.sceneEntities().size(); i += 2) {
+            const Uuid id = world.sceneEntities()[i];
+            if (!world.registry().any_of<ActiveCamera, Environment>(world.find(id))) selection.entities.push_back(id);
+        }
+        CellBox half = *solidBounds(world.looseVoxels());
+        half.hi.x = (half.lo.x + half.hi.x) / 2;
+        selection.cells = solidCells(world.looseVoxels(), half);
+        CHECK(selection.entities.size() > 5 && selection.cells.count() > 1000);
+
+        const editor::Selection group = perform(editor::groupSelection(world, *editor::levelOf(world, {}), selection));
+        CHECK_MSG(session.image(world, 2) == before, "grouped");
+        const editor::Selection outer = perform(editor::groupSelection(world, *editor::levelOf(world, {}), group)); // deeper
+        CHECK_MSG(session.image(world, 2) == before, "grouped twice");
+        perform(editor::ungroup(world, *editor::levelOf(world, {}), outer.entities));
+        perform(editor::ungroup(world, *editor::levelOf(world, {}), group.entities));
+        CHECK_MSG(session.image(world, 2) == before, "ungrouped");
+        while (history.canUndo()) history.undo(world);
+        CHECK_MSG(session.image(world, 2) == before, "undone");
+    });
+}
+#endif
 
 VX_TEST("render.everything_outside_the_open_group_is_dimmed") { // design v2.5 3.2
     withGpu([](gpu::Context& context) {

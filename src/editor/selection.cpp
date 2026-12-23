@@ -153,10 +153,10 @@ Uuid selectedGroup(const PanelContext& c) {
     return selection.cells.empty() && selection.entities.size() == 1 && isGroup(c.world, selection.entities[0]) ? selection.entities[0] : Uuid{};
 }
 
-std::string describe(const PanelContext& c, const Selection& selection) {
+std::string describe(const PanelContext& c, std::size_t voxels, const std::vector<Uuid>& entities) {
     const entt::registry& registry = c.world.registry();
     std::size_t groups = 0, lights = 0, cameras = 0;
-    for (const Uuid id : selection.entities) {
+    for (const Uuid id : entities) {
         const Entity entity = c.world.find(id);
         if (entity == entt::null) continue;
         if (registry.all_of<GroupRef>(entity)) ++groups;
@@ -167,12 +167,15 @@ std::string describe(const PanelContext& c, const Selection& selection) {
     const auto add = [&](std::size_t count, const char* one, const char* many) {
         if (count > 0) text += std::format("{}{} {}", text.empty() ? "" : ", ", count, count == 1 ? one : many);
     };
-    add(selection.cells.count(), "voxel", "voxels");
+    add(voxels, "voxel", "voxels");
     add(groups, "group", "groups");
     add(lights, "light", "lights");
     add(cameras, "camera", "cameras");
-    add(selection.entities.size() - groups - lights - cameras, "other", "others");
+    add(entities.size() - groups - lights - cameras, "other", "others");
     return text.empty() ? "nothing" : text;
+}
+std::string describeSelection(const PanelContext& c) { // counting bits would take long for a whole landscape
+    return describe(c, countVoxels(c.state.shown), c.state.selection.entities);
 }
 
 // ---- open groups ----------------------------------------------------------------------------------

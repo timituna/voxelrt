@@ -58,7 +58,7 @@ void groupContents(const PanelContext& c, Uuid id, const GroupRef& ref) {
 }
 
 // Voxels do not rotate and stand on the grid of the world, so the Transform of a group is three whole
-// numbers (ADR-0032).
+// numbers (ADR-0034).
 void groupPosition(const PanelContext& c, Entity entity, Uuid id, Transform& transform, FieldEditor& fields) {
     rowLabel("Position");
     glm::ivec3 position(glm::round(transform.position));

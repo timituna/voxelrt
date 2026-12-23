@@ -290,7 +290,8 @@ private:
                 if (const Combine keys = combineByKeys(); keys != Combine::Replace) stroke.combine = keys;
                 if (const CellBox box = boxOf(stroke); box != stroke.foundIn && !isTooLarge(box)) {
                     stroke.foundIn = box;
-                    stroke.found = selectionIn(c_.world, level_, box);
+                    const Selection found = selectionIn(c_.world, level_, box);
+                    stroke.found = describe(c_, found.cells.count(), found.entities);
                 }
             }
             if (endsBox) finishBox(stroke);
@@ -487,7 +488,7 @@ private:
         const glm::ivec3 size = box.size();
         std::string text = std::format("{} x {} x {}", size.x, size.y, size.z);
         if (isTooLarge(box)) text += ", too large";
-        else if (stroke.tool == Tool::BoxSelect) text += std::format(": {}{}", stroke.combine == Combine::Add ? "+ " : stroke.combine == Combine::Remove ? "- " : "", describe(c_, stroke.found));
+        else if (stroke.tool == Tool::BoxSelect) text += std::format(": {}{}", stroke.combine == Combine::Add ? "+ " : stroke.combine == Combine::Remove ? "- " : "", stroke.found);
         if (stroke.setsDepth) text += stroke.axis == 1 ? "\nMove the mouse up or down (or turn the wheel), then click" : "\nMove the mouse (or turn the wheel) to set the depth, then click";
         drawLabel(list, text);
     }

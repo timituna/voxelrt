@@ -98,7 +98,7 @@ void drawSelectionBar(const PanelContext& c, ImVec2 imageMin) {
     if (connected) ImGui::Checkbox("Only the same material", &tools.sameMaterial);
     if (tools.choosesGroup) {
         ImGui::AlignTextToFramePadding();
-        ImGui::Text("Click the group that gets %s.", describe(c, selection).c_str());
+        ImGui::Text("Click the group that gets %s.", describeSelection(c).c_str());
         ImGui::SameLine();
         if (ImGui::Button("Cancel")) tools.choosesGroup = false;
     } else if (!selection.empty()) {
@@ -109,7 +109,7 @@ void drawSelectionBar(const PanelContext& c, ImVec2 imageMin) {
             return pressed;
         };
         ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(describe(c, selection).c_str());
+        ImGui::TextUnformatted(describeSelection(c).c_str());
         if (button("Group", "Ctrl+G: makes one object of the selection, which can be moved, copied and hidden")) groupSelected(c);
         if (button("Add to group...", "Then click the group in the image or in the Scene panel")) {
             tools.choosesGroup = true;

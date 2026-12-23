@@ -70,10 +70,10 @@ void drawMakeUnique(const PanelContext& c, MaterialNumber material) {
     const GroupRef* ref = group.isNull() ? nullptr : c.world.registry().try_get<GroupRef>(c.world.find(group));
     const VoxelVolume* volume = !selected.cells.empty() ? &c.state.shown : ref ? c.world.volume(ref->definition) : nullptr;
     if (!volume || !volume->usage.contains(material)) return;
-    const std::size_t count = selected.cells.count();
+    const uint64_t count = selected.cells.empty() ? 0 : countVoxels(c.state.shown);
     const char* text = count == 0 ? "Make unique for this group" : count == 1 ? "Make unique for this voxel" : "Make unique for the selected voxels";
     if (ImGui::Button(text, {-FLT_MIN, 0})) {
-        whenSettled(c, [owner = ref ? ref->definition : level.owner, material, isCells = count > 0](const PanelContext& now) {
+        whenSettled(c, [owner = ref ? ref->definition : level.owner, material, isCells = !selected.cells.empty()](const PanelContext& now) {
             const Plan plan = makeMaterialUnique(now.world, owner, material, isCells ? &now.state.selection.cells : nullptr);
             if (now.act("Make material unique", plan)) now.state.newMaterial = plan.material;
         });

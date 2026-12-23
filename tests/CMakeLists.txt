@@ -7,6 +7,7 @@ target_compile_definitions(vx_tests PRIVATE
 if(VX_ENABLE_EDITOR)
     target_sources(vx_tests PRIVATE editor_test.cpp)
     target_link_libraries(vx_tests PRIVATE vx_editor)
+    target_compile_definitions(vx_tests PRIVATE VX_HAS_EDITOR=1)
 endif()
 add_dependencies(vx_tests vx_shaders)
 vx_set_warnings(vx_tests)

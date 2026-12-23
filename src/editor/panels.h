@@ -64,8 +64,8 @@ struct Stroke { // a drag with one of the tools; cells are those of the world
 
     Combine combine = Combine::Replace; // of the tools that select
     std::optional<Selection> before;    // Brush select: what the painted voxels are combined with
-    CellBox foundIn;                    // Box select: what is found in the box at the moment
-    Selection found;
+    CellBox foundIn;                    // Box select: the box for which `found` says what is in it
+    std::string found;
 };
 
 struct Move { // a drag of the arrows
@@ -231,7 +231,8 @@ Combine combineByKeys(); // Shift adds, Alt or Ctrl removes
 
 void openGroup(const PanelContext& c, Uuid group); // null: back to the scene
 void leaveGroup(const PanelContext& c);            // to the level above
-std::string describe(const PanelContext& c, const Selection& selection); // "12 voxels, 2 groups"
+std::string describe(const PanelContext& c, std::size_t voxels, const std::vector<Uuid>& entities); // "12 voxels, 2 groups"
+std::string describeSelection(const PanelContext& c);
 
 // What the menus, buttons and keys do with whatever is selected.
 void deleteSelected(const PanelContext& c);

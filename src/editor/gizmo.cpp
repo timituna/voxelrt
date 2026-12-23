@@ -43,9 +43,11 @@ bool isMovable(const PanelContext& c, const ViewportImage& image, Uuid id) {
 // Everything that would move, as it is now.
 std::optional<Move> beginMove(const PanelContext& c, const ViewportImage& image) {
     const Editor::State& state = c.state;
-    Selection moved{state.selection.cells, {}};
+    Selection moved;
     Move move;
-    move.isWhole = !moved.cells.empty();
+    std::optional<CellBox> box;
+    if (!state.selection.cells.empty()) box = solidBounds(state.shown); // of the same cells, but quicker
+    move.isWhole = box.has_value();
     if (state.floating) move.offset = state.floating->offset;
     for (const Uuid id : state.selection.entities) {
         if (!isMovable(c, image, id)) continue;
@@ -53,13 +55,14 @@ std::optional<Move> beginMove(const PanelContext& c, const ViewportImage& image)
         move.entities.emplace_back(id, c.world.registry().get<Transform>(c.world.find(id)));
         move.isWhole |= isGroup(c.world, id);
     }
-    if (moved.empty()) return std::nullopt;
-    if (!moved.cells.empty() && move.offset != glm::ivec3(0)) moved.cells = moved.cells.movedBy(move.offset);
-    const std::optional<CellBox> box = boundsOf(c.world, c.level(), moved);
+    const Level level = c.level();
+    const bool isOneEntity = !box && moved.entities.size() == 1 && !isGroup(c.world, moved.entities[0]);
+    if (box) box = box->movedBy(level.origin + move.offset);
+    if (const std::optional<CellBox> others = boundsOf(c.world, level, moved)) box = box ? together(*box, *others) : *others;
     if (!box) return std::nullopt;
     move.box = *box;
     move.middle = glm::vec3(box->lo + box->hi) * 0.5f;
-    if (moved.cells.empty() && moved.entities.size() == 1 && !isGroup(c.world, moved.entities[0])) // exactly on its position
+    if (isOneEntity) // exactly on its position
         move.middle = glm::vec3(c.world.registry().get<WorldTransform>(c.world.find(moved.entities[0])).worldFromLocal[3]);
     return move;
 }
