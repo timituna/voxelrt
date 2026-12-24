@@ -65,7 +65,7 @@ was checked. The decisions are in the records [0038 to 0045](adr/README.md). It 
 
 - `rate` counts per second, and for the shore per contact. Their own speed is added to that of the rising water.
 - `gravity` is a multiple of the scene's. Below 0 they rise.
-- They have one plain colour, no glow and no transparency. At most 16,384 exist at once, and further ones are left out.
+- Their colour runs from the first to the last one, without glow or transparency. At most 16,384 exist at once, and further ones are left out.
 
 ## The example
 

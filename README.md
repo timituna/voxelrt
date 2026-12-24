@@ -436,7 +436,8 @@ More: the design in four parts, [the renderer](docs/design.md), [the scene edito
 [free drawing and groups](docs/design-v2.5.md) and [play and scripts](docs/design-v3.md). Where they differ, the later one
 wins. What was decided on the way is in the notes to each part ([1](docs/v1-notes.md), [2](docs/v2-notes.md),
 [3](docs/v2.5-notes.md), [4](docs/v3-notes.md)) and in the [decision records](docs/adr). Measurements are in
-[performance](docs/perf.md).
+[performance](docs/perf.md). The [implementation status](docs/implementation-status.md) sums all of this up, mainly for
+coding agents: what exists, and where and why it differs from the design.
 
 ## Troubleshooting
 
