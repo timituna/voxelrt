@@ -642,7 +642,9 @@ VX_TEST("project.a_script_that_is_not_listed_is_kept") {
     CHECK(session->warnings().size() == 2);
     CHECK(session->warnings()[0].find("\"Door\"") != std::string::npos && session->warnings()[1].find("\"Lamp\"") != std::string::npos);
     const Scripts* const scripts = componentOf<Scripts>(session->world().assets().groups.get(door)->components);
-    CHECK(scripts && scripts->list == (std::vector<ScriptUse>{{script, {{"speed", 5.0}}}}));
+    CHECK(scripts && scripts->list.size() == 1 && scripts->list[0].script == script);
+    const std::vector<ScriptProperty>& properties = scripts->list[0].properties;
+    CHECK(properties.size() == 1 && properties[0].name == "speed" && properties[0].value == PropertyValue(5.0));
     session->save(storage);
     CHECK(app::Session::open(folder)->warnings().empty());
 }
