@@ -635,6 +635,7 @@ void Renderer::updateInstances(const SceneView& view, gpu::Scene& scene) {
         gpu::VolumeInstance out{};
         out.worldFromLocal = out.localFromWorld = glm::mat4(1.0f); // its cells are those of the world
         out.regionMin.x = int(waterPlaces_[i].blocks);
+        out.regionMin.y = surface.lowest;
         out.directory = uint32_t(waterPlaces_[i].columns);
         out.regionDims.z = water.material;
         out.flags = water.flags | gpu::kWater;
@@ -646,9 +647,10 @@ void Renderer::updateInstances(const SceneView& view, gpu::Scene& scene) {
         hasTransparency_ |= view.materials[water.material].transmission > 0.0f && view.materials[water.material].metallic < 1.0f;
     }
     hasWater_ = !view.waters.empty();
-    if (boxes != boxes_) {
+    if (boxes != boxes_ || view.waters.size() != watersInTree_) {
         boxes_ = std::move(boxes);
-        std::vector<gpu::Node> nodes = buildTree(boxes_);
+        watersInTree_ = view.waters.size();
+        std::vector<gpu::Node> nodes = buildTree(boxes_, watersInTree_);
         if (!nodes.empty()) update(nodes_, std::move(nodes));
     }
     for (const uint32_t above : covering)

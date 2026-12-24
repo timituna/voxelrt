@@ -137,3 +137,16 @@ These problems were found in 0.5.1:
 
 A script that did a lot with few calls could go on for seconds before. Now it ends with the message about the 0.1 seconds
 that the [guide](scripting.md#when-something-goes-wrong) names. Spread such work over several frames.
+
+**Views across the sea** took two to three times as long as other views of the lighthouse. On the CPU renderer they take
+14 to 49 % less time now ([measurements](perf.md#version-052-views-across-the-sea)):
+
+- A ray in water or glass looks for other things only up to the place where it leaves the material, not beyond it. Water is
+  looked at before everything else, so this place is known early (`traceScene` in `dda.glsl`, `buildTree` in `bvh.cpp`).
+- A ray deep in the water does not look for the surface below the lowest wave (`traceWater` in `water.glsl`).
+- While something transparent is in the scene, light that would add less than 0.00002 to a pixel is not looked for
+  (`kUnseen` in `common.glsl`). The tone mapping shows everything below 0.00018 as black.
+
+The first two change nothing in the picture. The third one changes up to 0.15 % of the pixels by 1 of 255. Tests:
+`render.water_and_blocks_of_the_same_material_are_one`, `render.touching_glass` and
+`render.glass_colours_the_light_behind_it`.

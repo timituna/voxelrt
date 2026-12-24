@@ -67,8 +67,8 @@ VX_CONST uint kHighlighted    = 2u;    // selected
 VX_CONST uint kTurned         = 4u;    // not on the grid of the world: rays are turned into its own space
 VX_CONST uint kNotForCamera   = 8u;    // the camera is inside of it: seen in reflections and by lights only
 // Water, which has heights instead of voxels: `directory` is where those of its columns begin, 16 bits each, and
-// regionMin.x where there are two for each 8 x 8 columns: the lowest one, and the highest one * 65536. regionDims.z is the
-// number of its material. Its cells are those of the world.
+// regionMin.x where there are two for each 8 x 8 columns: the lowest one, and the highest one * 65536. regionMin.y is the
+// lowest of all. regionDims.z is the number of its material. Its cells are those of the world.
 VX_CONST uint kWater          = 16u;
 VX_CONST uint kMayBeCovered   = 32u;   // something transparent with a higher priority may have voxels in the same cells
 

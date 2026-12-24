@@ -34,8 +34,20 @@ bool traceWater(Node node, GridRay ray, float tMax, uint medium, out GridHit hit
         const ivec3 entry = mix(boxHi - 1, boxLo, equal(ray.forward, ivec3(1)));
         cell = ivec3(mix(vec3(cell), vec3(entry), axis));
     }
+    // Below its lowest place, the surface is nowhere: a ray in the water has to look for it only above that.
+    float tEnd = tExit;
+    if (inside) {
+        const float tLowest = (float(boxLo.y + instances[node.instance].regionMin.y) - ray.origin.y) * ray.inv.y;
+        if (!up) {
+            tEnd = min(tExit, tLowest);
+        } else if (tLowest > t) {
+            t = tLowest;
+            axis = vec3(0.0, 1.0, 0.0);
+            cell = clamp(ivec3(floor(ray.origin + ray.dir * min(t, tExit))), boxLo, boxHi - 1);
+        }
+    }
     int size = 8;   // columns that are looked at together
-    for (uint i = 0u; i < scene.maxSteps && t < tExit && t <= tMax; ++i) {
+    for (uint i = 0u; i < scene.maxSteps && t < tEnd && t <= tMax; ++i) {
         const ivec2 local = cell.xz - boxLo.xz;
         const uint both = waterHeights[blocks + uint((local.x >> 3) + blocksPerRow * (local.y >> 3))];
         if ((both & 0xFFFFu) == both >> 16) size = 8;   // all the same, as in a pool

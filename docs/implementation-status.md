@@ -6,7 +6,7 @@ the program works.
 
 | | |
 |---|---|
-| Describes | Version **0.5.2**, not finished, branch `dev-tuna-claude`, 2026-12-24. The last finished version is 0.5.1, commit `acb1aec` |
+| Describes | Version **0.5.2**, branch `dev-tuna-claude`, 2026-12-24 |
 | If `HEAD` is newer | `git log --oneline acb1aec..HEAD` shows what this file does not know. Update it with every new version |
 | Written from | The four design documents, compared with the code, the notes, the decision records, the history, and the owner's decisions |
 
@@ -61,7 +61,7 @@ press Play. C++20, Vulkan 1.3 compute (no hardware ray tracing, no graphics pipe
 |---|---|---|
 | `main` | 0.4.1 | Pull requests [1](https://github.com/timituna/voxelrt/pull/1) (0.1.0) and [2](https://github.com/timituna/voxelrt/pull/2) (0.4.1), both squashed |
 | `dev-tuna-main` | 0.5.1 | Made on 2026-12-24. Pull request [5](https://github.com/timituna/voxelrt/pull/5) merged `dev-tuna-claude` into it |
-| `dev-tuna-claude` | **0.5.2**, not finished | Where work happens |
+| `dev-tuna-claude` | **0.5.2** | Where work happens |
 | `dev-tuna-claude-testing` | 0.5.1 | The version that was tested for 0.5.2 |
 | `claude/upbeat-keller-kfggs3` | An experiment with the validation layer | Not needed for anything |
 | `dev/erkut`, `newErkut`, `voxel-app-berkan` | Not part of this implementation | Leave them alone |
@@ -80,8 +80,8 @@ press Play. C++20, Vulkan 1.3 compute (no hardware ray tracing, no graphics pipe
 10. **In the background:** the program saves resources while it is minimized.
 
 One rule of design.md §11.3 still applies to pull requests: `core` headers, component definitions, the command set and
-`src/core/gpu_shared.h` need **two approvals**. Nothing in the repository enforces it. 0.5.1 changes `gpu_shared.h` and
-`core` headers.
+`src/core/gpu_shared.h` need **two approvals**. Nothing in the repository enforces it. 0.5.1 and 0.5.2 change `gpu_shared.h`
+and `core` headers.
 
 ## 4. What was done, in order
 
@@ -94,7 +94,7 @@ One rule of design.md §11.3 still applies to pull requests: `core` headers, com
 | 0.4.1 | `2ce2703` to `fd7591a` | Saving a damaged project deletes no groups; deleted groups leave the memory; files that need too much memory are refused; tables with two levels | Bugs found by the owner |
 | 0.5.0 | `d0e900f` to `03bb78c` | Play mode, Lua, images on materials, samples per pixel, spotlights, characters, platforms, follow camera, water, particles, lighthouse example | design-v3.md |
 | 0.5.1 | `29baac6` to `acb1aec` | Ten corrections, [listed with their tests](v3-notes.md#corrections-in-051) | Eight bugs found by the owner in 0.4.1. All of them were still in 0.5.0 |
-| 0.5.2 | after `a121764` | Seven corrections, [listed with their tests](v3-notes.md#corrections-in-052) | A test of 0.5.1 by the owner's agents |
+| 0.5.2 | after `a121764` | Seven corrections and faster views across water, [listed with their tests](v3-notes.md#corrections-in-052) | A test of 0.5.1 by the owner's agents |
 
 ## 5. How it works now
 
@@ -297,7 +297,7 @@ allows them), Windows (only an unused CMake preset).
 
 | What | State |
 |---|---|
-| Speed of 0.5.1 on the RTX 4080 | Not measured. On the software renderer it is not slower than 0.5.0 |
+| Speed of 0.5.1 and 0.5.2 on the RTX 4080 | Not measured. On the software renderer, 0.5.1 is not slower than 0.5.0, and 0.5.2 needs 14 to 49 % less time for views across the sea |
 | Speed with reflections on a real GPU | Never recorded |
 | Any GPU other than the RTX 4080 laptop and lavapipe | No results, also none for AMD and Intel |
 | Ubuntu on a real computer | Only in CI containers |
@@ -318,7 +318,7 @@ allows them), Windows (only an unused CMake preset).
 
 **Open, for the owner to decide**
 
-1. Whether and when 0.5.1 goes to `main`.
+1. Whether and when 0.5.2 goes to `main`.
 2. **Thin floors:** a chunk that is not all one material takes 64 KiB, however little is in it. 2048 × 2048 × 1 voxels take
    256 MiB, both in RAM and on the GPU. This was reported by the owner and left alone in 0.5.1, because it needs another way
    to store voxels. A candidate for 0.6.0. Until then, a floor 32 voxels thick with its top at a multiple of 32 takes almost
@@ -380,7 +380,7 @@ than documentation: Ubuntu 24.04 with GCC and Clang, Fedora 45 with GCC in dev a
 - A new component: a struct in `components.h`, `visit()` and `componentName()` in `reflect.h`, an entry at the **end** of
   `AnyComponent` (see V3-7).
 - The shader compiler copies all of the ray walk into every place that traces a ray. A small addition to `dda.glsl` can make
-  compiling much slower. The CI test `gpu_assisted` shows it first: its limit is 300 s, and it takes about 50 s now.
+  compiling much slower. The CI test `gpu_assisted` shows it first: its limit is 300 s, and it takes about 110 s now on 4 cores.
 - Two values from one random generator as arguments of one call: GCC and Clang take them in different order.
 - `docs/script-reference.md` and `examples/lighthouse` are generated. The README says how; tests compare them.
 - Dear ImGui ignores clicks on tree entries while a modifier key is held. `scene_panel.cpp` handles them itself.

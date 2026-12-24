@@ -16,6 +16,9 @@ struct Leave {
     vec3 normal;   // outwards
 };
 
+// A surface at most this far behind the place where a ray leaves a material touches it.
+const float kTouching = 1e-4;
+
 // What every volume needs to know about a ray.
 struct GridRay {
     vec3 origin, dir;   // dir without zeros
@@ -106,7 +109,7 @@ ivec3 cellAt(GridRay ray, float t, vec3 axis) {
 // every volume.
 // Rays are turned into the space of a volume that is not on the grid; distances stay the same.
 // `leave` is set if the ray starts in this volume, inside the medium; otherwise leave.t is 0.
-bool traceVolume(Node node, GridRay ray, float tMax, uint medium, out GridHit hit, out Leave leave) {
+bool traceVolume(Node node, GridRay ray, float tMax, uint medium, bool endsWithMedium, out GridHit hit, out Leave leave) {
     leave = Leave(0.0, vec3(0.0));
     const uint flags = instances[node.instance].flags;
     const bool isTurned = (flags & kTurned) != 0u;
@@ -197,6 +200,7 @@ bool traceVolume(Node node, GridRay ray, float tMax, uint medium, out GridHit hi
         if (inMedium && (material == 0u || stops)) {
             leave = Leave(t, axis * vec3(stepDir));
             inMedium = false;
+            if (endsWithMedium && t > 0.0) tMax = min(tMax, t + kTouching);
         }
         if (stops) {
             hit.t = t;
@@ -230,9 +234,9 @@ bool traceVolume(Node node, GridRay ray, float tMax, uint medium, out GridHit hi
 #include "water.glsl"
 #include "particles.glsl"
 
-bool traceInstance(Node node, GridRay ray, float tMax, uint medium, out GridHit hit, out Leave leave) {
+bool traceInstance(Node node, GridRay ray, float tMax, uint medium, bool endsWithMedium, out GridHit hit, out Leave leave) {
     if (WATER && (instances[node.instance].flags & kWater) != 0u) return traceWater(node, ray, tMax, medium, hit, leave);
-    return traceVolume(node, ray, tMax, medium, hit, leave);
+    return traceVolume(node, ray, tMax, medium, endsWithMedium, hit, leave);
 }
 
 // A direction of the volume, as the world sees it.
@@ -257,7 +261,8 @@ float surfaceBias(vec3 a, vec3 b) {
 }
 
 // Nearest hit over all volumes. Where several have a voxel in the same cell, the highest priority is seen.
-bool traceScene(Ray ray, float tMax, uint medium, out Hit hit, out Leave leave) {
+// `endsWithMedium`: what is behind the place where the ray leaves the medium is not looked for.
+bool traceScene(Ray ray, float tMax, uint medium, bool endsWithMedium, out Hit hit, out Leave leave) {
     const GridRay r = gridRay(ray);
     hit.t = tMax;
     hit.instance = kNone;
@@ -275,17 +280,23 @@ bool traceScene(Ray ray, float tMax, uint medium, out Hit hit, out Leave leave) 
         if (isFromCamera && (instances[node.instance].flags & kNotForCamera) != 0u) continue;
         GridHit candidate;
         Leave end;
-        const bool isHit = traceInstance(node, r, hit.t, medium, candidate, end);
+        const bool isHit = traceInstance(node, r, hit.t, medium, endsWithMedium && leave.t == 0.0, candidate, end);
         if (TRANSPARENCY && end.t > leave.t) leave = Leave(end.t, inWorld(node.instance, end.normal));
-        if (!isHit) continue;
-        const uint candidatePriority = instances[node.instance].priority;
-        if (candidate.t == hit.t && hit.instance != kNone && candidatePriority < priority) continue;
-        priority = candidatePriority;
-        hit.t = candidate.t;
-        hit.instance = node.instance;
-        hit.material = candidate.material;
-        hit.cell = candidate.cell;
-        hit.localNormal = candidate.normal;
+        if (isHit) {
+            const uint candidatePriority = instances[node.instance].priority;
+            if (candidate.t < hit.t || hit.instance == kNone || candidatePriority >= priority) {
+                priority = candidatePriority;
+                hit.t = candidate.t;
+                hit.instance = node.instance;
+                hit.material = candidate.material;
+                hit.cell = candidate.cell;
+                hit.localNormal = candidate.normal;
+            }
+        }
+        if (TRANSPARENCY && endsWithMedium && leave.t > 0.0 && leave.t + kTouching < hit.t) {
+            hit.t = leave.t + kTouching;
+            hit.instance = kNone;
+        }
     }
     if (PARTICLES && seesParticles) {
         vec3 normal;
@@ -309,7 +320,7 @@ bool traceScene(Ray ray, float tMax, uint medium, out Hit hit, out Leave leave) 
 }
 bool traceScene(Ray ray, float tMax, uint medium, out Hit hit) {
     Leave leave;
-    return traceScene(ray, tMax, medium, hit, leave);
+    return traceScene(ray, tMax, medium, false, hit, leave);
 }
 
 bool isOccluded(Ray ray, float tMax) {
@@ -323,7 +334,7 @@ bool isOccluded(Ray ray, float tMax) {
         ++n;
         GridHit hit;
         Leave leave;
-        if (node.instance != kNone && traceInstance(node, r, tMax, kAir, hit, leave)) return true;
+        if (node.instance != kNone && traceInstance(node, r, tMax, kAir, false, hit, leave)) return true;
     }
     return false;
 }

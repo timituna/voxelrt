@@ -6,7 +6,7 @@ project(voxel_app
     LANGUAGES C CXX)
 
 # "-dev" while a version is being worked on, empty when it is finished (ADR-0037).
-set(VX_VERSION_SUFFIX "-dev")
+set(VX_VERSION_SUFFIX "")
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
     message(FATAL_ERROR "In-source builds are not supported. Use a preset: cmake --preset dev")
