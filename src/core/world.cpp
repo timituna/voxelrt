@@ -753,7 +753,9 @@ bool isScriptUsed(const World& world, Uuid script) {
     const auto isIn = [&](const Scripts* scripts) {
         return scripts && std::any_of(scripts->list.begin(), scripts->list.end(), [&](const ScriptUse& use) { return use.script == script; });
     };
-    for (const auto [entity, scripts] : world.registry().view<const Scripts>().each())
+    // What groups have from their contents, and what is inside of them, is only brought up to date later: the
+    // definitions say what they have now.
+    for (const auto [entity, scripts] : world.registry().view<const Scripts>(entt::exclude<Derived, ContentsOf>).each())
         if (isIn(&scripts)) return true;
     bool isUsed = false;
     world.assets().groups.forEach([&](AssetHandle<GroupDefinition>, const AssetInfo&, const GroupDefinition& group) {

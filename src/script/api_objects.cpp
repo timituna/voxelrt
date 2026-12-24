@@ -27,16 +27,12 @@ glm::mat4 poseOf(ApiContext& c, Arguments a) {
 }
 
 glm::vec3 axisOr(Arguments a, std::size_t i, glm::vec3 otherwise) {
-    if (!isGiven(a, i)) return otherwise;
-    const glm::vec3 axis = vec3At(a, i);
-    const float length = glm::length(axis);
-    if (length < 1e-6f) throw ScriptError("the axis must not be zero");
-    return axis / length;
+    return isGiven(a, i) ? directionAt(a, i, "the axis") : otherwise;
 }
 
 glm::vec3 inReach(glm::vec3 position) { // beyond it, floats cannot tell voxels apart
     constexpr float kFarthest = 1e6f;
-    if (glm::any(glm::greaterThan(glm::abs(position), glm::vec3(kFarthest)))) throw ScriptError("the position is too far away");
+    if (!glm::all(glm::lessThanEqual(glm::abs(position), glm::vec3(kFarthest)))) throw ScriptError("the position is too far away");
     return position;
 }
 void place(ApiContext& c, Entity entity, glm::mat4 pose) {
@@ -147,7 +143,7 @@ void addObjectApi(std::vector<ApiEntry>& entries) {
     });
     method("send", {{"name", ApiType::Text, "what the message is about"}, {"value", ApiType::Any, "anything to go with it", true}}, ApiType::Nothing,
            "Sends a message to the scripts of this object. Their on_message is called in the next frame.", [](ApiContext& c, Arguments a) -> ScriptValue {
-               c.host.post(*a[0].as<play::ObjectId>(), Event::Message, {a[1], a.size() > 2 ? a[2] : ScriptValue()});
+               c.host.send(*a[0].as<play::ObjectId>(), textAt(a, 1), a.size() > 2 ? a[2] : ScriptValue());
                return {};
            });
 }

@@ -6,7 +6,7 @@ the program works.
 
 | | |
 |---|---|
-| Describes | Version **0.5.1**, commit `acb1aec`, branch `dev-tuna-claude-testing`, 2026-12-24 |
+| Describes | Version **0.5.2**, not finished, branch `dev-tuna-claude`, 2026-12-24. The last finished version is 0.5.1, commit `acb1aec` |
 | If `HEAD` is newer | `git log --oneline acb1aec..HEAD` shows what this file does not know. Update it with every new version |
 | Written from | The four design documents, compared with the code, the notes, the decision records, the history, and the owner's decisions |
 
@@ -60,8 +60,9 @@ press Play. C++20, Vulkan 1.3 compute (no hardware ray tracing, no graphics pipe
 | Branch | Holds | State |
 |---|---|---|
 | `main` | 0.4.1 | Pull requests [1](https://github.com/timituna/voxelrt/pull/1) (0.1.0) and [2](https://github.com/timituna/voxelrt/pull/2) (0.4.1), both squashed |
-| `dev-tuna-claude` | 0.4.1, and 0.5.1 once its pull request is merged | Pull request [3](https://github.com/timituna/voxelrt/pull/3) (0.4.1). The owner asked for one with 0.5.1 on 2026-12-24 |
-| `dev-tuna-claude-testing` | **0.5.1** | Where work happens. Contains `main` and `dev-tuna-claude`. CI passes |
+| `dev-tuna-main` | 0.5.1 | Made on 2026-12-24. Pull request [5](https://github.com/timituna/voxelrt/pull/5) merged `dev-tuna-claude` into it |
+| `dev-tuna-claude` | **0.5.2**, not finished | Where work happens |
+| `dev-tuna-claude-testing` | 0.5.1 | The version that was tested for 0.5.2 |
 | `claude/upbeat-keller-kfggs3` | An experiment with the validation layer | Not needed for anything |
 | `dev/erkut`, `newErkut`, `voxel-app-berkan` | Not part of this implementation | Leave them alone |
 
@@ -93,6 +94,7 @@ One rule of design.md §11.3 still applies to pull requests: `core` headers, com
 | 0.4.1 | `2ce2703` to `fd7591a` | Saving a damaged project deletes no groups; deleted groups leave the memory; files that need too much memory are refused; tables with two levels | Bugs found by the owner |
 | 0.5.0 | `d0e900f` to `03bb78c` | Play mode, Lua, images on materials, samples per pixel, spotlights, characters, platforms, follow camera, water, particles, lighthouse example | design-v3.md |
 | 0.5.1 | `29baac6` to `acb1aec` | Ten corrections, [listed with their tests](v3-notes.md#corrections-in-051) | Eight bugs found by the owner in 0.4.1. All of them were still in 0.5.0 |
+| 0.5.2 | after `a121764` | Seven corrections, [listed with their tests](v3-notes.md#corrections-in-052) | A test of 0.5.1 by the owner's agents |
 
 ## 5. How it works now
 
@@ -175,7 +177,9 @@ scripts/*.lua                              edited by the user
 | Materials, images per project | 4096, 256 | `kMaxMaterials`, `kMaxImages` |
 | One box tool | 16,384 chunks | `kMaxBoxChunks` |
 | Undo | 512 MiB, oldest first | `UndoStack` |
-| Scripts | 100 ms per call, 256 MiB together | `ScriptLimits` |
+| Scripts | 100 ms per call, 256 MiB together; 64 MiB for the values of one call and for all waiting messages | `ScriptLimits` |
+| Objects during play | 200,000 to begin with; `scene.create` up to 100,000 | `PlayWorld`, `api_scene.cpp` |
+| Chunks that scripts can fill | 49,152 (3 GiB), with those being changed | `change()` in `api_voxels.cpp` |
 | Particles, shore contacts | 16,384; 256 per water and frame | `kMostParticles`, `kMostContacts` |
 | Water | 2048 × 2048 columns each | `visit(Water)` |
 
@@ -350,7 +354,7 @@ ctest --preset dev
 ```
 
 The `dev` preset treats warnings as errors and runs with synchronization validation: any validation message is a bug. One test
-alone: `./build/dev/tests/vx_tests <prefix of its name>`. There are 266 tests, which `ctest` runs in 27 groups. CI runs them on every push that changes more
+alone: `./build/dev/tests/vx_tests <prefix of its name>`. There are 273 tests, which `ctest` runs in 27 groups. CI runs them on every push that changes more
 than documentation: Ubuntu 24.04 with GCC and Clang, Fedora 45 with GCC in dev and release, all on lavapipe.
 
 **Keep these true**

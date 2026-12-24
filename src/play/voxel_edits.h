@@ -16,10 +16,12 @@ public:
     void set(const World& world, Uuid owner, const CellBox& cells, MaterialNumber material); // in reach; later ones win
     void finish(World& world); // writes everything into the world
     std::size_t openChunks() const { return open_.size(); }
+    std::size_t mixedChunks() const { return mixed_; } // of the open ones: those that take memory
 
 private:
     using Key = std::pair<Uuid, ChunkCoord>;
     std::map<Key, Chunk> open_; // not settled
+    std::size_t mixed_ = 0;
 };
 
 } // namespace vx::play

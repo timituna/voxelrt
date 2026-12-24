@@ -41,7 +41,7 @@ void change(ApiContext& c, std::string_view function, const Place& place, glm::v
     constexpr int64_t kMost = 65'536, kMostPartly = 4096;
     if (all > kMost || partly > kMostPartly) throw ScriptError(std::format("voxels.{}: the box is too large. Up to 512 x 512 x 512 cells are always possible", function));
     constexpr std::size_t kMostMemory = 49'152; // chunks: 3 GiB
-    if (c.play.world().mixedChunks() > kMostMemory) throw ScriptError(std::format("voxels.{}: there are too many voxels in the scene", function));
+    if (c.play.mixedChunks() + std::size_t(partly) > kMostMemory) throw ScriptError(std::format("voxels.{}: there are too many voxels in the scene", function));
     c.play.setVoxels(place.entity, cells, material);
 }
 

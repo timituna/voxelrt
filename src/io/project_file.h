@@ -52,6 +52,7 @@ struct LoadedProject {
     std::string name;
     SavedFiles saved;
     std::vector<std::string> warnings; // what was damaged or missing, for the user
+    std::set<Uuid> unlistedGroups;     // that were found in the folder although project.vxproj does not list them
     int format = kProjectFormatVersion; // an older one: saving keeps the old files in backupFolder(format)
     int scriptApi = kScriptApiVersion;  // for which its scripts were written
 };
@@ -65,6 +66,9 @@ LoadedProject loadProject(const std::filesystem::path& folder, std::size_t mostM
 // For saving another version of the project into this folder, for example an automatic copy: what has to be known about
 // the files that are there.
 SavedFiles savedFilesIn(const std::filesystem::path& folder);
+// `copy` was loaded from an automatic copy of the project in `folder`, and from now on it is saved there. A group that is
+// there without being listed is unknown to the user, who has not deleted it: it stays, with a warning.
+void continueCopyIn(const std::filesystem::path& folder, LoadedProject& copy);
 
 bool isProjectFolder(const std::filesystem::path& folder);
 

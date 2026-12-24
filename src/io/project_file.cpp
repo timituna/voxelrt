@@ -194,13 +194,13 @@ private:
         lost(std::format("The keys for playing are damaged ({}); using the default ones.", error));
     }
     // The list of scripts was damaged. An object keeps its script; the user can say which file it is.
-    void addUnknownScripts(const std::vector<AnyComponent>& components) {
+    void addUnknownScripts(const std::vector<AnyComponent>& components, const std::string& owner) {
         const Scripts* scripts = componentOf<Scripts>(components);
         if (!scripts) return;
         for (const ScriptUse& use : scripts->list) {
             if (world_.assets().scripts.find(use.script).isValid()) continue;
             apply(CreateScript{use.script, std::format("unknown {}.lua", toString(use.script).substr(0, 8))});
-            warn(std::format("It is not known which file the script {} of \"{}\" is.", toString(use.script), nameOf(components)));
+            warn(std::format("It is not known which file the script {} of \"{}\" is.", toString(use.script), owner));
         }
     }
 
@@ -256,6 +256,7 @@ private:
         const fs::path file = folder_ / jsonFile;
         const Reading reading(*this, jsonFile);
         for (const std::string& ours : {jsonFile, voxelFile}) out_.saved.states[ours] = kNotCurrent;
+        if (!names_.contains(id)) out_.unlistedGroups.insert(id);
         Json root;
         const Json* children = nullptr;
         try {
@@ -278,7 +279,7 @@ private:
         if (const auto own = root.find("components"); own != root.end() && own->is_object()) {
             definition.components = readComponents(*own, [](const std::string&, const Json&) { return false; });
             definition.components.erase(definition.components.begin()); // a Name, which entities always have
-            addUnknownScripts(definition.components);
+            addUnknownScripts(definition.components, name);
         }
         const std::vector<AnyComponent> components = definition.components;
 
@@ -317,7 +318,7 @@ private:
                 continue;
             }
             std::vector<AnyComponent> values = readComponents(*components, [](const std::string&, const Json&) { return false; });
-            addUnknownScripts(values);
+            addUnknownScripts(values, nameOf(values));
             bool isPossible = true;
             for (const AnyComponent& value : values) {
                 const GroupRef* ref = std::get_if<GroupRef>(&value);
@@ -541,6 +542,12 @@ bool isPlaceholder(const World& world, const std::string& groupFile) {
     const AssetInfo* info = id ? world.assets().groups.info(*id) : nullptr;
     return info && info->missing;
 }
+void markNotCurrent(SavedFiles& saved) { // another version of the project will be saved over them
+    for (auto& [file, state] : saved.states) state = kNotCurrent;
+}
+SavedFiles nothingReadable() { // so much is damaged that the project cannot be opened
+    return {.states = {}, .damaged = {kProjectFileName, kMaterialsFile, kInputFile, kSceneFile, kLooseFile}, .keepUnused = true};
+}
 } // namespace
 
 LoadedProject loadProject(const fs::path& folder, std::size_t mostMixed) {
@@ -561,13 +568,33 @@ LoadedProject loadProject(const fs::path& folder, std::size_t mostMixed) {
     return project;
 }
 
+void continueCopyIn(const fs::path& folder, LoadedProject& copy) {
+    LoadedProject there;
+    try {
+        there = loadProject(folder);
+    } catch (const std::runtime_error&) {
+        copy.saved = nothingReadable();
+        return;
+    }
+    markNotCurrent(there.saved);
+    for (const Uuid id : there.unlistedGroups) {
+        const AssetInfo& info = *there.world->assets().groups.info(id);
+        if (info.missing || copy.world->assets().groups.find(id).isValid()) continue;
+        for (const char* extension : {".json", ".vxm"}) there.saved.states.erase(groupFile(id, extension));
+        copy.warnings.push_back(std::format("The folder of the project has a group \"{}\" that neither the project nor its automatic copy lists. Its files stay there: {}. "
+                                            "When you have saved and open the project again, the group is in the Blueprints panel.",
+                                            info.name, groupFile(id, "")));
+    }
+    copy.saved = std::move(there.saved);
+}
+
 SavedFiles savedFilesIn(const fs::path& folder) {
     SavedFiles saved;
     try {
         saved = loadProject(folder).saved;
-        for (auto& [file, state] : saved.states) state = kNotCurrent;
-    } catch (const std::runtime_error&) { // so much is damaged that it cannot be opened
-        saved = {.states = {}, .damaged = {kProjectFileName, kMaterialsFile, kInputFile, kSceneFile, kLooseFile}, .keepUnused = true};
+        markNotCurrent(saved);
+    } catch (const std::runtime_error&) {
+        saved = nothingReadable();
     }
     return saved;
 }

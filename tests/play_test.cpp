@@ -53,3 +53,43 @@ VX_TEST("play.created_objects_are_removed_with_everything_in_them") {
     CHECK(play.world().assets().groups.count() == 2);
     CHECK(capture(world) == before);
 }
+
+// In 0.5.1 both ended the program.
+VX_TEST("play.too_many_objects_are_refused") {
+    // A thousand times a thousand lamps, in a few definitions.
+    World world;
+    const Uuid some = addDefinition(world, {}, "some"), many = addDefinition(world, {}, "many"), most = addDefinition(world, {}, "most");
+    for (int i = 0; i < 400; ++i) addEntity(world, "lamp", {Transform{}, PointLight{}}, some);
+    for (int i = 0; i < 100; ++i) addGroup(world, some, {i, 0, 0}, many);
+    for (int i = 0; i < 100; ++i) addGroup(world, many, {0, i, 0}, most);
+    mustApply(world, SaveBlueprint{most, true});
+    mustApply(world, SaveBlueprint{some, true});
+    PlayStage stage;
+    updateDerived(world);
+    const play::PlayWorld play(world);
+    CHECK(play.objectsIn(some) == 401 && play.objectsIn(many) == 1 + 100 * 401 && play.objectsIn(most) > SceneTree::kMaxNodes);
+
+    // Scripts cannot make so many.
+    const Uuid lamps = addDefinition(stage.world, {}, "some"), groups = addDefinition(stage.world, {}, "most");
+    for (int i = 0; i < 400; ++i) addEntity(stage.world, "lamp", {Transform{}, PointLight{}}, lamps);
+    for (int i = 0; i < 300; ++i) addGroup(stage.world, lamps, {i, 0, 0}, groups);
+    for (const Uuid id : {lamps, groups}) mustApply(stage.world, SaveBlueprint{id, true});
+    stage.limits.seconds = 60.0;
+    stage.run("test", R"(
+        function start(self)
+            local ok, why = pcall(scene.create, "most", vec3(0, 0, 0))
+            assert(not ok and why:find("more than 100000 objects", 1, true), tostring(why))
+            assert(scene.create("some", vec3(0, 0, 0)))
+            print("done")
+        end)");
+    stage.start();
+    stage.step(2);
+    stage.checkNoErrors();
+    CHECK(stage.printed() == "done" && stage.play->objectCount() == 402);
+
+    // A scene that has them already cannot be played, but it can still be edited.
+    for (int i = 0; i < 5; ++i) addGroup(world, many, {0, 0, i});
+    updateDerived(world);
+    CHECK(world.tree().isCut);
+    CHECK(throws<std::runtime_error>([&] { play::PlayWorld tooMany(world); }));
+}

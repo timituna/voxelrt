@@ -190,7 +190,9 @@ A mistake in a script never harms the project. The script stops on that object, 
 there: `print("open:", self.open)`.
 
 A call that takes longer than 0.1 seconds is ended with an error, so an endless loop cannot block the editor. All scripts
-together can use 256 MiB of memory.
+together can use 256 MiB of memory. The messages of one frame can take 64 MiB together. A scene with more than 200,000
+objects cannot be played, and `scene.create` makes no more when there would be over 100,000. Every copy of a group counts,
+with everything in it.
 
 These limits protect you from accidents. They reduce the risk of playing somebody else's project, but they are no
 guarantee against an attacker. Treat projects from people that you do not know like programs from them.

@@ -221,7 +221,15 @@ private:
         if (playState_ == PlayState::Edit) {
             library_->refresh();
             updateDerived(session_->world());
-            game_ = std::make_unique<Game>(session_->world(), Game::Desc{.scripts = library_->texts(), .graphics = settings_.current().render});
+            try {
+                game_ = std::make_unique<Game>(session_->world(), Game::Desc{.scripts = library_->texts(), .graphics = settings_.current().render});
+            } catch (const std::runtime_error& error) {
+                log::error("{}", error.what());
+#if VX_HAS_EDITOR
+                editor_.showProblems("The scene cannot be played.", {error.what()});
+#endif
+                return;
+            }
 #if VX_HAS_EDITOR
             editor_.beginPlay();
 #endif
@@ -649,7 +657,7 @@ private:
     void tryToOpen(const std::string& path, std::optional<bool> useRecovery = {}) {
         try {
             if (useRecovery || !askAboutRecovery(path)) setSession(openProject(path, useRecovery.value_or(false)));
-        } catch (const std::runtime_error& error) {
+        } catch (const std::exception& error) { // whatever is wrong with one project must not end the program
             reportOpenError(error.what());
         }
     }

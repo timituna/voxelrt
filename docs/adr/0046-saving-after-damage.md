@@ -18,5 +18,8 @@ as something else was saved like that. Each case had been corrected separately (
 - Groups that `project.vxproj` does not list are found in the folder, and become blueprints with a warning. To get rid of
   one, delete it in the Blueprints panel. Unless something else is damaged, saving deletes its files then, because this
   session loaded them.
+- Continuing from the automatic copy, the session loads the copy, and saves into the folder of the project. A group in that
+  folder that neither of the two lists is not deleted: its files stay, with a warning, and the next time the project is
+  opened it becomes a blueprint (since 0.5.2).
 - Files that the program does not know stay where they are.
 - A project that was damaged can contain files that nothing needs. They are deleted by hand.
