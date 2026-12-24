@@ -26,7 +26,7 @@ struct ViewportImage {
     glm::uvec2 pixelAt(ImVec2 mouse) const; // inside the image
     std::optional<ImVec2> onScreen(glm::vec3 world) const; // nullopt: behind the camera
     void line(ImDrawList& list, glm::vec3 a, glm::vec3 b, ImU32 color, float thickness) const;
-    void box(ImDrawList& list, glm::vec3 lo, glm::vec3 hi, ImU32 color, float thickness) const;
+    void box(ImDrawList& list, glm::vec3 lo, glm::vec3 hi, ImU32 color, float thickness, const glm::mat4& worldFromLocal = glm::mat4(1.0f)) const;
 
 private:
     ImVec2 project(glm::vec3 inCamera) const;

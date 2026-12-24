@@ -1,18 +1,22 @@
 // The editor driven through ImGui's input queue, without a window or a renderer.
 #include "world_state.h"
 
+#include "app/game.h"
 #include "app/scenes.h"
+#include "app/script_library.h"
 #include "core/cell_set.h"
 #include "core/raycast.h"
 #include "core/systems.h"
 #include "editor/actions.h"
 #include "editor/editor.h"
+#include "editor/field_editor.h"
 #include "editor/launcher.h"
 #include "editor/panels.h"
 #include "io/project_file.h"
 #include "temp_dir.h"
 
 #include <imgui.h>
+#include <imgui_internal.h>
 
 #include <algorithm>
 #include <array>
@@ -110,9 +114,12 @@ public:
         info.project = {.name = "Test", .path = "/test", .unsaved = history.hasUnsavedChanges(), .undo = {}, .redo = {}};
         if (history.canUndo()) info.project.undo = history.undoName();
         if (history.canRedo()) info.project.redo = history.redoName();
+        info.input = &input;
         output = editor.draw(world, info);
+        input.nextFrame();
     }
     void afterFrame() override {
+        if (output.importImage) imageChoice = output.importImage;
         for (const Edit& edit : output.edits) CHECK(history.perform(world, edit).empty());
         for (const editor::Request request : output.requests) {
             if (request == editor::Request::Undo) history.undo(world);
@@ -136,6 +143,8 @@ public:
     UndoStack history;
     editor::Editor editor;
     editor::Output output; // of the last frame
+    std::optional<editor::ImageChoice> imageChoice; // the last one
+    InputState input;
 };
 
 } // namespace
@@ -186,6 +195,327 @@ VX_TEST("editor.delete_and_undo_by_keyboard") {
     CHECK(names() == before);
     session.press(ImGuiKey_Y, {ImGuiMod_Ctrl});
     CHECK(names().size() == before.size() - 1);
+}
+
+// The places are those of the Materials panel's fields at the size of the test's window.
+VX_TEST("editor.materials_get_images") {
+    EditorSession s;
+    const Uuid material = s.world.materialId(s.editor.state().tools.material);
+    const Uuid image = generateUuid();
+    // Together with a material that has it: what nothing uses goes away.
+    CHECK(s.history.perform(s.world, {"Image", {CreateImage{image, "wood.png", {std::make_shared<const std::vector<std::byte>>(jpegFile()), {16, 8}}},
+                                                CreateMaterial{generateUuid(), "wood", s.world.nextMaterialNumber(), [&] {
+                                                    MaterialAsset wood;
+                                                    wood.images.fill(image);
+                                                    return wood;
+                                                }()}}, 0, true}).empty());
+    const auto value = [&] { return *s.world.assets().materials.get(material); };
+    const auto choose = [&](float row, float entry) { // of the drop-down list in this row
+        s.click({200.0f, row});
+        s.click({200.0f, row + 24.0f + 17.0f * entry});
+    };
+    choose(733, 1); // "None" is 0
+    CHECK(imageOn(value(), Side::East) == image && imageOn(value(), Side::Top) == image);
+    choose(710, 1);
+    CHECK(value().layout == TextureLayout::TopSidesBottom);
+    CHECK(imageOn(value(), Side::Top) == image && imageOn(value(), Side::Bottom) == image && imageOn(value(), Side::North) == image); // as before
+    choose(756, 0);
+    CHECK(imageOn(value(), Side::Bottom).isNull() && imageOn(value(), Side::North) == image);
+    choose(710, 2);
+    CHECK(value().layout == TextureLayout::SixSides && imageOn(value(), Side::Bottom).isNull() && imageOn(value(), Side::West) == image);
+    choose(779, 0); // north
+    CHECK(imageOn(value(), Side::North).isNull() && imageOn(value(), Side::East) == image);
+
+    // A new one, from a file: the app reads it.
+    s.click({200.0f, 756.0f}); // bottom
+    s.click({200.0f, 756.0f + 24.0f + 17.0f * 2.0f + 6.0f});
+    s.type("/some"); // the dialog waits for a path
+    s.type("where/rock.jpg");
+    s.press(ImGuiKey_Enter);
+    const auto& asked = s.imageChoice;
+    CHECK(asked && asked->path == "/somewhere/rock.jpg" && asked->material == material && asked->side == Side::Bottom);
+
+    while (s.history.canUndo()) s.history.undo(s.world);
+    CHECK(value() == MaterialAsset{} && s.world.assets().images.count() == 0);
+}
+
+// Likewise, of the Input panel.
+VX_TEST("editor.keys_can_be_changed") {
+    EditorSession s;
+    const auto action = [&](std::size_t i) { return s.world.input().at(i); };
+    ImGui::SetWindowFocus(editor::kInputWindow);
+    s.frames(3);
+    ImGuiWindow* const window = ImGui::FindWindowByName(editor::kInputWindow);
+    CHECK(window && !window->Hidden);
+    const float left = window->Pos.x;
+    // Where the widgets are is found by trying: a click on a key opens the dialog.
+    const auto waits = [&] { return ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId); };
+    std::vector<ImVec2> keys; // of the first column
+    for (float y = window->Pos.y + 60.0f; keys.size() < 4 && y < window->Pos.y + 420.0f; y += 8.0f) {
+        s.click({left + 37.0f, y});
+        if (!waits()) continue;
+        keys.push_back({left + 37.0f, y});
+        s.press(ImGuiKey_Escape);
+        CHECK(!waits());
+        y += 16.0f;
+    }
+    CHECK_MSG(keys.size() == 4 && s.world.input() == defaultInput(), "{} keys", keys.size()); // move, jump, run and use; look has none
+    s.click(keys[0]);
+    s.frames(2);
+    s.input.press(Key::Up);
+    s.frames(3);
+    CHECK(!waits() && action(0).keys == (std::vector{Key::Up, Key::A, Key::S, Key::D}));
+    s.click(keys[1]);
+    s.frames(2);
+    s.input.press(Key::MouseRight);
+    s.frames(3);
+    CHECK(action(2).keys == std::vector{Key::MouseRight} && s.history.undoName() == "Change keys");
+    s.click(keys[1], ImGuiMouseButton_Right); // away with it
+    CHECK(action(2).keys.empty());
+    s.click(keys[0], ImGuiMouseButton_Right);
+    CHECK(action(0).keys == (std::vector{Key::None, Key::A, Key::S, Key::D}));
+
+    // Another name; one that exists already is refused.
+    const ImVec2 name(left + 37.0f, keys[3].y - 23.0f);
+    s.click(name);
+    s.press(ImGuiKey_A, {ImGuiMod_Ctrl});
+    s.type("jump");
+    s.press(ImGuiKey_Enter);
+    CHECK(action(4).name == "use" && s.editor.state().notice.text.find("already") != std::string::npos);
+    s.click(name);
+    s.press(ImGuiKey_A, {ImGuiMod_Ctrl});
+    s.type("open");
+    s.press(ImGuiKey_Enter);
+    CHECK_MSG(action(4).name == "open" && s.history.undoName() == "Rename action", "{}", action(4).name);
+
+    while (s.history.canUndo()) s.history.undo(s.world);
+    CHECK(s.world.input() == defaultInput());
+}
+
+VX_TEST("editor.new_components_begin_with_what_the_scene_says") {
+    World world;
+    const Uuid body = addGroup(world, addDefinition(world, solidBox({7, 19, 5}), "body"), {40, 0, 0});
+    const Uuid camera = addEntity(world, "camera", {Transform{}, Camera{}, ActiveCamera{}});
+    updateDerived(world);
+    const auto first = [&](Uuid entity, std::size_t type) { return editor::firstValue(world, world.find(entity), type); };
+    const Character character = std::get<Character>(first(body, componentIndex<Character>()));
+    CHECK(character.width == 7.0f && character.height == 19.0f);
+    CHECK(std::get<FollowCamera>(first(camera, componentIndex<FollowCamera>())).target.isNull());
+    const Uuid definition = world.registry().get<GroupRef>(world.find(body)).definition;
+    mustApply(world, SetComponent{definition, character, definition});
+    updateDerived(world);
+    const FollowCamera follow = std::get<FollowCamera>(first(camera, componentIndex<FollowCamera>()));
+    CHECK(follow.target == body && follow.height == 17.0f);
+    CHECK(first(body, componentIndex<PointLight>()) == defaultComponent(componentIndex<PointLight>()));
+}
+
+// ---- play ----------------------------------------------------------------------------------------------
+
+namespace {
+// The editor and the game together, as the window loop does it.
+class PlaySession : public GuiSession {
+public:
+    PlaySession() {
+        const Uuid definition = addDefinition(world, solidBox({4, 4, 4}), "crate");
+        crate = addGroup(world, definition, {10, 0, 0});
+        other = addGroup(world, definition, {30, 0, 0});
+        const Uuid script = generateUuid();
+        mustApply(world, CreateScript{script, "move.lua"});
+        mustApply(world, SetComponent{definition, Scripts{{{script, {}}}}, definition});
+        addEntity(world, "camera", {Transform{{0, 5, 60}, {1, 0, 0, 0}}, Camera{}, ActiveCamera{}});
+        CHECK(history.perform(world, {"Move", {SetComponent{crate, Transform{{20, 0, 0}, {1, 0, 0, 0}}}}, 0, true}).empty());
+        updateDerived(world);
+        scripts = {{"move.lua", script::inspectScript(app::scriptLanguages(), "move.lua", [](const std::string&) { return std::optional(kScript); })}};
+        frames(5);
+    }
+
+    void draw() override {
+        editor::FrameInfo info;
+        info.sceneTexture = 1;
+        info.renderSize = {1280, 720};
+        info.project = {.name = "Test", .path = "/test", .unsaved = history.hasUnsavedChanges(), .undo = {}, .redo = {}};
+        if (history.canUndo()) info.project.undo = history.undoName();
+        info.play = state;
+        info.gameHasInput = gameHasInput;
+        if (output.pick) info.pick = editor::PickAnswer{.id = output.pick->id, .pixel = output.pick->pixel}; // there is nothing anywhere
+        info.scripts = &scripts;
+        if (game) {
+            info.console = &game->console();
+            info.consoleLines = game->linesWritten();
+            game->showProperties(editor.selectedEntity());
+        }
+        output = editor.draw(game ? game->world() : world, info);
+    }
+    void afterFrame() override {
+        for (const Edit& edit : output.edits) CHECK((game ? game->change(edit) : history.perform(world, edit)) == "");
+        if (output.cameraMove) state == PlayState::Paused ? game->moveFreeCamera(*output.cameraMove) : game->moveCamera(*output.cameraMove);
+        gameHasInput |= output.giveInputToGame;
+        bool steps = false;
+        for (const editor::Request request : output.requests) {
+            if (request == editor::Request::Undo) history.undo(world);
+            if (request == editor::Request::Play && !game) {
+                updateDerived(world);
+                game = std::make_unique<app::Game>(world, app::Game::Desc{.scripts = {{"move.lua", kScript}}, .graphics = {}});
+                editor.beginPlay();
+            } else if (request == editor::Request::Play) game->dropFreeCamera();
+            if (request == editor::Request::Play) state = PlayState::Playing;
+            if (request == editor::Request::Pause) state = PlayState::Paused;
+            if (request == editor::Request::Step) steps = true;
+            if (request == editor::Request::Stop) {
+                game.reset();
+                editor.endPlay();
+                state = PlayState::Edit;
+            }
+        }
+        if (state == PlayState::Playing || steps) game->advance(app::Game::kStep);
+        else if (game) game->play().updateDerived();
+        else updateDerived(world);
+    }
+    glm::vec3 played(Uuid id) const { return game->world().registry().get<Transform>(game->world().find(id)).position; }
+
+    static inline const std::string kScript = "properties = { step = 1 }\nfunction update(self) self.object:move(vec3(self.step, 0, 0)) end";
+    World world;
+    UndoStack history;
+    editor::Editor editor;
+    editor::Output output;
+    std::unique_ptr<app::Game> game;
+    PlayState state = PlayState::Edit;
+    bool gameHasInput = false;
+    ScriptFiles scripts;
+    Uuid crate, other;
+};
+} // namespace
+
+// Design v3 12.2: change values in the inspector during play, then stop.
+VX_TEST("editor.play_changes_a_copy_and_stop_brings_everything_back") {
+    PlaySession session;
+    ImGuiIO& io = ImGui::GetIO();
+    session.editor.select(session.crate);
+    session.frames(3);
+    const WorldState before = capture(session.world);
+    const uint64_t state = session.history.state();
+
+    session.press(ImGuiKey_F5);
+    CHECK(session.game && session.state == PlayState::Playing);
+    CHECK(session.editor.selectedEntity() == session.crate); // still
+    const float x = session.played(session.crate).x;
+    session.frames(10);
+    CHECK(std::abs(session.played(session.crate).x - x - 10.0f) < 0.01f);
+
+    // The first number of the inspector: x. While it is dragged, it is what the user makes of it, although the script goes on.
+    const ImVec2 field(1376, 152);
+    session.moveTo(field);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    session.frames(2);
+    const float start = session.played(session.crate).x;
+    for (int i = 1; i <= 10; ++i) {
+        io.AddMousePosEvent(field.x - float(i) * 40.0f, field.y);
+        session.frame();
+    }
+    const float held = session.played(session.crate).x;
+    CHECK_MSG(held < start - 5.0f, "{} after dragging, {} before", held, start);
+    session.frames(20);
+    CHECK_MSG(std::abs(session.played(session.crate).x - held) < 1.5f, "{} was held, now it is {}", held, session.played(session.crate).x);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+    session.frames(22);
+    CHECK(session.played(session.crate).x > held + 15.0f); // the script goes on from there
+    CHECK(session.played(session.other).x > 60.0f);         // the other copy was not changed
+
+    // Nothing else is possible.
+    session.press(ImGuiKey_Delete);
+    session.press(ImGuiKey_Z, {ImGuiMod_Ctrl});
+    session.press(ImGuiKey_D, {ImGuiMod_Ctrl});
+    session.press(ImGuiKey_G, {ImGuiMod_Ctrl});
+    session.press(ImGuiKey_2);
+    CHECK(session.game->world().find(session.crate) != entt::null);
+
+    // Pause, one frame at a time, and flying around.
+    session.press(ImGuiKey_F6);
+    CHECK(session.state == PlayState::Paused);
+    const float paused = session.played(session.crate).x;
+    session.frames(5);
+    CHECK(session.played(session.crate).x == paused);
+    session.press(ImGuiKey_F7);
+    CHECK(std::abs(session.played(session.crate).x - paused - 1.0f) < 0.01f);
+    session.moveTo({kDisplay.x * 0.5f, kDisplay.y * 0.55f});
+    io.AddMouseButtonEvent(ImGuiMouseButton_Right, true);
+    session.frames(3);
+    io.AddKeyEvent(ImGuiKey_W, true);
+    session.frames(20);
+    io.AddKeyEvent(ImGuiKey_W, false);
+    io.AddMouseButtonEvent(ImGuiMouseButton_Right, false);
+    session.frames(2);
+    CHECK(session.game->hasFreeCamera());
+    session.press(ImGuiKey_F6);
+    CHECK(session.state == PlayState::Playing && !session.game->hasFreeCamera());
+
+    session.press(ImGuiKey_F5);
+    CHECK(!session.game && session.state == PlayState::Edit);
+    CHECK(capture(session.world) == before);
+    CHECK(session.history.state() == state && session.history.undoName() == "Move");
+    CHECK(session.editor.selectedEntity() == session.crate);
+    CHECK(session.editor.state().tools.active == editor::Tool::Select);
+    session.press(ImGuiKey_Z, {ImGuiMod_Ctrl}); // and undo works again
+    CHECK(session.world.registry().get<Transform>(session.world.find(session.crate)).position == glm::vec3(10, 0, 0));
+}
+
+// Design v3 7.1: a click on the running game gives it the keyboard and the mouse; while it is paused, a click selects.
+VX_TEST("editor.a_click_on_the_running_game_gives_it_the_input") {
+    PlaySession session;
+    const ImVec2 middle{kDisplay.x * 0.5f, kDisplay.y * 0.45f};
+    session.press(ImGuiKey_F5);
+    session.press(ImGuiKey_F6);
+    session.click(middle);
+    CHECK_MSG(!session.gameHasInput && session.state == PlayState::Paused, "{} {}", session.gameHasInput, int(session.state));
+    session.press(ImGuiKey_F6);
+    session.click(middle);
+    CHECK(session.gameHasInput && !session.output.pick);
+    const glm::mat4 before = session.game->play().pose(session.game->play().findByName("camera"));
+    ImGui::GetIO().AddKeyEvent(ImGuiKey_W, true); // even if the GUI knew about it, nobody flies around
+    session.frames(10);
+    CHECK(session.game->play().pose(session.game->play().findByName("camera")) == before);
+}
+
+VX_TEST("editor.voxels_that_float_are_put_down_before_play") {
+    PlaySession session;
+    setVoxels(session.world, {}, std::vector{runAt({0, 0, 0}, kDefaultNumber, 3)});
+    updateDerived(session.world);
+    session.moveTo({kDisplay.x * 0.5f, kDisplay.y * 0.55f});
+    session.press(ImGuiKey_A, {ImGuiMod_Ctrl});
+    session.press(ImGuiKey_D, {ImGuiMod_Ctrl}); // the copy floats
+    CHECK(session.editor.state().floating.has_value());
+    session.press(ImGuiKey_F5);
+    session.frames(3);
+    CHECK(session.game && countVoxels(session.game->world().looseVoxels()) == 6);
+    session.press(ImGuiKey_F5);
+    session.frames(3);
+    CHECK(countVoxels(session.world.looseVoxels()) == 6 && !session.editor.state().floating);
+    CHECK(session.editor.state().selection.cells.count() == 3); // still selected
+}
+
+VX_TEST("editor.scripts_are_attached_and_their_values_saved") {
+    PlaySession session;
+    // As the menu does it.
+    editor::Output out;
+    session.editor.select(session.crate);
+    session.frames(3);
+    const auto scripts = [&] { return session.world.registry().get<Scripts>(session.world.find(session.crate)).list; };
+    CHECK(scripts().size() == 1 && scripts()[0].properties.empty());
+    // Find the property in the inspector by dragging along its column.
+    const auto isChanged = [&] { return !scripts()[0].properties.empty(); };
+    for (float y = 350; y < 480 && !isChanged(); y += 5.0f) {
+        session.moveTo({1480, y});
+        ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        session.frames(2);
+        ImGui::GetIO().AddMousePosEvent(1560, y);
+        session.frames(3);
+        ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        session.frames(2);
+    }
+    CHECK(isChanged() && scripts()[0].properties[0].name == "step" && std::get<double>(scripts()[0].properties[0].value) > 1.0);
+    CHECK(session.world.registry().get<Scripts>(session.world.find(session.other)).list == scripts()); // linked copies share it
+    session.press(ImGuiKey_Z, {ImGuiMod_Ctrl});
+    CHECK(scripts()[0].properties.empty());
 }
 
 // ---- launcher ----------------------------------------------------------------------------------------
@@ -445,6 +775,16 @@ private:
             result.entity = placed.entity;
             result.cell = hit->cell + placed.origin;
             result.normal = hit->normal;
+        }
+        for (const auto [entity, id, water] : world.registry().view<const PersistentId, const WaterSurface>().each()) { // calm
+            const float distance = (float(water.corner.y + water.highest) - ray.origin.y) / ray.direction.y;
+            const glm::ivec3 cell = glm::floor(ray.origin + ray.direction * distance - glm::vec3(0, 0.5f, 0));
+            if (distance <= 0.0f || distance > nearest || !water.has({cell.x, cell.z})) continue;
+            nearest = distance;
+            result.hit = true;
+            result.entity = id.value;
+            result.cell = cell;
+            result.normal = {0, 1, 0};
         }
         return result;
     }
@@ -915,6 +1255,110 @@ VX_TEST("editor.duplicate_and_duplicate_linked") {
     CHECK(capture(s.world) == s.start);
 }
 
+// What an action makes exists only in the next frame. In 0.5.0 the Inspector asked for the names of several such
+// things in the same frame, and the program ended.
+VX_TEST("editor.actions_on_several_things_at_once") {
+    ToolSession s;
+    s.clickAt(kCrateTop);
+    s.press(ImGuiKey_D, {ImGuiMod_Ctrl});
+    const Uuid second = s.entityNamed("Crate 2");
+    constexpr glm::vec3 kSecondTop{17.5f, -1.0f, -11.5f};
+    const std::vector<Uuid> crates{s.crate, second};
+    const auto selectBoth = [&] {
+        s.clickAt(kCrateTop);
+        s.clickAt(kSecondTop, ImGuiMod_Shift);
+        CHECK(s.state().selection == editor::Selection({}, crates));
+    };
+    const auto areNewAndSelected = [&](std::size_t count) {
+        const std::vector<Uuid>& now = s.state().selection.entities;
+        return now.size() == count && std::none_of(now.begin(), now.end(), [&](Uuid id) { return s.world.find(id) == entt::null || id == s.crate || id == second; });
+    };
+    const WorldState before = capture(s.world);
+    selectBoth();
+    s.press(ImGuiKey_D, {ImGuiMod_Ctrl});
+    CHECK(areNewAndSelected(2) && s.history.undoName() == "Duplicate selection");
+    s.press(ImGuiKey_Z, {ImGuiMod_Ctrl});
+    selectBoth();
+    s.press(ImGuiKey_D, {ImGuiMod_Ctrl, ImGuiMod_Shift});
+    CHECK(areNewAndSelected(2) && s.definitionOf(s.state().selection.entities[0]) == s.crateDefinition);
+    s.press(ImGuiKey_Z, {ImGuiMod_Ctrl});
+    CHECK(capture(s.world) == before);
+
+    selectBoth();
+    s.press(ImGuiKey_G, {ImGuiMod_Ctrl});
+    const Uuid group = s.entityNamed("Group");
+    CHECK(s.isOnlySelected(group));
+    s.press(ImGuiKey_D, {ImGuiMod_Ctrl});
+    const Uuid copy = s.state().selection.entities.at(0);
+    CHECK(copy != group && s.world.find(copy) != entt::null);
+    s.press(ImGuiKey_G, {ImGuiMod_Ctrl, ImGuiMod_Shift});
+    CHECK(s.world.find(copy) == entt::null && s.state().selection.entities.size() == 2 && s.world.sceneEntities().size() == before.entities.size() + 1);
+    s.press(ImGuiKey_Delete);
+    s.editor.select(group);
+    s.frames(2);
+    s.press(ImGuiKey_G, {ImGuiMod_Ctrl, ImGuiMod_Shift});
+    CHECK((std::set<Uuid>(s.state().selection.entities.begin(), s.state().selection.entities.end()) == std::set<Uuid>(crates.begin(), crates.end())));
+    CHECK(capture(s.world).entities == before.entities);
+
+    // Together with voxels, whose copy floats.
+    s.build({-10, -4, 0}, {-4, 0, 1});
+    const uint64_t loose = s.looseCount();
+    selectBoth();
+    s.press(ImGuiKey_0);
+    s.clickAt({-7.5f, 0.0f, 0.5f}, ImGuiMod_Shift);
+    CHECK(s.selectedVoxels() > 0 && s.state().selection.entities == crates);
+    const std::size_t voxels = s.selectedVoxels();
+    s.press(ImGuiKey_D, {ImGuiMod_Ctrl});
+    CHECK(s.state().floating && areNewAndSelected(2) && s.selectedVoxels() == voxels);
+    s.press(ImGuiKey_Escape);
+    CHECK(s.looseCount() > loose && !s.state().floating && s.state().selection.empty());
+
+    // An action that the world refuses leaves the selection as it is.
+    selectBoth();
+    s.refuses = true;
+    s.press(ImGuiKey_D, {ImGuiMod_Ctrl});
+    CHECK(s.state().selection == editor::Selection({}, crates));
+    s.refuses = false;
+
+    s.undoAll();
+    CHECK(capture(s.world) == s.start);
+}
+
+// The same keys as in the image. ImGui's tree nodes ignore clicks with a key, so in 0.5.0 nothing happened.
+VX_TEST("editor.the_scene_panel_selects_several") {
+    ToolSession s;
+    const auto row = [&](Uuid id) { // "Loose voxels" is the first one, at the size of the test's window
+        const std::vector<Uuid>& all = s.world.sceneEntities();
+        return ImVec2(100.0f, 101.0f + 19.0f * float(std::find(all.begin(), all.end(), id) - all.begin()));
+    };
+    const auto click = [&](Uuid id, ImGuiKey key = ImGuiKey_None) {
+        if (key) ImGui::GetIO().AddKeyEvent(key, true);
+        s.click(row(id));
+        if (key) ImGui::GetIO().AddKeyEvent(key, false);
+        s.frames(40);
+        return s.state().selection.entities;
+    };
+    using Ids = std::vector<Uuid>;
+    CHECK(click(s.crate) == Ids{s.crate});
+    CHECK((click(s.light, ImGuiMod_Shift) == Ids{s.crate, s.light}));
+    CHECK((click(s.light, ImGuiMod_Shift) == Ids{s.crate, s.light})); // it stays
+    CHECK(click(s.crate, ImGuiMod_Ctrl) == Ids{s.light});
+    CHECK((click(s.crate, ImGuiMod_Shift) == Ids{s.light, s.crate}));
+    CHECK(click(s.light, ImGuiMod_Alt) == Ids{s.crate});
+    CHECK(click(s.light) == Ids{s.light});
+    // Twice in a row with the key: still only selected, not opened.
+    ImGui::GetIO().AddKeyEvent(ImGuiMod_Shift, true);
+    s.click(row(s.crate));
+    s.click(row(s.crate));
+    ImGui::GetIO().AddKeyEvent(ImGuiMod_Shift, false);
+    s.frames(40);
+    CHECK(s.state().openGroup.isNull() && (s.state().selection.entities == Ids{s.light, s.crate}));
+    s.click(row(s.crate));
+    s.click(row(s.crate));
+    s.frames(40);
+    CHECK(s.state().openGroup == s.crate);
+}
+
 VX_TEST("editor.nested_groups") {
     ToolSession s;
     mustApply(s.world, DestroyEntity{s.crate});
@@ -981,6 +1425,62 @@ VX_TEST("editor.gizmo_moves_by_whole_voxels") {
     CHECK(s.history.stepCount() == 1 && s.looseCount() == kPlate - 1 && cellAt(s.loose(), {11, -5, -7}) == kAir); // it replaced another one
     s.undoAll();
     CHECK(capture(s.world) == s.start);
+}
+
+VX_TEST("editor.water_is_selected_and_reached_through") { // design v3 8.1
+    ToolSession s;
+    const auto add = [&] {
+        editor::Plan plan = editor::newWater(s.world);
+        CHECK(plan.problem.empty() && plan.result.entities.size() == 1);
+        CHECK(s.history.perform(s.world, {"Add water", std::move(plan.commands), 0, true}).empty());
+        s.updateAndDraw();
+        return plan.result.entities[0];
+    };
+    const Uuid sea = add(), second = add();
+    const auto waterOf = [&](Uuid id) { return s.world.registry().get<Water>(s.world.find(id)); };
+    CHECK(waterOf(sea).material == s.world.materialNamed("Water") && waterOf(second).material == waterOf(sea).material); // one material for both
+    CHECK(s.world.material(s.world.materialNumber(waterOf(sea).material))->transmission > 0.5f);
+    CHECK(s.positionOf(sea) == glm::vec3(0, -4, 0)); // four above the lowest voxels
+    s.press(ImGuiKey_Z, {ImGuiMod_Ctrl});
+    CHECK(s.world.find(second) == entt::null);
+
+    // A calm pool two voxels above the plate.
+    mustApply(s.world, SetComponent{sea, Water{.width = 30, .length = 30, .depth = 6, .material = waterOf(sea).material, .waves = {}}});
+    mustApply(s.world, SetComponent{sea, at({0, -2, 0})});
+    s.updateAndDraw();
+    s.clickAt({3.5f, -2.0f, 4.5f});
+    CHECK(s.isOnlySelected(sea));
+    s.dragArrow({0, -2, 0}, 4.3f);
+    CHECK_MSG(s.positionOf(sea) == glm::vec3(4, -2, 0), "{}", s.positionOf(sea).x);
+    s.press(ImGuiKey_G, {ImGuiMod_Ctrl});
+    CHECK_MSG(s.state().notice.text.find("water") != std::string::npos && s.world.find(sea) != entt::null, "{}", s.state().notice.text);
+
+    // Voxels are drawn on the ground, as if there were no water.
+    s.press(ImGuiKey_2);
+    s.clickAt(onPlate(3, 4));
+    CHECK(cellAt(s.loose(), {3, -4, 4}) == kDefaultNumber && s.looseCount() == kPlate + 1);
+    s.press(ImGuiKey_5);
+    s.clickAt(onPlate(6, 4));
+    CHECK(s.state().tools.material == s.grey);
+    s.press(ImGuiKey_3);
+    s.clickAt(onPlate(8, 4));
+    CHECK(cellAt(s.loose(), {8, -5, 4}) == kAir && s.looseCount() == kPlate);
+    CHECK(!s.output.previewWaves);
+}
+
+VX_TEST("editor.emitters_have_an_icon") { // design v3 9
+    ToolSession s;
+    const Uuid emitter = addEntity(s.world, "Smoke", {at({8, 5, 9}), ParticleEmitter{.source = ParticleSource::Box}});
+    s.updateAndDraw();
+    s.clickAt({8, 5, 9});
+    CHECK(s.isOnlySelected(emitter));
+    s.dragArrow({8, 5, 9}, 3.3f); // it goes anywhere, not only to whole voxels
+    CHECK_MSG(std::abs(s.positionOf(emitter).x - 11.3f) < 0.3f, "{}", s.positionOf(emitter).x);
+    // It can be in a group, or belong to one.
+    CHECK(isUseful(componentIndex<ParticleEmitter>(), true, false) && isUseful(componentIndex<ParticleEmitter>(), false, false));
+    s.press(ImGuiKey_G, {ImGuiMod_Ctrl});
+    CHECK(s.world.find(emitter) == entt::null && s.state().selection.entities.size() == 1);
+    s.undoAll();
 }
 
 VX_TEST("editor.the_world_ends_somewhere") {
@@ -1147,6 +1647,21 @@ VX_TEST("editor.group_and_ungroup_change_nothing_that_is_seen") {
     CHECK(now.entities == start.entities && now.looseVoxels == start.looseVoxels);
 }
 
+// What the group itself has, such as a light or a script, stays as an entry of its own.
+VX_TEST("editor.ungrouping_keeps_the_lights_of_the_group") {
+    ActionFixture f;
+    const Uuid tree = f.trees[1], definition = f.definitionOf(tree);
+    f.perform("light", {SetComponent{definition, SpotLight{.intensity = 7.0f}, definition}, SetComponent{definition, Collision{false}, definition}, SetComponent{tree, PointLight{}}});
+    const WorldState before = capture(f.world);
+    const Transform place = f.world.registry().get<Transform>(f.world.find(tree));
+    f.perform("ungroup", editor::ungroup(f.world, f.level(), std::array{tree}));
+    const Entity rest = f.world.find(tree);
+    CHECK((rest != entt::null && f.world.registry().all_of<PointLight, SpotLight>(rest) && !f.world.registry().any_of<GroupRef, Collision>(rest)));
+    CHECK(f.world.registry().get<SpotLight>(rest).intensity == 7.0f && f.world.registry().get<Transform>(rest) == place);
+    f.history.undo(f.world);
+    CHECK(capture(f.world) == before);
+}
+
 // Where groups overlap, the order decides what is seen. A new group goes where the picture stays the same if there
 // is such a place at all; there is none if something is between the selected parts.
 VX_TEST("editor.grouping_finds_the_place_in_the_order") {
@@ -1196,6 +1711,7 @@ VX_TEST("editor.linked_and_independent_copies") {
 
     const Picture picture = pictureOf(f.world);
     CHECK(editor::isShared(f.world, f.trees[0]));
+    CHECK(editor::isAnyShared(f.world, std::array{f.trees[0], f.houses[0]}) && !editor::isAnyShared(f.world, {}));
     f.perform("independent", editor::makeIndependent(f.world, std::array{f.trees[0]}));
     CHECK(!editor::isShared(f.world, f.trees[0]) && pictureOf(f.world) == picture && editor::linkedCopies(f.world, f.treeDefinition) == 5);
     leaf.add({-2, 5, -2});
@@ -1261,6 +1777,33 @@ VX_TEST("editor.adding_to_a_group_keeps_what_is_seen") {
     now = pictureOf(f.world);
     now.lights = picture.lights; // that one was not added by a step
     CHECK(now == picture);
+}
+
+// Only an edited file can have groups outside of the world. In 0.5.0, ungrouping one at x = 70,000 put its voxels at 4,464.
+VX_TEST("editor.groups_outside_of_the_world") {
+    ActionFixture f;
+    const auto put = [&](int x) {
+        mustApply(f.world, SetComponent{f.trees[0], Transform{{float(x), 0, 0}, {1, 0, 0, 0}}});
+        updateDerived(f.world);
+    };
+    const auto refused = [](const editor::Plan& plan, std::string_view why) { return plan.commands.empty() && plan.problem.find(why) != std::string::npos; };
+    CellSet cell;
+    cell.add({0, 0, 0});
+    for (const int x : {70'000, -70'000, 1'000'000, 40'000}) {
+        put(x);
+        CHECK(!editor::levelOf(f.world, f.trees[0]) && !editor::whyClosed(f.world, f.trees[0]).empty());
+        CHECK(refused(editor::ungroup(f.world, f.level(), std::array{f.trees[0]}), "outside of the world"));
+        CHECK(refused(editor::addToGroup(f.world, f.level(), f.only(f.trees[1]), f.trees[0]), "outside of the world"));
+        CHECK(refused(editor::moveInTree(f.world, std::array{f.trees[1]}, f.trees[0], 0), "outside of the world"));
+    }
+    put(4095); // it sticks out
+    CHECK(editor::levelOf(f.world, f.trees[0]) && refused(editor::ungroup(f.world, f.level(), std::array{f.trees[0]}), "edge of the world"));
+    const editor::Level inside = f.level(f.trees[0]);
+    CHECK(refused(editor::takeOut(f.world, inside, {solidCells(*inside.voxels, *solidBounds(*inside.voxels)), {}}), "edge of the world"));
+    put(4000);
+    const uint64_t before = countVoxels(f.world.looseVoxels()), tree = countVoxels(*f.world.volume(f.treeDefinition));
+    f.perform("ungroup", editor::ungroup(f.world, f.level(), std::array{f.trees[0]}));
+    CHECK(countVoxels(f.world.looseVoxels()) == before + tree);
 }
 
 VX_TEST("editor.a_group_cannot_contain_itself") {
@@ -1453,4 +1996,16 @@ VX_TEST("editor.many_mixed_steps_can_be_undone_and_redone") { // design v2.5 9.2
         updateDerived(f.world);
         CHECK_MSG(capture(f.world) == states[i] && pictureOf(f.world) == pictures[i], "redo to step {}", i);
     }
+}
+
+VX_TEST("editor.names") {
+    CHECK(editor::displayName("run_speed") == "Run speed" && editor::displayName("jumpHeight") == "Jump height" && editor::displayName("fovY") == "Fov Y");
+    EditorSession s;
+    const Uuid entity = s.world.sceneEntities().back();
+    s.click({kDisplay.x * 0.5f, kDisplay.y * 0.2f}); // the image has the focus, not the Scene panel
+    s.editor.select(entity);
+    s.press(ImGuiKey_F2);
+    s.type("Hut");
+    s.press(ImGuiKey_Enter);
+    CHECK_MSG(s.world.registry().get<Name>(s.world.find(entity)).value == "Hut", "it is called \"{}\"; last step: {}", s.world.registry().get<Name>(s.world.find(entity)).value, s.history.canUndo() ? s.history.undoName() : "none");
 }

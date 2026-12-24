@@ -15,6 +15,9 @@ noisier.
 - Scenes without transparent materials do not pay for it: the code is in a second variant of the pipeline,
   which is made and used only while a visible model contains such a material.
 - Ambient occlusion ignores transparent voxels, and reflection rays see them as opaque.
-- Where two transparent models overlap, the tint can be slightly wrong.
+- Where groups overlap, a cell belongs to one of them (design v2.5 3.3). Rays inside of glass follow this, too: what the
+  glass covers is not there, in the image, in shadows and in reflections. Until 0.5.0, a solid voxel in the same cells
+  was seen inside of the glass, and disappeared when both were ungrouped. Only groups with something transparent of a
+  higher place in the order over them have to look for that.
 - For refraction later: `directionAfter()` in `transparency.glsl` returns the new direction, and materials need
   a refractive index, which means a new file version.

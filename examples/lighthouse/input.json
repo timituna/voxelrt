@@ -1,0 +1,43 @@
+{
+  "version": 4,
+  "actions": [
+    {
+      "name": "move",
+      "type": "directions",
+      "keys": [
+        "W",
+        "A",
+        "S",
+        "D"
+      ],
+      "mouse": false
+    },
+    {
+      "name": "look",
+      "type": "directions",
+      "keys": [],
+      "mouse": true
+    },
+    {
+      "name": "jump",
+      "type": "button",
+      "keys": [
+        "Space"
+      ]
+    },
+    {
+      "name": "run",
+      "type": "button",
+      "keys": [
+        "Left Shift"
+      ]
+    },
+    {
+      "name": "use",
+      "type": "button",
+      "keys": [
+        "E"
+      ]
+    }
+  ]
+}

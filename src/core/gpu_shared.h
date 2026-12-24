@@ -17,27 +17,44 @@
 VX_CONST uint kChunk          = 32u;   // edge of a chunk, in cells: what is stored, uploaded and skipped as one
 VX_CONST uint kBrick          = 8u;    // edge of a brick, in cells: what is skipped inside a chunk
 VX_CONST uint kRegion         = 8u;    // edge of a region, in chunks: what is skipped where nothing is
-VX_CONST uint kMaxPointLights = 4u;
 VX_CONST uint kMaxInstances   = 4096u; // visible groups
 VX_CONST uint kLocalSize      = 8u;
 VX_CONST uint kNone           = 0xFFFFFFFFu;
 
 // All lengths are in voxels (design v2 4.4).
-struct Material {                      // 32 B, the same fields as MaterialAsset
+struct Material {                      // 52 B
     vec3  albedo;       float roughness;
     float metallic;     float emission;
     float transmission; float tintDistance;
+    uvec3 images;       float imageScale;       // one more than the index of the image for each Side, 16 bits each; 0 = none
+    uint  flags;                                // imageScale: repetitions per voxel
 };
-struct PointLight { vec3 position; float intensity; vec3 color; float range; };        // 32 B
+VX_CONST uint kSmooth         = 1u;    // Material::flags: how its images are magnified
+VX_CONST uint kImages         = 256u;  // that the shader can choose from
+struct Light {                         // 52 B: a point light or a spotlight
+    vec3 position;      float range;
+    vec3 color;         float intensity;
+    vec3 direction;     float coneScale;        // the light in a direction at the angle a from this one is
+    float coneOffset;                           // clamp(cos(a) * coneScale + coneOffset, 0, 1)
+};
 
-struct Scene {                         // uniform buffer
+struct Scene {                         // uniform buffer, 96 B
     vec3 sunDirection; float sunIntensity;      // direction the light travels in (-Z of the entity)
-    vec3 sunColor;     uint  pointLightCount;
+    vec3 sunColor;     uint  lightCount;
     vec3 skyTop;       float ambient;
     vec3 skyBottom;    uint  maxSteps;
     uint nodeCount;    uint  maxTransparentSurfaces;
-    uint dimSky;       uint  _r0;      // while a group is open, everything outside of it is dimmed
+    uint dimSky;       uint  hides;    // while a group is open, everything outside of it is dimmed. hides: something
+                                       // has kNotForCamera
+    uint cameraMedium; uint particleNodes;     // what the camera is in: the material of water, or kNone
+    uint _r0;          uint _r1;
 };
+
+// What a chunk that is not all one material has in it, so that a ray can cross the empty parts in few steps.
+struct ChunkBricks {                   // 264 B
+    uvec2 occupancy;                            // Chunk::occupancy: the bricks that contain something
+    uint  filled[64];                           // for each of them, the first and the last cell of the box around it:
+};                                              // x, y, z, x, y, z, 3 bits each
 
 // Where a volume's chunks are (design v2.5 7.1). Its directory has an entry for every region of kRegion^3 chunks in its
 // bounds: 0 = there is nothing, anything else = where the region's page begins, in the same buffer. A page has an entry
@@ -47,14 +64,23 @@ VX_CONST uint kUniform        = 0x80000000u;
 
 VX_CONST uint kDimmed         = 1u;    // outside of the group that is being edited
 VX_CONST uint kHighlighted    = 2u;    // selected
+VX_CONST uint kTurned         = 4u;    // not on the grid of the world: rays are turned into its own space
+VX_CONST uint kNotForCamera   = 8u;    // the camera is inside of it: seen in reflections and by lights only
+// Water, which has heights instead of voxels: `directory` is where those of its columns begin, 16 bits each, and
+// regionMin.x where there are two for each 8 x 8 columns: the lowest one, and the highest one * 65536. regionDims.z is the
+// number of its material. Its cells are those of the world.
+VX_CONST uint kWater          = 16u;
+VX_CONST uint kMayBeCovered   = 32u;   // something transparent with a higher priority may have voxels in the same cells
 
-// One visible volume: a group or the loose voxels. All cells lie on the grid of the world, so where two of them
-// share a face, rays reach both at exactly the same distance; the higher priority is seen then.
-struct VolumeInstance {                // 176 B
-    mat4  localFromWorld; mat4 worldFromLocal;  // so far only translations by whole cells
+// One visible volume: a group or the loose voxels. The cells of those that are not turned lie on the grid of the
+// world, so where two of them share a face, rays reach both at exactly the same distance; the higher priority is
+// seen then.
+struct VolumeInstance {                // 200 B
+    mat4  localFromWorld; mat4 worldFromLocal;
     ivec3 regionMin;      uint directory;       // where it begins; it covers regionDims regions from this one on
     uvec3 regionDims;     uint priority;
-    uint  flags;          uint _r0; uint _r1; uint _r2;
+    ivec3 boxLo;          uint flags;           // all of its voxels are in [boxLo, boxHi), in its own cells
+    ivec3 boxHi;          ivec3 imageOffset;    // from its own cells to those that place the images
 };
 
 // The instances' boxes as a tree in depth-first order. `next` is the node after everything below this one.
@@ -63,25 +89,29 @@ struct Node {
     vec3 hi; uint instance;            // kNone: an inner node
 };
 
+// Particles are nodes, too, in a tree of their own: a leaf is a cube, and its `instance` is its colour. That has 10 bits
+// for the square root of each part, red in the lowest ones, so it is never kNone.
+VX_CONST uint kParticle       = 0xFFFFFFFDu; // in the place of a material: Hit::instance is that colour
+
 struct PickResult {                    // what the ray through the cursor pixel hit first
     ivec3 cell; uint face;             // of the world; face = 2 * axis + (1 if the normal points up the axis)
     uint  instance; uint hit;
 };
 
-struct Frame {                         // push constants, 96 B
+struct Frame {                         // push constants, 88 B
     vec3 camPos;     float tanHalfFovY;
     vec3 camRight;   float aspect;
     vec3 camUp;      uint  frameIndex;
     vec3 camForward; uint  sampleIndex;
-    vec2 jitter;     uint  resetAccum;  float maxDistance;
-    uvec2 cursor;    uint  pickSlot;    uint _r0;       // cursor.x = kNone: nobody asks
+    float maxDistance; uint samples; uint resetAccum; uint pickSlot; // `samples` per pixel, from sampleIndex on
+    uvec2 cursor;                                        // cursor.x = kNone: nobody asks
 };
 
 #ifdef __cplusplus
-  static_assert(sizeof(Material) == 32 && sizeof(PointLight) == 32);
-  static_assert(sizeof(Scene) == 80);
-  static_assert(sizeof(VolumeInstance) == 176 && sizeof(Node) == 32 && sizeof(PickResult) == 24);
-  static_assert(sizeof(Frame) == 96);
+  static_assert(sizeof(Material) == 52 && sizeof(Light) == 52);
+  static_assert(sizeof(Scene) == 96);
+  static_assert(sizeof(VolumeInstance) == 200 && sizeof(Node) == 32 && sizeof(PickResult) == 24);
+  static_assert(sizeof(Frame) == 88 && sizeof(ChunkBricks) == 264);
   static_assert(kChunk == 32 && kBrick == 8 && kRegion == 8); // the shader shifts by their logarithms
   }  // namespace vx::gpu
 #endif

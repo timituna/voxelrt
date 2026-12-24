@@ -1,12 +1,16 @@
 #include "present/window.h"
 
+#include "core/log.h"
+
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 #include <imgui.h>
 #include <imgui_impl_sdl3.h>
 
+#include <cfloat>
 #include <format>
 #include <stdexcept>
+#include <string_view>
 
 namespace vx::present {
 namespace {
@@ -20,6 +24,60 @@ bool guiWantsEscape() {
     if (!ImGui::GetCurrentContext()) return false;
     return ImGui::GetIO().WantTextInput || ImGui::IsAnyItemActive() ||
            ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+}
+
+// Where W A S D are on a US keyboard; other keyboards have other letters there.
+Key keyAt(SDL_Scancode code) {
+    const auto among = [&](SDL_Scancode first, SDL_Scancode last, Key key) { return code >= first && code <= last ? Key(int(key) + int(code) - int(first)) : Key::None; };
+    if (const Key key = among(SDL_SCANCODE_A, SDL_SCANCODE_Z, Key::A); key != Key::None) return key;
+    if (const Key key = among(SDL_SCANCODE_1, SDL_SCANCODE_9, Key::Digit1); key != Key::None) return key;
+    if (const Key key = among(SDL_SCANCODE_KP_1, SDL_SCANCODE_KP_9, Key::Keypad1); key != Key::None) return key;
+    switch (code) {
+    case SDL_SCANCODE_0: return Key::Digit0;
+    case SDL_SCANCODE_SPACE: return Key::Space;
+    case SDL_SCANCODE_RETURN: return Key::Enter;
+    case SDL_SCANCODE_TAB: return Key::Tab;
+    case SDL_SCANCODE_BACKSPACE: return Key::Backspace;
+    case SDL_SCANCODE_INSERT: return Key::Insert;
+    case SDL_SCANCODE_DELETE: return Key::Delete;
+    case SDL_SCANCODE_HOME: return Key::Home;
+    case SDL_SCANCODE_END: return Key::End;
+    case SDL_SCANCODE_PAGEUP: return Key::PageUp;
+    case SDL_SCANCODE_PAGEDOWN: return Key::PageDown;
+    case SDL_SCANCODE_LEFT: return Key::Left;
+    case SDL_SCANCODE_RIGHT: return Key::Right;
+    case SDL_SCANCODE_UP: return Key::Up;
+    case SDL_SCANCODE_DOWN: return Key::Down;
+    case SDL_SCANCODE_LSHIFT: return Key::LeftShift;
+    case SDL_SCANCODE_RSHIFT: return Key::RightShift;
+    case SDL_SCANCODE_LCTRL: return Key::LeftCtrl;
+    case SDL_SCANCODE_RCTRL: return Key::RightCtrl;
+    case SDL_SCANCODE_LALT: return Key::LeftAlt;
+    case SDL_SCANCODE_RALT: return Key::RightAlt;
+    case SDL_SCANCODE_MINUS: return Key::Minus;
+    case SDL_SCANCODE_EQUALS: return Key::Equal;
+    case SDL_SCANCODE_LEFTBRACKET: return Key::LeftBracket;
+    case SDL_SCANCODE_RIGHTBRACKET: return Key::RightBracket;
+    case SDL_SCANCODE_BACKSLASH:
+    case SDL_SCANCODE_NONUSBACKSLASH: return Key::Backslash;
+    case SDL_SCANCODE_SEMICOLON: return Key::Semicolon;
+    case SDL_SCANCODE_APOSTROPHE: return Key::Apostrophe;
+    case SDL_SCANCODE_GRAVE: return Key::Grave;
+    case SDL_SCANCODE_COMMA: return Key::Comma;
+    case SDL_SCANCODE_PERIOD: return Key::Period;
+    case SDL_SCANCODE_SLASH: return Key::Slash;
+    case SDL_SCANCODE_KP_0: return Key::Keypad0;
+    case SDL_SCANCODE_KP_PLUS: return Key::KeypadPlus;
+    case SDL_SCANCODE_KP_MINUS: return Key::KeypadMinus;
+    case SDL_SCANCODE_KP_MULTIPLY: return Key::KeypadMultiply;
+    case SDL_SCANCODE_KP_DIVIDE: return Key::KeypadDivide;
+    case SDL_SCANCODE_KP_PERIOD: return Key::KeypadPeriod;
+    case SDL_SCANCODE_KP_ENTER: return Key::KeypadEnter;
+    default: return Key::None;
+    }
+}
+Key keyAt(Uint8 button) {
+    return button == SDL_BUTTON_LEFT ? Key::MouseLeft : button == SDL_BUTTON_MIDDLE ? Key::MouseMiddle : button == SDL_BUTTON_RIGHT ? Key::MouseRight : Key::None;
 }
 
 } // namespace
@@ -36,6 +94,18 @@ std::filesystem::path preferencesPath() {
     const std::filesystem::path result(path);
     SDL_free(path);
     return result;
+}
+
+std::string openInDefaultProgram(const std::filesystem::path& file) {
+    std::string url = "file://"; // with the characters that mean something in a URL written as numbers
+    const std::u8string path = file.generic_u8string();
+    if (!path.starts_with(u8'/')) url += '/'; // "C:/..."
+    for (const char8_t c : path) {
+        const bool isPlain = (c >= u8'a' && c <= u8'z') || (c >= u8'A' && c <= u8'Z') || (c >= u8'0' && c <= u8'9') || std::u8string_view(u8"/-_.~:").find(c) != std::u8string_view::npos;
+        if (isPlain) url += static_cast<char>(c);
+        else url += std::format("%{:02X}", static_cast<unsigned>(c));
+    }
+    return SDL_OpenURL(url.c_str()) ? std::string() : std::string(SDL_GetError());
 }
 
 Window::Window(const char* title, int width, int height) {
@@ -69,12 +139,51 @@ void Window::updateMouseCapture() {
     mouseY_ = io.MousePos.y;
 }
 
+void Window::giveInputToGame(bool wanted) {
+    if (wanted == gameHasInput_) return;
+    if (!SDL_SetWindowRelativeMouseMode(window_, wanted)) log::warn("the mouse cannot be kept in the window: {}", SDL_GetError());
+    gameHasInput_ = wanted;
+    mouseCaptured_ = false;
+    if (wanted && ImGui::GetCurrentContext()) ImGui::GetIO().AddMousePosEvent(-FLT_MAX, -FLT_MAX); // it is nowhere over the GUI
+}
+
+void Window::readInput(const SDL_Event& event) {
+    if (event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP) {
+        if (const Key key = keyAt(event.key.scancode); key != Key::None) event.key.down ? input_.press(key) : input_.release(key);
+    } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+        if (const Key key = keyAt(event.button.button); key != Key::None) event.button.down ? input_.press(key) : input_.release(key);
+    } else if (event.type == SDL_EVENT_MOUSE_MOTION) {
+        input_.mouse += glm::vec2(event.motion.xrel, event.motion.yrel);
+    } else if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) { // the other window gets to know what is released
+        for (std::size_t key = 1; key < kKeyCount; ++key) input_.release(Key(key));
+    }
+}
+
+bool Window::isForGame(const SDL_Event& event) const {
+    if (!gameHasInput_) return false;
+    switch (event.type) {
+    case SDL_EVENT_KEY_DOWN: return event.key.scancode < SDL_SCANCODE_F1 || event.key.scancode > SDL_SCANCODE_F12;
+    case SDL_EVENT_MOUSE_MOTION:
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_WHEEL:
+    case SDL_EVENT_TEXT_INPUT: return true;
+    default: return false; // the GUI may have seen how a key was pressed, so it has to see how it is released
+    }
+}
+
 Window::Events Window::pollEvents() {
     Events events;
     const bool hasGui = ImGui::GetCurrentContext() != nullptr;
-    if (hasGui) updateMouseCapture();
+    if (hasGui && !gameHasInput_) updateMouseCapture();
+    input_.nextFrame();
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
+        readInput(event);
+        if (gameHasInput_ && ((event.type == SDL_EVENT_KEY_DOWN && event.key.key == SDLK_ESCAPE) || event.type == SDL_EVENT_WINDOW_FOCUS_LOST)) {
+            giveInputToGame(false);
+            if (event.type == SDL_EVENT_KEY_DOWN) continue; // that is all it means here
+        }
+        if (isForGame(event)) continue;
         if (mouseCaptured_ && event.type == SDL_EVENT_MOUSE_MOTION) {
             mouseX_ += event.motion.xrel;
             mouseY_ += event.motion.yrel;

@@ -96,6 +96,10 @@ void drawVoxelSelection(const PanelContext& c) {
 
 void drawVoxelPanel(const PanelContext& c) {
     if (!ImGui::Begin(kVoxelWindow)) return ImGui::End();
+    if (c.isPlaying()) {
+        ImGui::TextDisabled("Stop the game to draw voxels.");
+        return ImGui::End();
+    }
     const Level level = c.level();
     ImGui::TextDisabled("New voxels");
     if (level.group.isNull()) {

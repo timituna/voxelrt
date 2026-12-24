@@ -29,9 +29,13 @@ inline uint32_t indexInChunk(glm::ivec3 cell) {
     const glm::uvec3 p = glm::uvec3(cell) & (gpu::kChunk - 1u);
     return p.x + gpu::kChunk * (p.y + gpu::kChunk * p.z);
 }
+inline const Chunk* chunkAt(const VoxelVolume& v, ChunkCoord coord) { // nullptr where nothing is
+    const auto chunk = v.chunks.find(coord);
+    return chunk == v.chunks.end() ? nullptr : chunk->second.get();
+}
 inline MaterialNumber cellAt(const VoxelVolume& v, glm::ivec3 cell) { // kAir where nothing is
-    const auto chunk = v.chunks.find(chunkOf(cell));
-    return chunk == v.chunks.end() ? kAir : chunk->second.at(indexInChunk(cell));
+    const Chunk* chunk = chunkAt(v, chunkOf(cell));
+    return chunk ? chunk->at(indexInChunk(cell)) : kAir;
 }
 
 struct CellBox { // the cells in [lo, hi)
@@ -92,8 +96,8 @@ void setChunk(VoxelVolume& volume, ChunkCoord coord, Chunk chunk);
 // Runs must be in reach. Later ones win where they overlap.
 void applyRuns(VoxelVolume& volume, std::span<const VoxelRun> runs);
 
-// Recomputes everything that is derived, after filling chunks by hand, and drops the empty ones.
-void rebuildDerived(VoxelVolume& volume);
+// Computes everything that is derived, and drops the empty chunks.
+VoxelVolume makeVolume(ChunkMap chunks);
 
 std::vector<VoxelRun> allRuns(const VoxelVolume& volume); // everything that is solid, chunk by chunk
 bool sameCells(const VoxelVolume& a, const VoxelVolume& b);

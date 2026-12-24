@@ -14,6 +14,7 @@ constexpr int kVersion = 1;
 struct RangeClamp { // the file may be edited by hand
     void operator()(const char*, bool&) {}
     template <class E> void operator()(const char*, E&, Choices) {}
+    void operator()(const char*, uint32_t&, OneOf) {}
     void operator()(const char*, uint32_t& value, Range r) {
         value = std::clamp(value, static_cast<uint32_t>(r.min), static_cast<uint32_t>(r.max));
     }

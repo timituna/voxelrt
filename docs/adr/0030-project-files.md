@@ -14,7 +14,7 @@ never moves files. A full disk or a crash while writing leaves the previous save
 - Every file has a version. Newer ones are refused; older ones are upgraded in one place while loading. One
   small project per version stays in `tests/projects` and is opened by a test.
 - Loading trusts nothing. A missing or damaged model becomes a placeholder that keeps its references and its
-  file; an unknown material becomes Default. Both are listed for the user.
+  file, and so does a missing material that voxels have. Both are listed for the user.
 - A project that was damaged when it was opened never loses files by saving: see
   [damaged projects](../v2.5-notes.md#damaged-projects).
 - The model files use the encoder that undo uses ([layout](../v2-notes.md#model-files)).

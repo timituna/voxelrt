@@ -6,6 +6,7 @@
 #include "core/uuid.h"
 #include "core/voxel_volume.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -29,16 +30,47 @@ template <class T> struct AssetHandle {
 
 // ---- materials (design v2 4.2, ADR-0026, ADR-0035) ----------------------------------------------
 // Shared by the whole project. A voxel names its material by number (AssetInfo::number).
+// Its images are always one per side of the voxel (design v3 6.2, ADR-0043). The layout says which of them count, so
+// changing it back and forth loses nothing.
+enum class TextureLayout : uint32_t { AllSides, TopSidesBottom, SixSides };
+inline constexpr const char* kTextureLayoutNames[] = {"Same on all sides", "Top, sides and bottom", "Six sides"}; // also used in the file
+enum class TextureFilter : uint32_t { Pixelated, Smooth };
+inline constexpr const char* kTextureFilterNames[] = {"Pixelated", "Smooth"};
+enum class Side : uint32_t { East, West, Top, Bottom, South, North }; // +X, -X, +Y, -Y, +Z, -Z
+inline constexpr std::size_t kSides = 6;
+
 struct MaterialAsset {
-    glm::vec3 albedo{0.8f};     // surface colour; also the tint of transparent materials
+    glm::vec3 albedo{0.8f};     // surface colour; also the tint of transparent materials, and of images
     float roughness = 0.8f;
     float metallic = 0.0f;      // 0 = dielectric (plastic, wood, stone, glass)
     float emission = 0.0f;
     float transmission = 0.0f;  // 0 = opaque, 1 = clear
     float tintDistance = 1.0f;  // distance in voxels at which light takes the full tint
+    TextureLayout layout = TextureLayout::AllSides;
+    std::array<Uuid, kSides> images{}; // by Side; null = none
+    float imageSize = 16.0f;    // how many voxels one repetition covers
+    TextureFilter filter = TextureFilter::Pixelated;
     bool operator==(const MaterialAsset&) const = default;
 };
-static_assert(sizeof(MaterialAsset) == sizeof(gpu::Material));
+// Which of its images a side shows.
+constexpr Side imageSide(TextureLayout layout, Side side) {
+    if (layout == TextureLayout::SixSides || (layout == TextureLayout::TopSidesBottom && (side == Side::Top || side == Side::Bottom))) return side;
+    return layout == TextureLayout::AllSides ? Side::Top : Side::South;
+}
+inline Uuid imageOn(const MaterialAsset& material, Side side) { return material.images[std::size_t(imageSide(material.layout, side))]; }
+
+// ---- images (design v3 6) -----------------------------------------------------------------------
+// The file as it was imported, a PNG or JPEG. Whoever shows it decodes it.
+struct ImageAsset {
+    std::shared_ptr<const std::vector<std::byte>> file; // null = missing. Never changes, so copies share it
+    glm::uvec2 size{0};
+};
+struct ImageRgba8 { // decoded
+    uint32_t width = 0, height = 0;
+    std::vector<uint8_t> pixels; // 4 bytes per pixel, rows top to bottom
+};
+inline constexpr std::size_t kMaxImages = gpu::kImages; // different ones, per project
+inline constexpr uint32_t kMaxImageSize = 4096; // width and height
 
 inline constexpr Uuid kDefaultMaterial{0xdefa017000004000ull, 0x8000000000000001ull}; // its number is kDefaultNumber
 inline constexpr std::size_t kMaxMaterials = 4096; // per project; numbers may be higher after many deletions

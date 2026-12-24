@@ -1,49 +1,59 @@
 #include "render/bvh.h"
 
 #include <algorithm>
-#include <numeric>
 
 namespace vx::render {
 namespace {
 
+struct Member {
+    glm::vec3 middle; // times two
+    uint32_t index;
+};
+
 struct Builder {
-    std::span<const CellBox> boxes;
+    std::span<const Box> boxes;
     std::vector<gpu::Node> nodes;
 
-    glm::ivec3 middle(uint32_t i) const { return boxes[i].lo + boxes[i].hi; } // times two
+    template <int kAxis> static void divide(std::span<Member> members, std::size_t half) {
+        std::nth_element(members.begin(), members.begin() + std::ptrdiff_t(half), members.end(), [](const Member& a, const Member& b) {
+            return a.middle[kAxis] != b.middle[kAxis] ? a.middle[kAxis] < b.middle[kAxis] : a.index < b.index; // the same tree for the same instances
+        });
+    }
 
-    void add(std::span<uint32_t> members) {
+    void add(std::span<Member> members) {
         const std::size_t at = nodes.size();
-        glm::ivec3 lo = boxes[members[0]].lo, hi = boxes[members[0]].hi;
-        glm::ivec3 first = middle(members[0]), last = first;
-        for (const uint32_t i : members) {
-            lo = glm::min(lo, boxes[i].lo);
-            hi = glm::max(hi, boxes[i].hi);
-            first = glm::min(first, middle(i));
-            last = glm::max(last, middle(i));
+        if (members.size() == 1) {
+            const Box& box = boxes[members[0].index];
+            nodes.push_back({.lo = box.lo, .next = static_cast<uint32_t>(at + 1), .hi = box.hi, .instance = members[0].index});
+            return;
         }
-        nodes.push_back({.lo = glm::vec3(lo), .next = 0, .hi = glm::vec3(hi), .instance = members.size() == 1 ? members[0] : gpu::kNone});
-        if (members.size() > 1) { // in the middle of the longest side
-            const glm::ivec3 spread = last - first;
-            const int axis = spread.x >= spread.y ? (spread.x >= spread.z ? 0 : 2) : (spread.y >= spread.z ? 1 : 2);
-            const std::size_t half = members.size() / 2;
-            std::nth_element(members.begin(), members.begin() + std::ptrdiff_t(half), members.end(), [&](uint32_t a, uint32_t b) {
-                const int ma = middle(a)[axis], mb = middle(b)[axis];
-                return ma != mb ? ma < mb : a < b; // the same tree for the same instances
-            });
-            add(members.first(half));
-            add(members.subspan(half));
+        glm::vec3 first = members[0].middle, last = first;
+        for (const Member& member : members) {
+            first = glm::min(first, member.middle);
+            last = glm::max(last, member.middle);
         }
-        nodes[at].next = static_cast<uint32_t>(nodes.size());
+        nodes.push_back({.lo = {}, .next = 0, .hi = {}, .instance = gpu::kNone});
+        const glm::vec3 spread = last - first; // it is divided in the middle of the longest side
+        const std::size_t half = members.size() / 2;
+        if (spread.x >= spread.y && spread.x >= spread.z) divide<0>(members, half);
+        else if (spread.y >= spread.z && spread.y > spread.x) divide<1>(members, half);
+        else divide<2>(members, half);
+        add(members.first(half));
+        const std::size_t second = nodes.size();
+        add(members.subspan(half));
+        gpu::Node& node = nodes[at];
+        node.lo = glm::min(nodes[at + 1].lo, nodes[second].lo);
+        node.hi = glm::max(nodes[at + 1].hi, nodes[second].hi);
+        node.next = static_cast<uint32_t>(nodes.size());
     }
 };
 
 } // namespace
 
-std::vector<gpu::Node> buildTree(std::span<const CellBox> boxes) {
+std::vector<gpu::Node> buildTree(std::span<const Box> boxes) {
     if (boxes.empty()) return {};
-    std::vector<uint32_t> members(boxes.size());
-    std::iota(members.begin(), members.end(), 0u);
+    std::vector<Member> members(boxes.size());
+    for (std::size_t i = 0; i < boxes.size(); ++i) members[i] = {boxes[i].lo + boxes[i].hi, uint32_t(i)};
     Builder builder{boxes, {}};
     builder.nodes.reserve(boxes.size() * 2);
     builder.add(members);

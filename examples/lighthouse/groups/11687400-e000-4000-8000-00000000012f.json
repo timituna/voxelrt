@@ -1,0 +1,209 @@
+{
+  "version": 4,
+  "name": "Lighthouse",
+  "savedAsBlueprint": false,
+  "imageOffset": [
+    0,
+    0,
+    0
+  ],
+  "components": {},
+  "children": [
+    {
+      "id": "11687400-e000-4000-8000-000000000140",
+      "components": {
+        "Name": {
+          "value": "Door"
+        },
+        "Transform": {
+          "position": [
+            0.0,
+            0.0,
+            24.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "GroupRef": {
+          "definition": "11687400-e000-4000-8000-00000000012c"
+        }
+      }
+    },
+    {
+      "id": "11687400-e000-4000-8000-000000000141",
+      "components": {
+        "Name": {
+          "value": "Lift"
+        },
+        "Transform": {
+          "position": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "GroupRef": {
+          "definition": "11687400-e000-4000-8000-00000000012d"
+        }
+      }
+    },
+    {
+      "id": "11687400-e000-4000-8000-000000000142",
+      "components": {
+        "Name": {
+          "value": "Lamp"
+        },
+        "Transform": {
+          "position": [
+            0.0,
+            170.0,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "GroupRef": {
+          "definition": "11687400-e000-4000-8000-00000000012e"
+        }
+      }
+    },
+    {
+      "id": "11687400-e000-4000-8000-000000000143",
+      "components": {
+        "Name": {
+          "value": "Light at the door"
+        },
+        "Transform": {
+          "position": [
+            0.0,
+            32.0,
+            32.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "PointLight": {
+          "color": [
+            1.0,
+            0.699999988079071,
+            0.4000000059604645
+          ],
+          "intensity": 5.0,
+          "range": 70.0,
+          "important": false
+        }
+      }
+    },
+    {
+      "id": "11687400-e000-4000-8000-000000000144",
+      "components": {
+        "Name": {
+          "value": "Light at the stairs"
+        },
+        "Transform": {
+          "position": [
+            0.0,
+            30.0,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "PointLight": {
+          "color": [
+            1.0,
+            0.699999988079071,
+            0.4000000059604645
+          ],
+          "intensity": 5.0,
+          "range": 70.0,
+          "important": false
+        }
+      }
+    },
+    {
+      "id": "11687400-e000-4000-8000-000000000145",
+      "components": {
+        "Name": {
+          "value": "Light further up"
+        },
+        "Transform": {
+          "position": [
+            0.0,
+            82.0,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "PointLight": {
+          "color": [
+            1.0,
+            0.699999988079071,
+            0.4000000059604645
+          ],
+          "intensity": 5.0,
+          "range": 70.0,
+          "important": false
+        }
+      }
+    },
+    {
+      "id": "11687400-e000-4000-8000-000000000146",
+      "components": {
+        "Name": {
+          "value": "Light at the top"
+        },
+        "Transform": {
+          "position": [
+            0.0,
+            143.0,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "PointLight": {
+          "color": [
+            1.0,
+            0.699999988079071,
+            0.4000000059604645
+          ],
+          "intensity": 5.0,
+          "range": 70.0,
+          "important": false
+        }
+      }
+    }
+  ]
+}

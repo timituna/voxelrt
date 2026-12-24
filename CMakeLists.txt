@@ -1,9 +1,12 @@
 cmake_minimum_required(VERSION 3.28)
 
 project(voxel_app
-    VERSION 0.4.1
+    VERSION 0.5.1
     DESCRIPTION "Voxel ray-tracing renderer (Vulkan compute, EnTT world, Dear ImGui editor)"
     LANGUAGES C CXX)
+
+# "-dev" while a version is being worked on, empty when it is finished (ADR-0037).
+set(VX_VERSION_SUFFIX "")
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
     message(FATAL_ERROR "In-source builds are not supported. Use a preset: cmake --preset dev")
@@ -34,6 +37,9 @@ include(dependencies)
 include(shaders)
 
 add_subdirectory(src/core)
+add_subdirectory(src/play)
+add_subdirectory(src/script)
+add_subdirectory(src/script_lua)
 add_subdirectory(src/gpu)
 add_subdirectory(shaders)
 add_subdirectory(src/render)

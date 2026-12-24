@@ -3,6 +3,8 @@
 #include "gpu/barrier.h"
 #include "gpu/vma.h"
 
+#include <algorithm>
+#include <bit>
 #include <cstring>
 #include <format>
 
@@ -56,7 +58,7 @@ Image::Image(Context& context, const ImageDesc& desc)
     info.imageType = desc.type;
     info.format = desc.format;
     info.extent = desc.extent;
-    info.mipLevels = 1;
+    info.mipLevels = desc.mipLevels;
     info.arrayLayers = 1;
     info.samples = VK_SAMPLE_COUNT_1_BIT;
     info.tiling = VK_IMAGE_TILING_OPTIMAL;
@@ -78,7 +80,7 @@ Image::Image(Context& context, const ImageDesc& desc)
     viewInfo.image = handle_;
     viewInfo.viewType = desc.type == VK_IMAGE_TYPE_3D ? VK_IMAGE_VIEW_TYPE_3D : VK_IMAGE_VIEW_TYPE_2D;
     viewInfo.format = desc.format;
-    viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    viewInfo.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, desc.mipLevels, 0, 1};
     if (const VkResult viewStatus = vkCreateImageView(device_, &viewInfo, nullptr, &view_); viewStatus != VK_SUCCESS) {
         vmaDestroyImage(allocator_, handle_, allocation_);
         check(viewStatus, "create image view");
@@ -106,6 +108,37 @@ Image& Image::operator=(Image&& other) noexcept {
 Image::~Image() {
     if (view_) vkDestroyImageView(device_, view_, nullptr);
     if (handle_) vmaDestroyImage(allocator_, handle_, allocation_);
+}
+
+Image makeTexture(Context& context, VkExtent2D extent, std::span<const std::byte> rgba8, const char* name) {
+    const uint32_t levels = static_cast<uint32_t>(std::bit_width(std::max(extent.width, extent.height)));
+    Image image(context, {.extent = {extent.width, extent.height, 1},
+                          .format = VK_FORMAT_R8G8B8A8_SRGB,
+                          .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                          .mipLevels = levels,
+                          .name = name});
+    const Buffer staging(context, {.size = rgba8.size(), .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT, .memory = Memory::Upload, .name = "texture upload"});
+    std::memcpy(staging.mapped(), rgba8.data(), rgba8.size());
+    staging.flush(0, VK_WHOLE_SIZE);
+    context.submitImmediate([&](VkCommandBuffer cmd) {
+        VkBufferImageCopy region{};
+        region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        region.imageExtent = image.extent();
+        vkCmdCopyBufferToImage(cmd, staging.handle(), image.handle(), VK_IMAGE_LAYOUT_GENERAL, 1, &region);
+        const auto sizeOf = [&](uint32_t level) { return VkOffset3D{int32_t(std::max(extent.width >> level, 1u)), int32_t(std::max(extent.height >> level, 1u)), 1}; };
+        constexpr Access kWritten{VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT};
+        for (uint32_t level = 1; level < levels; ++level) { // each one from the one before
+            imageBarrier(cmd, image.handle(), kWritten, {VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT});
+            VkImageBlit blit{};
+            blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level - 1, 0, 1};
+            blit.srcOffsets[1] = sizeOf(level - 1);
+            blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 1};
+            blit.dstOffsets[1] = sizeOf(level);
+            vkCmdBlitImage(cmd, image.handle(), VK_IMAGE_LAYOUT_GENERAL, image.handle(), VK_IMAGE_LAYOUT_GENERAL, 1, &blit, VK_FILTER_LINEAR);
+        }
+        imageBarrier(cmd, image.handle(), kWritten, {VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT});
+    });
+    return image;
 }
 
 std::vector<std::byte> readImage(Context& context, const Image& image, uint32_t bytesPerPixel) {

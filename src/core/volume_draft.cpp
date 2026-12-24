@@ -9,7 +9,7 @@ Chunk& VolumeDraft::chunkAt(ChunkCoord coord) {
     if (lastChunk_ && last_ == coord) return *lastChunk_;
     const auto [entry, isNew] = touched_.try_emplace(coord);
     if (isNew && base_)
-        if (const auto stored = base_->chunks.find(coord); stored != base_->chunks.end()) entry->second = stored->second;
+        if (const Chunk* stored = vx::chunkAt(*base_, coord)) entry->second = *stored;
     last_ = coord;
     lastChunk_ = &entry->second; // stays where it is: nodes of a map do not move
     return *lastChunk_;
@@ -51,9 +51,7 @@ std::vector<ChunkChange> VolumeDraft::changes() {
     std::vector<ChunkChange> changes;
     for (auto& [coord, chunk] : touched_) {
         settle(chunk);
-        const Chunk* old = nullptr;
-        if (base_)
-            if (const auto stored = base_->chunks.find(coord); stored != base_->chunks.end()) old = &stored->second;
+        const Chunk* old = base_ ? vx::chunkAt(*base_, coord) : nullptr;
         if (old ? sameCells(*old, chunk) : chunk.filled == 0) continue;
         changes.push_back({coord, encodeChunk(chunk)});
     }

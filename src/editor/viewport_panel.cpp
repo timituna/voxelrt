@@ -4,6 +4,7 @@
 
 
 #include <algorithm>
+#include <cmath>
 #include <format>
 #include <string>
 #include <vector>
@@ -82,6 +83,20 @@ void drawMessages(const PanelContext& c, ImVec2 imageMin, ImVec2 imageMax) {
                                         IM_COL32(255, 214, 170, 255), text.c_str(), nullptr, wrap);
 }
 
+// At the top of the image: who has the keyboard and the mouse.
+void drawPlayHint(const PanelContext& c, ImVec2 imageMin, ImVec2 imageMax) {
+    if (c.frame.gameHasInput && c.state.inputSince < 0.0) c.state.inputSince = ImGui::GetTime();
+    if (!c.frame.gameHasInput) c.state.inputSince = -1.0;
+    constexpr double kSeconds = 4.0; // then it is only in the way
+    if (c.frame.play != PlayState::Playing || (c.frame.gameHasInput && ImGui::GetTime() - c.state.inputSince > kSeconds)) return;
+    const char* const text = c.frame.gameHasInput ? "Esc: back to the editor" : "Click here to play with the keyboard and the mouse";
+    const ImVec2 size = ImGui::CalcTextSize(text);
+    const float padding = ImGui::GetFontSize() * 0.6f;
+    const ImVec2 lo(std::round((imageMin.x + imageMax.x - size.x) * 0.5f - padding), imageMin.y + padding);
+    panelBehind(lo, {lo.x + size.x + padding * 2.0f, lo.y + size.y + padding});
+    ImGui::GetWindowDrawList()->AddText({lo.x + padding, lo.y + padding * 0.5f}, IM_COL32(235, 235, 235, 255), text);
+}
+
 // Over the upper left corner: what is selected, and what can be done with that. Returns whether the mouse is on it.
 bool drawSelectionBar(const PanelContext& c, ImVec2 imageMin) {
     ToolState& tools = c.state.tools;
@@ -135,7 +150,9 @@ bool drawSelectionBar(const PanelContext& c, ImVec2 imageMin) {
 
 void drawViewportPanel(const PanelContext& c) {
     if (!ImGui::Begin(kViewportWindow, nullptr, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) return ImGui::End();
+    ImGui::BeginDisabled(c.isPlaying());
     drawToolButtons(c);
+    ImGui::EndDisabled();
     drawPath(c);
 
     const ImVec2 area = ImGui::GetContentRegionAvail();
@@ -153,13 +170,23 @@ void drawViewportPanel(const PanelContext& c) {
         ImGui::Image(ImTextureRef(c.frame.sceneTexture), size);
         const bool hovered = ImGui::IsItemHovered();
         ViewportImage image = ViewportImage::of(c.world, ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), c.frame.renderSize);
-        acceptBlueprint(c, image);
-        drawOverlay(c, image); // under the gizmo and the messages
-        drawMessages(c, image.min, image.max);
-        const bool isOnBar = drawSelectionBar(c, image.min);
-        image.hovered = hovered && !isOnBar && !c.state.camera.looking;
-        updateGizmo(c, image);
-        updateTools(c, image);
+        if (c.isPlaying()) {
+            drawInPlay(c, image);
+            drawMessages(c, image.min, image.max);
+            image.hovered = hovered && !c.state.camera.looking && !c.frame.gameHasInput;
+            if (c.frame.play == PlayState::Paused) selectInPlay(c, image);
+            else if (image.hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) c.out.giveInputToGame = true;
+            drawPlayHint(c, image.min, image.max);
+            drawPlayFrame();
+        } else {
+            acceptBlueprint(c, image);
+            drawOverlay(c, image); // under the gizmo and the messages
+            drawMessages(c, image.min, image.max);
+            const bool isOnBar = drawSelectionBar(c, image.min);
+            image.hovered = hovered && !isOnBar && !c.state.camera.looking;
+            updateGizmo(c, image);
+            updateTools(c, image);
+        }
 
         if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) ImGui::SetWindowFocus();
         updateFlyCamera(c, hovered, ImGui::IsWindowFocused());

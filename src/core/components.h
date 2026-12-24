@@ -3,6 +3,7 @@
 // in reflect.h + an entry in AnyComponent.
 #pragma once
 
+#include "core/script_value.h"
 #include "core/uuid.h"
 
 #include <cstddef>
@@ -40,7 +41,7 @@ struct TreeNode { // derived: where it is in SceneTree::nodes
 // ---- spatial ------------------------------------------------------------------------------------
 struct Transform { // relative to the group it is in; positions are in voxels (design v2 4.4)
     glm::vec3 position{0.0f};
-    glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f}; // groups ignore it, and stand on whole voxels
+    glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f}; // groups ignore it, and stand on whole voxels, except during play
     bool operator==(const Transform&) const = default;
 };
 struct WorldTransform { // derived in phase 6; never saved, never undone
@@ -73,6 +74,7 @@ struct PointLight {
     glm::vec3 color{1.0f};
     float intensity = 1.0f;
     float range = 10.0f;
+    bool important = false; // drawn before all others when there are more lights than the settings allow
     bool operator==(const PointLight&) const = default;
 };
 struct Environment { // at most one entity ("Scene settings"), enforced by World::apply
@@ -81,8 +83,76 @@ struct Environment { // at most one entity ("Scene settings"), enforced by World
     bool operator==(const Environment&) const = default;
 };
 
+struct SpotLight { // shines along -Z of its WorldTransform
+    glm::vec3 color{1.0f};
+    float intensity = 1.0f;
+    float range = 50.0f;
+    float innerAngle = 0.349066f; // 20 degrees from the axis: up to here the light is even ...
+    float outerAngle = 0.523599f; // ... and from 30 degrees on there is none
+    bool important = false;
+    bool operator==(const SpotLight&) const = default;
+};
+struct Scripts { // run while the scene is played (design v3 4.2), in this order
+    std::vector<ScriptUse> list;
+    bool operator==(const Scripts&) const = default;
+};
+struct Collision { // of a group, for characters. Without it, a group is solid
+    bool solid = true;
+    bool operator==(const Collision&) const = default;
+};
+struct Character { // of a group: scripts make it walk and jump, and it bumps into things (design v3 7.2). In voxels
+    float width = 6.0f, height = 18.0f; // of the upright box that it takes up, whatever its voxels look like
+    float jumpHeight = 12.0f;
+    float stepHeight = 1.0f; // it walks up steps that are not higher
+    bool operator==(const Character&) const = default;
+};
+struct FollowCamera { // of a camera: during play it stays with an object, and the action "look" turns it (design v3 7.3)
+    Uuid target;
+    float distance = 40.0f; // in voxels. 0: through its eyes
+    float height = 16.0f;   // of the point that it looks at, above the feet of the target
+    float turnSpeed = 1.570796f;                          // per second at a normal movement of the mouse
+    float lowestAngle = -1.396263f, highestAngle = 1.396263f; // of the view: 80 degrees down and up
+    bool operator==(const FollowCamera&) const = default;
+};
+
+struct Wave { // of a Water
+    float height = 0.0f;    // from its lowest to its highest point, in voxels. 0: there is none
+    float length = 32.0f;   // from one to the next, in voxels
+    float speed = 8.0f;     // in voxels per second
+    float direction = 0.0f; // it goes there, seen from above: 0 is towards -z, 90 degrees towards +x
+    bool operator==(const Wave&) const = default;
+};
+inline constexpr std::size_t kWaves = 4;
+struct Water { // of an entity of the scene itself: a sea or a pool, blocky but not made of voxels (design v3 8)
+    uint32_t width = 256, length = 256, depth = 32; // along x, along z, and down. Its position is the middle of its surface
+    Uuid material; // null, or one that is gone: the Default material
+    std::array<Wave, kWaves> waves{{{3.0f, 90.0f, 14.0f, 0.349066f}, {2.0f, 47.0f, 10.0f, 1.134464f}, {1.0f, 23.0f, 7.0f, 5.759587f}, {}}};
+    bool operator==(const Water&) const = default;
+};
+
+enum class ParticleSource : uint32_t { Point, Box, Shore };
+enum class ParticleContact : uint32_t { PassThrough, Stop, Disappear };
+struct ParticleEmitter { // makes small coloured cubes during play: smoke, sparks, spray (design v3 9). In voxels and seconds
+    ParticleSource source = ParticleSource::Point;
+    glm::vec3 boxSize{20.0f}; // Box: they begin anywhere in it; the object is in the middle
+    Uuid water;               // Shore: where waves meet the land. null: of all water
+    bool emitting = true;
+    float rate = 40.0f;     // per second. Shore: for each contact
+    uint32_t burst = 0;     // that many at once when it begins
+    float lifetime = 2.0f;
+    float size = 1.0f;
+    float speed = 40.0f;
+    glm::vec3 direction{0.0f, 1.0f, 0.0f}; // as the object sees it
+    float spread = 0.349066f; // up to this angle away from the direction
+    float gravity = 1.0f;     // 1: they fall like everything else; 0: they do not; -1: they fall up
+    glm::vec3 startColor{1.0f}, endColor{0.6f};
+    ParticleContact contact = ParticleContact::PassThrough;
+    bool operator==(const ParticleEmitter&) const = default;
+};
+
 // The component types that are saved, undoable and shown in the inspector.
-using AnyComponent = std::variant<Name, Transform, Disabled, GroupRef, Camera, ActiveCamera, SunLight, PointLight, Environment>;
+using AnyComponent = std::variant<Name, Transform, Disabled, GroupRef, Camera, ActiveCamera, SunLight, PointLight, Environment,
+                                  SpotLight, Scripts, Collision, Character, FollowCamera, Water, ParticleEmitter>;
 
 inline constexpr std::size_t kComponentTypeCount = std::variant_size_v<AnyComponent>;
 
@@ -101,5 +171,30 @@ template <class F> constexpr void forEachComponentType(F&& f) {
         (f(std::type_identity<std::variant_alternative_t<I, AnyComponent>>{}), ...);
     }(std::make_index_sequence<kComponentTypeCount>{});
 }
+
+// What a group is belongs to its contents, so linked copies and blueprints have it, too: a script on one of them runs
+// on all (design v3 4.2). Only where the group stands, its name and whether it is shown are its own. The lights and
+// cameras of older versions stay with the copy they were added to.
+template <class T> constexpr bool kBelongsToContents = componentIndex<T>() >= componentIndex<SpotLight>();
+constexpr bool belongsToContents(std::size_t type) {
+    bool result = false;
+    forEachComponentType([&]<class T>(std::type_identity<T>) { result |= componentIndex<T>() == type && kBelongsToContents<T>; });
+    return result;
+}
+
+// Without voxels these mean nothing.
+constexpr bool isOnlyForGroups(std::size_t type) { return type == componentIndex<Collision>() || type == componentIndex<Character>(); }
+// Whether it makes sense to give this component to something that has, or does not have, the others.
+constexpr bool isUseful(std::size_t type, bool isGroup, bool isCamera) {
+    if (type == componentIndex<Water>()) return !isGroup && !isCamera;
+    return (isGroup || !isOnlyForGroups(type)) && (isCamera || type != componentIndex<FollowCamera>());
+}
+
+struct NotForCamera {}; // a tag of a play copy: rays from the camera pass through it, but it casts a shadow
+
+struct ContentsOf { // derived: the group has the components of this definition
+    Uuid definition;
+    uint64_t structure = 0; // of the definition when they were brought up to date
+};
 
 } // namespace vx

@@ -54,7 +54,7 @@ void ViewportImage::line(ImDrawList& list, glm::vec3 a, glm::vec3 b, ImU32 color
     list.AddLine(project(from), project(to), color, thickness);
 }
 
-void ViewportImage::box(ImDrawList& list, glm::vec3 lo, glm::vec3 hi, ImU32 color, float thickness) const {
+void ViewportImage::box(ImDrawList& list, glm::vec3 lo, glm::vec3 hi, ImU32 color, float thickness, const glm::mat4& worldFromLocal) const {
     for (int axis = 0; axis < 3; ++axis) {
         const int u = (axis + 1) % 3, v = (axis + 2) % 3;
         for (int corner = 0; corner < 4; ++corner) {
@@ -63,7 +63,7 @@ void ViewportImage::box(ImDrawList& list, glm::vec3 lo, glm::vec3 hi, ImU32 colo
             if (corner & 2) a[v] = hi[v];
             glm::vec3 b = a;
             b[axis] = hi[axis];
-            line(list, a, b, color, thickness);
+            line(list, glm::vec3(worldFromLocal * glm::vec4(a, 1.0f)), glm::vec3(worldFromLocal * glm::vec4(b, 1.0f)), color, thickness);
         }
     }
 }

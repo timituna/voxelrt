@@ -1,0 +1,22 @@
+{
+  "version": 4,
+  "name": "Blueprint",
+  "savedAsBlueprint": true,
+  "imageOffset": [
+    0,
+    0,
+    0
+  ],
+  "components": {
+    "Collision": {
+      "solid": false
+    },
+    "Character": {
+      "width": 3.0,
+      "height": 7.0,
+      "jumpHeight": 5.5,
+      "stepHeight": 1.0
+    }
+  },
+  "children": []
+}

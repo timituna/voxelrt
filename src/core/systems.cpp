@@ -1,6 +1,9 @@
 #include "core/systems.h"
 
+#include "core/water.h"
+
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 #include <glm/gtc/matrix_transform.hpp>
@@ -17,6 +20,18 @@ Transform toTransform(const glm::mat4& m) {
     return {glm::vec3(m[3]), glm::normalize(glm::quat_cast(glm::mat3(m)))};
 }
 
+glm::vec3 eulerDegrees(const glm::quat& rotation) {
+    const glm::mat3 m = glm::mat3_cast(rotation);
+    const float x = std::asin(std::clamp(-m[2][1], -1.0f, 1.0f));
+    if (std::abs(m[2][1]) > 0.99999f) return glm::degrees(glm::vec3(x, std::atan2(-m[0][2], m[0][0]), 0.0f)); // straight up or down
+    return glm::degrees(glm::vec3(x, std::atan2(m[2][0], m[2][2]), std::atan2(m[0][1], m[1][1]))) + 0.0f; // no "-0.0"
+}
+
+glm::quat fromEulerDegrees(glm::vec3 degrees) {
+    const glm::vec3 angle = glm::radians(degrees);
+    return glm::angleAxis(angle.y, glm::vec3(0, 1, 0)) * glm::angleAxis(angle.x, glm::vec3(1, 0, 0)) * glm::angleAxis(angle.z, glm::vec3(0, 0, 1));
+}
+
 // ---- copies of groups ---------------------------------------------------------------------------
 
 namespace {
@@ -27,12 +42,32 @@ struct Expander {
     SceneTree& tree;
 
     void bringUpToDate(Entity entity, const EntityRecord& record) {
+        const bool isGroup = componentOf<GroupRef>(record) != nullptr;
         forEachComponentType([&]<class T>(std::type_identity<T>) {
+            if (isGroup && kBelongsToContents<T>) return; // see takeContents()
             const T* wanted = componentOf<T>(record);
             if (!wanted) registry.remove<T>(entity);
             else if constexpr (std::is_empty_v<T>) registry.emplace_or_replace<T>(entity);
             else if (const T* now = registry.try_get<T>(entity); !now || !(*now == *wanted)) registry.emplace_or_replace<T>(entity, *wanted);
         });
+    }
+
+    // The components that a group has from its definition.
+    void takeContents(Entity entity) {
+        const GroupRef* ref = registry.try_get<GroupRef>(entity);
+        const ContentsOf* had = registry.try_get<ContentsOf>(entity);
+        if (!ref && !had) return;
+        const GroupDefinition* group = ref ? world.assets().groups.get(ref->definition) : nullptr;
+        if (had && group && had->definition == ref->definition && had->structure == group->structure) return;
+        forEachComponentType([&]<class T>(std::type_identity<T>) {
+            if constexpr (kBelongsToContents<T>) {
+                const T* wanted = group ? componentOf<T>(group->components) : nullptr;
+                if (!wanted) registry.remove<T>(entity);
+                else if (const T* now = registry.try_get<T>(entity); !now || !(*now == *wanted)) registry.emplace_or_replace<T>(entity, *wanted);
+            }
+        });
+        if (ref) registry.emplace_or_replace<ContentsOf>(entity, ref->definition, group ? group->structure : 0);
+        else registry.remove<ContentsOf>(entity);
     }
 
     void place(Entity entity, uint32_t parent, uint32_t depth) {
@@ -43,6 +78,7 @@ struct Expander {
         const auto index = uint32_t(tree.nodes.size());
         tree.nodes.push_back({entity, parent, index + 1, depth});
         registry.emplace_or_replace<TreeNode>(entity, index);
+        takeContents(entity);
         if (const GroupRef* ref = registry.try_get<GroupRef>(entity)) {
             const Uuid copy = idOf(registry, entity), definition = ref->definition;
             const GroupDefinition* group = world.assets().groups.get(definition);
@@ -70,7 +106,7 @@ struct Expander {
 
 void expandGroups(World& world) {
     SceneTree& tree = world.treeForSystems();
-    if (tree.structure == world.structure()) return;
+    if (tree.structure == world.structure() || world.isPlayCopy()) return;
     entt::registry& registry = world.registryForSystems();
     registry.clear<TreeNode>();
     tree.nodes.clear();
@@ -89,6 +125,21 @@ void propagateTransforms(World& world) {
     const std::vector<SceneTree::Node>& nodes = world.tree().nodes;
     registry.clear<Hidden>();
     if (const Entity loose = world.find(kLooseVoxels); registry.all_of<Disabled>(loose)) registry.emplace<Hidden>(loose);
+
+    if (world.isPlayCopy()) { // everything moves and turns with the group it is in (design v3 5.1)
+        std::vector<glm::mat4> poses(nodes.size());
+        for (std::size_t i = 0; i < nodes.size(); ++i) {
+            const auto [entity, parent, end, depth] = nodes[i];
+            const Transform* local = registry.try_get<Transform>(entity);
+            poses[i] = parent == SceneTree::kTopLevel ? glm::mat4(1.0f) : poses[parent];
+            if (local) poses[i] = poses[i] * toMatrix(*local);
+            if (local || registry.all_of<GroupRef>(entity)) registry.emplace_or_replace<WorldTransform>(entity, poses[i]);
+            else registry.remove<WorldTransform>(entity);
+            if (registry.all_of<Disabled>(entity) || (parent != SceneTree::kTopLevel && registry.all_of<Hidden>(nodes[parent].entity)))
+                registry.emplace<Hidden>(entity);
+        }
+        return;
+    }
 
     std::vector<glm::ivec3> origins(nodes.size()); // of the groups
     for (std::size_t i = 0; i < nodes.size(); ++i) {
@@ -114,13 +165,19 @@ void propagateTransforms(World& world) {
 void updateDerived(World& world) {
     expandGroups(world);
     propagateTransforms(world);
+    updateWater(world);
 }
 
 // ---- where things are ---------------------------------------------------------------------------
 
 glm::ivec3 gridOrigin(const entt::registry& registry, Entity group) {
     const WorldTransform* pose = registry.try_get<WorldTransform>(group);
-    return pose ? glm::ivec3(glm::vec3(pose->worldFromLocal[3])) : glm::ivec3(0);
+    return pose ? glm::ivec3(glm::round(glm::vec3(pose->worldFromLocal[3]))) : glm::ivec3(0);
+}
+
+bool isOnGrid(const glm::mat4& pose) {
+    const glm::vec3 position(pose[3]);
+    return glm::mat3(pose) == glm::mat3(1.0f) && position == glm::round(position);
 }
 
 Entity parentOf(const World& world, Entity entity) {
@@ -161,7 +218,10 @@ std::vector<PlacedVolume> placedVolumes(const World& world, Uuid openGroup) {
             const GroupRef* ref = registry.try_get<GroupRef>(entity);
             if (!ref || registry.all_of<Hidden>(entity)) continue;
             const VoxelVolume* volume = world.volume(ref->definition);
-            if (volume) volumes.push_back({idOf(registry, entity), ref->definition, volume, gridOrigin(registry, entity), uint32_t(volumes.size())});
+            if (!volume) continue;
+            const glm::mat4& pose = registry.get<WorldTransform>(entity).worldFromLocal;
+            volumes.push_back({idOf(registry, entity), ref->definition, volume, gridOrigin(registry, entity), uint32_t(volumes.size()), pose, isOnGrid(pose),
+                               world.assets().groups.get(ref->definition)->imageOffset});
         }
     };
     add(0, openFirst);

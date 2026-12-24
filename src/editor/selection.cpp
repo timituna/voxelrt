@@ -60,6 +60,15 @@ void whenSettled(const PanelContext& c, std::function<void(const PanelContext&)>
 void refresh(const PanelContext& c) {
     Editor::State& state = c.state;
     ToolState& tools = state.tools;
+    if (state.made) {
+        Made made = *std::exchange(state.made, std::nullopt);
+        state.openGroup = made.openGroup;
+        select(c, std::move(made.selection));
+    }
+    if (c.isPlaying()) { // no levels: every object is one of its own, and scripts may remove any of them
+        std::erase_if(state.selection.entities, [&](Uuid id) { return c.world.find(id) == entt::null; });
+        return;
+    }
     if (state.floating) {
         state.floating->isLifted = true;
         if (state.floating->isLanding) { // nobody objected: they are in the world again
@@ -97,7 +106,12 @@ void refresh(const PanelContext& c) {
 void select(const PanelContext& c, Selection selection) {
     if (selection.cells != c.state.selection.cells) c.state.isShownCurrent = false;
     c.state.selection = std::move(selection);
+    c.state.made.reset();
     c.state.tools.choosesGroup = false;
+}
+
+void selectMade(const PanelContext& c, Selection selection) {
+    c.state.made = Made{c.state.openGroup, std::move(selection)};
 }
 
 Selection combined(const Selection& before, const Selection& now, Combine how) {
@@ -120,9 +134,10 @@ Combine combineByKeys() {
 void selectEntity(const PanelContext& outer, Uuid entity, Combine how) {
     whenSettled(outer, [entity, how](const PanelContext& c) {
         if (c.world.find(entity) == entt::null) return;
+        if (c.isPlaying()) return select(c, {{}, {entity}});
         const Uuid around = groupAround(c.world, entity);
         if (around != c.state.openGroup) { // only what is on the level can be selected
-            if (!levelOf(c.world, around)) return;
+            if (!levelOf(c.world, around)) return c.notify("Not possible: " + whyClosed(c.world, around) + ".");
             select(c, {});
             c.state.openGroup = around;
         }
@@ -160,7 +175,7 @@ std::string describe(const PanelContext& c, std::size_t voxels, const std::vecto
         const Entity entity = c.world.find(id);
         if (entity == entt::null) continue;
         if (registry.all_of<GroupRef>(entity)) ++groups;
-        else if (registry.any_of<PointLight, SunLight>(entity)) ++lights;
+        else if (registry.any_of<PointLight, SpotLight, SunLight>(entity)) ++lights;
         else if (registry.all_of<Camera>(entity)) ++cameras;
     }
     std::string text;
@@ -182,7 +197,7 @@ std::string describeSelection(const PanelContext& c) { // counting bits would ta
 
 void openGroup(const PanelContext& outer, Uuid group) {
     whenSettled(outer, [group](const PanelContext& c) {
-        if (!levelOf(c.world, group)) return c.notify("The file with the contents of this group is missing or damaged.");
+        if (!levelOf(c.world, group)) return c.notify("Not possible: " + whyClosed(c.world, group) + ".");
         select(c, {});
         c.state.openGroup = group;
         c.state.showInTree = group;
@@ -230,12 +245,12 @@ void duplicateSelected(const PanelContext& outer, bool linked) {
         const std::string name = (linked && selection.cells.empty() ? "Duplicate linked " : "Duplicate ") + onlyName(c, selection);
         if (selection.cells.empty()) {
             c.act(name, std::move(plan.commands));
-            return select(c, std::move(plan.result));
+            return selectMade(c, std::move(plan.result));
         }
         showSelectedVoxels(c);
         state.floating = Floating{.offset = besideIt(c.world, level, selection), .gesture = ++state.gesture, .name = name, .isCopy = true, .hasStep = !plan.commands.empty()};
         if (!plan.commands.empty()) c.out.edits.push_back({name, std::move(plan.commands), state.floating->gesture, true});
-        state.selection.entities = std::move(plan.result.entities);
+        selectMade(c, {selection.cells, std::move(plan.result.entities)});
     });
 }
 
@@ -245,7 +260,7 @@ void groupSelected(const PanelContext& outer) {
         Plan plan = groupSelection(c.world, c.level(), c.state.selection);
         Selection result = std::move(plan.result);
         if (!c.act("Group " + onlyName(c, c.state.selection), std::move(plan))) return;
-        select(c, std::move(result));
+        selectMade(c, std::move(result));
         c.state.tools.active = Tool::Select;
     });
 }
@@ -256,7 +271,7 @@ void addSelectedTo(const PanelContext& outer, Uuid group) {
         c.state.tools.choosesGroup = false;
         Plan plan = addToGroup(c.world, c.level(), c.state.selection, group);
         Selection result = std::move(plan.result);
-        if (c.act("Add " + onlyName(c, c.state.selection) + " to " + c.name(group), std::move(plan))) select(c, std::move(result));
+        if (c.act("Add " + onlyName(c, c.state.selection) + " to " + c.name(group), std::move(plan))) selectMade(c, std::move(result));
     });
 }
 
@@ -266,8 +281,7 @@ void takeOutSelected(const PanelContext& outer) {
         Selection result = std::move(plan.result);
         const Uuid around = groupAround(c.world, c.state.openGroup);
         if (!c.act("Take " + onlyName(c, c.state.selection) + " out of the group", std::move(plan))) return;
-        c.state.openGroup = around;
-        select(c, std::move(result));
+        c.state.made = Made{around, std::move(result)};
     });
 }
 
@@ -278,7 +292,7 @@ void ungroupSelected(const PanelContext& outer) {
         Plan plan = ungroup(c.world, c.level(), selection.entities);
         Selection result = std::move(plan.result);
         const Uuid only = selectedGroup(c);
-        if (c.act("Ungroup " + (only.isNull() ? "groups" : c.name(only)), std::move(plan))) select(c, std::move(result));
+        if (c.act("Ungroup " + (only.isNull() ? "groups" : c.name(only)), std::move(plan))) selectMade(c, std::move(result));
     });
 }
 

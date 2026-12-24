@@ -53,7 +53,7 @@ std::optional<Move> beginMove(const PanelContext& c, const ViewportImage& image)
         if (!isMovable(c, image, id)) continue;
         moved.entities.push_back(id);
         move.entities.emplace_back(id, c.world.registry().get<Transform>(c.world.find(id)));
-        move.isWhole |= isGroup(c.world, id);
+        move.isWhole |= isGroup(c.world, id) || c.world.registry().all_of<Water>(c.world.find(id));
     }
     const Level level = c.level();
     const bool isOneEntity = !box && moved.entities.size() == 1 && !isGroup(c.world, moved.entities[0]);
