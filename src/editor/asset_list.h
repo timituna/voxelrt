@@ -48,7 +48,7 @@ public:
         const float width = ImGui::CalcTextSize(row.details.c_str()).x;
         const float x = at.x + std::max(nameWidth + ImGui::GetFontSize(), room - width);
         list->AddText(ImVec2(x, at.y), ImGui::GetColorU32(ImGuiCol_TextDisabled), row.details.c_str());
-        if (renames) startRename(row.id, row.name);
+        if (renames && !c_.isPlaying()) startRename(row.id, row.name);
         return clicked;
     }
     bool beginMenu() { return ImGui::BeginPopupContextItem("context"); } // close with ImGui::EndPopup()

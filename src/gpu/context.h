@@ -57,6 +57,7 @@ public:
     const DeviceReport& deviceReport() const { return report_; }
     const DeviceChoice& deviceChoice() const { return choice_; }
     const VkPhysicalDeviceLimits& limits() const { return limits_; }
+    float maxAnisotropy() const { return maxAnisotropy_; } // of samplers; 1 = there is none
     MemoryUsage memoryUsage() const;
     uint32_t liveAllocations() const; // 0 once everything created from this Context is gone
 
@@ -81,6 +82,7 @@ private:
 
     DeviceReport report_;
     DeviceChoice choice_;
+    float maxAnisotropy_ = 1.0f;
     VkPhysicalDeviceLimits limits_{};
     VkDevice device_ = VK_NULL_HANDLE;
     VkQueue queue_ = VK_NULL_HANDLE;

@@ -1,6 +1,7 @@
 // Rendering without a window (design F11): used by --headless, --self-test and the image tests.
 #pragma once
 
+#include "app/game.h"
 #include "core/settings.h"
 #include "core/world.h"
 #include "gpu/context.h"
@@ -18,6 +19,8 @@ struct HeadlessDesc {
     uint32_t samples = 16;
     RenderSettings settings; // the built-in defaults, never the user's file
     bool debugPrintf = false;
+    Game* game = nullptr;    // instead of the World: first so many frames of it, each of 1/60 s, are played and drawn
+    uint32_t playFrames = 0;
 };
 
 struct PassStatistics {
@@ -28,6 +31,7 @@ struct PassStatistics {
 struct HeadlessResult {
     io::ImageRgba8 image;
     std::vector<PassStatistics> passes; // empty if the device has no timestamps
+    PassStatistics play;                // CPU time per frame of scripts and simulation
 };
 
 HeadlessResult renderHeadless(gpu::Context& context, World& world, const HeadlessDesc& desc);

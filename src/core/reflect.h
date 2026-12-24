@@ -8,6 +8,7 @@
 #include "core/attributes.h"
 #include "core/components.h"
 
+#include <array>
 #include <string_view>
 
 namespace vx {
@@ -37,6 +38,71 @@ template <class V> void visit(PointLight& c, V& v) {
     v("color", c.color, Color{});
     v("intensity", c.intensity, Range{0.0f, 100.0f});
     v("range", c.range, Range{0.0f, 1000.0f});
+    v("important", c.important);
+}
+template <class V> void visit(SpotLight& c, V& v) {
+    v("color", c.color, Color{});
+    v("intensity", c.intensity, Range{0.0f, 1000.0f});
+    v("range", c.range, Range{0.0f, 10000.0f});
+    v("innerAngle", c.innerAngle, Angle{0.0f, 1.5533f});
+    v("outerAngle", c.outerAngle, Angle{0.0f, 1.5533f});
+    v("important", c.important);
+}
+template <class V> void visit(Scripts& c, V& v) {
+    v("list", c.list);
+}
+template <class V> void visit(Collision& c, V& v) {
+    v("solid", c.solid);
+}
+template <class V> void visit(Character& c, V& v) {
+    v("width", c.width, Range{0.5f, 256.0f});
+    v("height", c.height, Range{0.5f, 256.0f});
+    v("jumpHeight", c.jumpHeight, Range{0.0f, 1000.0f});
+    v("stepHeight", c.stepHeight, Range{0.0f, 64.0f});
+}
+template <class V> void visit(FollowCamera& c, V& v) {
+    v("target", c.target, ObjectRef{});
+    v("distance", c.distance, Range{0.0f, 10000.0f});
+    v("height", c.height, Range{-1000.0f, 1000.0f});
+    v("turnSpeed", c.turnSpeed, Angle{0.0f, 12.566371f});
+    v("lowestAngle", c.lowestAngle, Angle{-1.553343f, 1.553343f});
+    v("highestAngle", c.highestAngle, Angle{-1.553343f, 1.553343f});
+}
+template <class V> void visit(Wave& w, V& v, const std::array<const char*, 4>& names = {"height", "length", "speed", "direction"}) {
+    v(names[0], w.height, Range{0.0f, 256.0f});
+    v(names[1], w.length, Range{2.0f, 10000.0f});
+    v(names[2], w.speed, Range{0.0f, 1000.0f});
+    v(names[3], w.direction, Angle{-6.283186f, 6.283186f});
+}
+template <class V> void visit(Water& c, V& v) {
+    v("width", c.width, Range{1.0f, 2048.0f});
+    v("length", c.length, Range{1.0f, 2048.0f});
+    v("depth", c.depth, Range{1.0f, 1024.0f});
+    v("material", c.material, MaterialRef{});
+    constexpr std::array<std::array<const char*, 4>, kWaves> kNames{{{"wave1Height", "wave1Length", "wave1Speed", "wave1Direction"},
+                                                                     {"wave2Height", "wave2Length", "wave2Speed", "wave2Direction"},
+                                                                     {"wave3Height", "wave3Length", "wave3Speed", "wave3Direction"},
+                                                                     {"wave4Height", "wave4Length", "wave4Speed", "wave4Direction"}}};
+    for (std::size_t i = 0; i < kWaves; ++i) visit(c.waves[i], v, kNames[i]);
+}
+inline constexpr const char* kParticleSourceNames[] = {"Point", "Box", "Shore"};
+inline constexpr const char* kParticleContactNames[] = {"Pass through", "Stop", "Disappear"};
+template <class V> void visit(ParticleEmitter& c, V& v) {
+    v("source", c.source, Choices{kParticleSourceNames});
+    v("boxSize", c.boxSize);
+    v("water", c.water, ObjectRef{});
+    v("emitting", c.emitting);
+    v("rate", c.rate, Range{0.0f, 100000.0f});
+    v("burst", c.burst, Range{0.0f, 16384.0f});
+    v("lifetime", c.lifetime, Range{0.02f, 1000.0f});
+    v("size", c.size, Range{0.05f, 64.0f});
+    v("speed", c.speed, Range{0.0f, 10000.0f});
+    v("direction", c.direction);
+    v("spread", c.spread, Angle{0.0f, 3.141593f});
+    v("gravity", c.gravity, Range{-100.0f, 100.0f});
+    v("startColor", c.startColor, Color{});
+    v("endColor", c.endColor, Color{});
+    v("contact", c.contact, Choices{kParticleContactNames});
 }
 template <class V> void visit(Environment& c, V& v) {
     v("skyTop", c.skyTop, Color{});
@@ -52,6 +118,15 @@ template <class V> void visit(MaterialAsset& m, V& v) {
     v("emission", m.emission, Range{0.0f, 1000.0f});
     v("transmission", m.transmission, Range{0.0f, 1.0f});
     v("tintDistance", m.tintDistance, Range{0.01f, 10000.0f});
+    v("layout", m.layout, Choices{kTextureLayoutNames});
+    v("imageTop", m.images[std::size_t(Side::Top)], ImageRef{});
+    v("imageBottom", m.images[std::size_t(Side::Bottom)], ImageRef{});
+    v("imageNorth", m.images[std::size_t(Side::North)], ImageRef{});
+    v("imageSouth", m.images[std::size_t(Side::South)], ImageRef{});
+    v("imageEast", m.images[std::size_t(Side::East)], ImageRef{});
+    v("imageWest", m.images[std::size_t(Side::West)], ImageRef{});
+    v("imageSize", m.imageSize, Range{0.125f, 4096.0f});
+    v("filter", m.filter, Choices{kTextureFilterNames});
 }
 
 // ---- names --------------------------------------------------------------------------------------
@@ -65,6 +140,13 @@ template <> constexpr std::string_view componentName<ActiveCamera>() { return "A
 template <> constexpr std::string_view componentName<SunLight>() { return "SunLight"; }
 template <> constexpr std::string_view componentName<PointLight>() { return "PointLight"; }
 template <> constexpr std::string_view componentName<Environment>() { return "Environment"; }
+template <> constexpr std::string_view componentName<SpotLight>() { return "SpotLight"; }
+template <> constexpr std::string_view componentName<Scripts>() { return "Scripts"; }
+template <> constexpr std::string_view componentName<Collision>() { return "Collision"; }
+template <> constexpr std::string_view componentName<Character>() { return "Character"; }
+template <> constexpr std::string_view componentName<FollowCamera>() { return "FollowCamera"; }
+template <> constexpr std::string_view componentName<Water>() { return "Water"; }
+template <> constexpr std::string_view componentName<ParticleEmitter>() { return "ParticleEmitter"; }
 
 // Name of the component type with the given AnyComponent index.
 constexpr std::string_view componentName(std::size_t typeIndex) {

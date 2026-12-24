@@ -27,7 +27,7 @@ private:
     Chunk& chunkAt(ChunkCoord coord);
 
     const VoxelVolume* base_;
-    std::map<ChunkCoord, Chunk> touched_; // not settled
+    ChunkMap touched_; // not settled
     ChunkCoord last_{};
     Chunk* lastChunk_ = nullptr;
 };

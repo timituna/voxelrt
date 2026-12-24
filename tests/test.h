@@ -1,6 +1,7 @@
 // A very small test harness: no library to adopt (design 11.2), good enough for CTest.
 #pragma once
 
+#include <cstdlib>
 #include <format>
 #include <stdexcept>
 #include <string>
@@ -27,6 +28,20 @@ struct Skipped : std::runtime_error { // e.g. no Vulkan device on this machine
 
 [[noreturn]] inline void failAt(const char* file, int line, const std::string& what) {
     throw Failure(std::format("{}:{}: {}", file, line, what));
+}
+
+template <class Exception, class F> bool throws(F&& f) {
+    try {
+        f();
+    } catch (const Exception&) {
+        return true;
+    }
+    return false;
+}
+
+inline bool environmentFlag(const char* name) {
+    const char* value = std::getenv(name);
+    return value && *value && *value != '0';
 }
 
 } // namespace vxtest

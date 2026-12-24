@@ -19,11 +19,13 @@ namespace vx::editor {
 inline constexpr const char* kViewportWindow = "Viewport";
 inline constexpr const char* kSceneWindow = "Scene";
 inline constexpr const char* kInspectorWindow = "Inspector";
+inline constexpr const char* kInputWindow = "Input";
 inline constexpr const char* kVoxelWindow = "Voxels";
 inline constexpr const char* kMaterialsWindow = "Materials";
 inline constexpr const char* kBlueprintsWindow = "Blueprints";
 inline constexpr const char* kStatsWindow = "Stats";
 inline constexpr const char* kSettingsWindow = "Settings";
+inline constexpr const char* kConsoleWindow = "Console";
 
 inline constexpr const char* kBlueprintDrag = "VX_BLUEPRINT"; // drag and drop: the Uuid of a definition
 
@@ -129,9 +131,32 @@ struct SunCache { // like EulerCache: what was typed stays, also straight overhe
     SunAngles angles;
 };
 
+struct NewScript { // the dialog that asks for its name
+    Uuid entity; // that gets it
+    std::string name;
+    bool open = false;
+};
+
+struct WantedKey { // the dialog that waits for a key
+    std::string action;
+    std::size_t place = 0; // among the keys of the action
+    bool open = false;
+};
+struct EditedText { // a name that is not finished yet
+    std::size_t index = ~std::size_t{0}; // of the entry it belongs to
+    std::string text;
+};
+
+// What an edit of this frame makes, to be selected in the next one, when it exists.
+struct Made {
+    Uuid openGroup;
+    Selection selection;
+};
+
 struct Editor::State {
     Uuid openGroup;      // null: new voxels are loose. Otherwise they belong to this group
-    Selection selection; // on the level of the open group
+    Selection selection; // on the level of the open group; all of it exists
+    std::optional<Made> made;
     std::optional<Floating> floating;
     VoxelVolume shown;   // a copy of the selected voxels: the renderer draws it over everything else
     uint64_t shownNumber = 0; // of its last change
@@ -159,8 +184,9 @@ struct Editor::State {
     bool resetLayout = false, layoutChecked = false;
 
     // dialogs
-    bool openProjectSettings = false, openOpenProject = false, openImport = false, openUnsaved = false, openProblems = false;
+    bool openProjectSettings = false, openOpenProject = false, openImport = false, openImage = false, openUnsaved = false, openProblems = false;
     std::string openPath, importPath, unsavedBefore, problemsTitle;
+    ImageChoice image; // that the user is choosing a file for
     std::vector<std::string> problems;
     MaterialNumber newMaterial = kAir;      // becomes the active one as soon as it exists
     MaterialNumber materialToDelete = kAir; // it is in use, so the user is asked
@@ -168,6 +194,17 @@ struct Editor::State {
     Uuid blueprintToDelete;
     bool openDeleteBlueprint = false;
     AssetRename assetRename;
+    NewScript newScript;
+    WantedKey wantedKey;
+    EditedText actionName; // in the Input panel
+
+    bool previewWaves = false; // design v3 8.1
+
+    // play (design v3 3)
+    HeldValue held;
+    double inputSince = -1.0; // when the game got the keyboard and the mouse; negative: it does not have them
+    uint64_t linesSeen = 0; // in the console
+    bool scrollConsole = false;
 };
 
 struct PanelContext {
@@ -185,6 +222,7 @@ struct PanelContext {
     void change(std::string name, std::vector<Command> commands) const;
 
     void request(Request r) const; // the app performs the edits of the frame first
+    bool isPlaying() const { return frame.play != PlayState::Edit; } // running or paused: only values can be changed
     void notify(std::string text) const { state.notice = {std::move(text), ImGui::GetTime()}; }
 
     Level level() const { return *levelOf(world, state.openGroup); } // refresh() makes sure that it exists
@@ -206,6 +244,22 @@ void drawMaterialsPanel(const PanelContext& c);
 void drawBlueprintsPanel(const PanelContext& c);
 void drawStatsPanel(const PanelContext& c);
 void drawSettingsPanel(const PanelContext& c);
+void drawConsolePanel(const PanelContext& c);
+void drawInputPanel(const PanelContext& c);
+void drawKeyDialog(const PanelContext& c);
+
+// ---- play (play_controls.cpp, script_editor.cpp) ------------------------------------------------------
+void drawPlayControls(const PanelContext& c); // in the menu bar
+void playShortcuts(const PanelContext& c);
+void drawPlayNotice(const PanelContext& c);   // at the top of a panel whose changes are lost at the end
+void drawPlayFrame();                         // around the window that is being drawn
+
+// The fields of a Scripts component. Returns true if something was changed.
+bool drawScripts(const PanelContext& c, Entity entity, Scripts& scripts);
+// A list of the objects that something of `entity` can mean. Returns true if another one was chosen.
+bool drawObjectChoice(const PanelContext& c, Entity entity, const char* name, Uuid& value);
+void drawScriptMenu(const PanelContext& c, Uuid entity); // the items: attach one of them, or a new one
+void drawNewScriptDialog(const PanelContext& c);
 
 void drawMenuBar(const PanelContext& c);
 void drawDialogs(const PanelContext& c);
@@ -222,7 +276,8 @@ void whenSettled(const PanelContext& c, std::function<void(const PanelContext&)>
 bool putDown(const PanelContext& c); // false: nothing floats
 std::optional<Edit> landing(const World& world, const Editor::State& state); // the edit that puts them down
 
-void select(const PanelContext& c, Selection selection); // only when settled
+void select(const PanelContext& c, Selection selection); // only when settled, and only what exists
+void selectMade(const PanelContext& c, Selection selection); // what the edits of this frame make
 void selectEntity(const PanelContext& c, Uuid entity, Combine how = Combine::Replace); // on whatever level it is: opens the group around it
 void deselect(const PanelContext& c);
 void selectAll(const PanelContext& c); // all voxels of the level
@@ -257,6 +312,8 @@ void updateFlyCamera(const PanelContext& c, bool imageHovered, bool viewportFocu
 void drawToolButtons(const PanelContext& c);
 void setTool(const PanelContext& c, Tool tool);
 void updateTools(const PanelContext& c, const ViewportImage& image);
+void selectInPlay(const PanelContext& c, const ViewportImage& image); // instead of the tools
+void drawInPlay(const PanelContext& c, const ViewportImage& image);   // instead of the overlay
 void drawOverlay(const PanelContext& c, const ViewportImage& image);
 void acceptBlueprint(const PanelContext& c, const ViewportImage& image); // dropped on the image. Right after drawing that
 void updateGizmo(const PanelContext& c, const ViewportImage& image); // the sun has rings instead of arrows. Before updateTools: it comes first at a click

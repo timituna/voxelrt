@@ -8,12 +8,14 @@
 //   groups/<uuid>.vxm       its voxels
 #pragma once
 
+#include "core/volume_codec.h"
 #include "core/world.h"
 #include "io/files.h"
 
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -21,23 +23,27 @@
 namespace vx::io {
 
 // 1: models had a size, and there were no loose voxels. 2: palettes, and entities with parents.
-inline constexpr int kProjectFormatVersion = 3;
+inline constexpr int kProjectFormatVersion = 4;
 inline constexpr const char* kProjectFileName = "project.vxproj";
 
-// What is known about the files of a project.
+// What is known about the files of a project. All names are relative to its folder.
 struct SavedFiles {
-    // What is on disk already, so that saving writes only what changed: file -> a number that stands for its contents.
+    // The files that were loaded or saved, each with a number that stands for its contents, so that saving writes only
+    // what changed. Only these are ever deleted: any other file was not made here, or came from somewhere else.
     std::unordered_map<std::string, uint64_t> states;
-    // Something was damaged when the project was opened. What it said is not known, so a group that nothing seems to
-    // use may belong to it: no files of groups are deleted.
-    bool keepGroups = false;
+    // These say more than what could be loaded from them. Before something else takes their place, they are kept with
+    // ".damaged" added to their names.
+    std::set<std::string> damaged;
+    // What a damaged file said is not known, so a group or an image that nothing seems to use may belong to it: nothing
+    // is deleted.
+    bool keepUnused = false;
 };
 
 // Writes everything under temporary names first and renames only when that worked, project.vxproj last. If
 // it throws std::runtime_error while writing, the previous save is untouched. `saved` belongs to this folder.
-// Definitions that nothing uses are left out, and their files are deleted. Files that cannot be read are never
-// overwritten or deleted, except those of groups that the user has deleted. A project of an older version that is in
-// the folder is copied to backupFolder() first.
+// Definitions that nothing uses are left out, and their files are deleted. No contents that could not be loaded are
+// ever overwritten or deleted, see SavedFiles. A project of an older version that is in the folder is copied to
+// backupFolder() first.
 void saveProject(const std::filesystem::path& folder, const World& world, const std::string& name, SavedFiles& saved,
                  Storage& storage);
 
@@ -47,12 +53,18 @@ struct LoadedProject {
     SavedFiles saved;
     std::vector<std::string> warnings; // what was damaged or missing, for the user
     int format = kProjectFormatVersion; // an older one: saving keeps the old files in backupFolder(format)
+    int scriptApi = kScriptApiVersion;  // for which its scripts were written
 };
 
 std::string backupFolder(int format); // within the project's folder
 
-// Throws std::runtime_error if the project cannot be opened at all. Smaller damage becomes a warning.
-LoadedProject loadProject(const std::filesystem::path& folder);
+// Throws std::runtime_error if the project cannot be opened at all. Smaller damage becomes a warning. `mostMixed`:
+// how many stored chunks all volumes together may have.
+LoadedProject loadProject(const std::filesystem::path& folder, std::size_t mostMixed = kMostMixedChunks);
+
+// For saving another version of the project into this folder, for example an automatic copy: what has to be known about
+// the files that are there.
+SavedFiles savedFilesIn(const std::filesystem::path& folder);
 
 bool isProjectFolder(const std::filesystem::path& folder);
 

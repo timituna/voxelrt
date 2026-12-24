@@ -146,7 +146,8 @@ CellSet CellSet::movedBy(glm::ivec3 offset) const {
 CellSet solidCells(const VoxelVolume& volume, CellBox box) {
     CellSet cells;
     if (box.isEmpty()) return cells;
-    for (const auto& [coord, chunk] : volume.chunks) {
+    for (const auto& [coord, shared] : volume.chunks) {
+        const Chunk& chunk = *shared;
         const glm::ivec3 base = firstCell(coord);
         const CellBox part{glm::max(box.lo - base, glm::ivec3(chunk.lo)), glm::min(box.hi - base, glm::ivec3(chunk.hi))};
         if (part.isEmpty()) continue;
@@ -179,9 +180,9 @@ CellSet connectedCells(const VoxelVolume& volume, glm::ivec3 start, bool sameMat
     const auto allowedIn = [&](ChunkCoord coord) -> const CellSet::Bits* {
         const auto known = allowed.find(coord);
         if (known != allowed.end()) return &known->second;
-        const auto chunk = volume.chunks.find(coord);
-        if (chunk == volume.chunks.end()) return nullptr;
-        return &allowed.emplace(coord, bitsWhere(chunk->second, [&](MaterialNumber m) { return sameMaterial ? m == material : m != kAir; })).first->second;
+        const Chunk* chunk = chunkAt(volume, coord);
+        if (!chunk) return nullptr;
+        return &allowed.emplace(coord, bitsWhere(*chunk, [&](MaterialNumber m) { return sameMaterial ? m == material : m != kAir; })).first->second;
     };
     while (!waiting.empty()) {
         const ChunkCoord coord = *waiting.begin();
@@ -225,14 +226,14 @@ CellSet connectedCells(const VoxelVolume& volume, glm::ivec3 start, bool sameMat
 std::vector<VoxelRun> runsIn(const VoxelVolume& volume, const CellSet& cells) {
     std::vector<VoxelRun> runs;
     cells.forEachRun([&](glm::ivec3 first, int length) {
-        const auto chunk = volume.chunks.find(chunkOf(first)); // a run stays within one chunk
-        if (chunk == volume.chunks.end()) return;
+        const Chunk* chunk = chunkAt(volume, chunkOf(first)); // a run stays within one chunk
+        if (!chunk) return;
         const uint32_t row = indexInChunk(first);
         for (int i = 0; i < length;) {
-            const MaterialNumber material = chunk->second.at(row + uint32_t(i));
+            const MaterialNumber material = chunk->at(row + uint32_t(i));
             const int start = i++;
             if (material == kAir) continue;
-            while (i < length && chunk->second.at(row + uint32_t(i)) == material) ++i;
+            while (i < length && chunk->at(row + uint32_t(i)) == material) ++i;
             runs.push_back(runAt(first + glm::ivec3(start, 0, 0), material, i - start));
         }
     });

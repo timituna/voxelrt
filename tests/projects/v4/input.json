@@ -1,0 +1,33 @@
+{
+  "version": 4,
+  "actions": [
+    {
+      "name": "move",
+      "type": "directions",
+      "keys": [
+        "Up",
+        "Left",
+        "Down",
+        "Right",
+        "W",
+        "",
+        "S",
+        ""
+      ],
+      "mouse": true
+    },
+    {
+      "name": "open ä",
+      "type": "button",
+      "keys": [
+        "Left mouse button",
+        "\\"
+      ]
+    },
+    {
+      "name": "nothing",
+      "type": "button",
+      "keys": []
+    }
+  ]
+}

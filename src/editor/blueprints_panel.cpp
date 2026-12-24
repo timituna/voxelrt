@@ -67,6 +67,10 @@ void drawList(const PanelContext& c, const std::vector<Blueprint>& all) {
 
 void drawBlueprintsPanel(const PanelContext& c) {
     if (!ImGui::Begin(kBlueprintsWindow)) return ImGui::End();
+    if (c.isPlaying()) {
+        ImGui::TextDisabled("Stop the game to use blueprints.");
+        return ImGui::End();
+    }
     const Uuid group = selectedGroup(c);
     const GroupRef* ref = group.isNull() ? nullptr : c.world.registry().try_get<GroupRef>(c.world.find(group));
     const GroupDefinition* definition = ref ? c.world.assets().groups.get(ref->definition) : nullptr;

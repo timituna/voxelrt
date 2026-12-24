@@ -79,6 +79,8 @@ DeviceReport inspect(VkPhysicalDevice handle, VkSurfaceKHR surface) {
                            {"dynamicRendering", f13.dynamicRendering == VK_TRUE},
                            {"synchronization2", f13.synchronization2 == VK_TRUE},
                            {"scalarBlockLayout", f12.scalarBlockLayout == VK_TRUE},
+                           {"shaderSampledImageArrayNonUniformIndexing", f12.shaderSampledImageArrayNonUniformIndexing == VK_TRUE},
+                           {"256 sampled images", basic.limits.maxPerStageDescriptorSampledImages >= 256},
                            {"10 storage buffers", basic.limits.maxPerStageDescriptorStorageBuffers >= 10},
                            {surface ? "graphics+compute+present queue" : "graphics+compute queue",
                             report.queueFamily != ~0u}};
@@ -218,6 +220,7 @@ void Context::selectDevice(VkSurfaceKHR surface, std::string_view request) {
     f13.synchronization2 = VK_TRUE;
     VkPhysicalDeviceVulkan12Features f12{};
     f12.scalarBlockLayout = VK_TRUE;
+    f12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
 
     vkb::PhysicalDeviceSelector selector(bootstrap_->instance);
     selector.set_minimum_version(1, 3).set_required_features_13(f13).set_required_features_12(f12);
@@ -230,6 +233,9 @@ void Context::selectDevice(VkSurfaceKHR surface, std::string_view request) {
     });
     if (chosen == candidates->end()) throw Error("device selection failed: " + report_.name + " was rejected");
     vkb::PhysicalDevice physicalDevice = *chosen;
+    VkPhysicalDeviceFeatures anisotropy{};
+    anisotropy.samplerAnisotropy = VK_TRUE;
+    maxAnisotropy_ = physicalDevice.enable_features_if_present(anisotropy) ? limits_.maxSamplerAnisotropy : 1.0f;
     const bool memoryBudget = physicalDevice.enable_extension_if_present(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
 
     vkb::DeviceBuilder builder(physicalDevice);

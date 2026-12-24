@@ -18,5 +18,5 @@ library, so changes in it do not count.
 
 - The version is in one place, `project(... VERSION ...)` in `CMakeLists.txt`. `voxel-app --version` prints it.
 - The file formats keep their own counters. They do not follow the version of the program.
-- The names "v1", "v2" and "v2.5" in the documents are parts of the design, not versions: v1 is 0.1.0, v2 is 0.2.0, and
-  v2.5 is 0.4.0.
+- The names "v1", "v2", "v2.5" and "v3" in the documents are parts of the design, not versions: v1 is 0.1.0, v2 is 0.2.0,
+  v2.5 is 0.4.0, and v3 is 0.5.0.

@@ -27,4 +27,12 @@ images. A GPU may cache images better, but on the RTX 4080 the village takes 3.8
   a volume, and floating ones simply have another position. Nothing of this appears in headless images.
 - Edits are written with the frame that shows them. More than 8 MiB at once waits for the GPU instead: a short pause,
   but never a picture that is half old and half new.
+- Since 0.5.1, the GPU also knows which box of a brick is filled (256 bytes per chunk), and rays cross the rest of the
+  brick at once. Before, a ray close above flat ground went cell by cell, and ran out of steps before it came to a wall
+  far away.
+- Faces are crossed in the order of their distances, and those at the same distance as z, y, x. Where a ray goes never
+  depends on a rounded place. So the image does not depend on how the voxels are divided into chunks and bricks, and no
+  ray gets between two voxels that touch at an edge.
+- A chunk that is not all one material takes 64 KiB, however little is in it. See the
+  [notes](../v3-notes.md#known-limits).
 - Needs 8 storage buffers in one shader stage. Every desktop GPU with Vulkan 1.3 has them.

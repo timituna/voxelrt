@@ -30,7 +30,7 @@ template <std::size_t... I> consteval bool allReflected(std::index_sequence<I...
     return (Reflected<std::variant_alternative_t<I, AnyComponent>> && ...);
 }
 static_assert(allReflected(std::make_index_sequence<kComponentTypeCount>{}));
-static_assert(componentIndex<Name>() == 0 && componentIndex<Environment>() == kComponentTypeCount - 1);
+static_assert(componentIndex<Name>() == 0 && componentIndex<Environment>() == 8);
 
 // apply, apply(inverse), apply(inverse of the inverse): the first must be undone exactly and the last
 // must reproduce the edited state (that is redo).
@@ -100,10 +100,12 @@ VX_TEST("core.create_destroy_round_trip") {
     World world;
     const Uuid definition = addDefinition(world);
     const std::vector<AnyComponent> all{Name{"everything"}, at({1, 2, 3}), Disabled{}, GroupRef{definition}, Camera{}, ActiveCamera{}, SunLight{}, PointLight{}, Environment{}};
+    checkRejected(world, CreateEntity{generateUuid(), {Name{"lamp"}, GroupRef{definition}, SpotLight{}}}); // that belongs to the contents
+    checkRoundTrip(world, CreateEntity{generateUuid(), {Name{"lamp"}, SpotLight{}, Scripts{}, Collision{}}});
     checkRoundTrip(world, CreateEntity{generateUuid(), {Name{"lamp"}, Transform{}, PointLight{}, GroupRef{definition}}});
     const Uuid everything = generateUuid();
     checkRoundTrip(world, CreateEntity{everything, all, {}, 0});
-    CHECK(snapshot(world.registry(), world.find(everything)).size() == kComponentTypeCount && world.sceneEntities().front() == everything);
+    CHECK(snapshot(world.registry(), world.find(everything)) == all && world.sceneEntities().front() == everything);
     checkRoundTrip(world, DestroyEntity{everything});
 
     // The same inside a definition, whatever the order of the components.
@@ -126,7 +128,7 @@ VX_TEST("core.set_remove_component_round_trip_for_every_type") {
         if (auto* ref = std::get_if<GroupRef>(&value)) ref->definition = used;
         for (const Uuid owner : {Uuid{}, container}) {
             const Uuid id = addEntity(world, "subject", {}, owner);
-            const bool sceneOnly = type == componentIndex<ActiveCamera>() || type == componentIndex<Environment>();
+            const bool sceneOnly = type == componentIndex<ActiveCamera>() || type == componentIndex<Environment>() || type == componentIndex<Water>();
             if (sceneOnly && !owner.isNull()) {
                 checkRejected(world, SetComponent{id, value, owner});
                 continue;
@@ -488,6 +490,9 @@ VX_TEST("core.asset_commands_round_trip") {
     checkRoundTrip(world, SetMaterial{kDefaultMaterial, {.albedo = {0, 1, 0}}});
     checkRoundTrip(world, RenameAsset{redId, "Crimson"});
     checkRoundTrip(world, SetVoxelSize{0.25f});
+    checkRoundTrip(world, SetGravity{1.62f});
+    checkRoundTrip(world, SetInputMap{{{"fire", ActionType::Button, {Key::MouseLeft}}}});
+    checkRoundTrip(world, SetInputMap{});
     const Uuid unused = addDefinition(world, bar);
     checkRoundTrip(world, RenameAsset{unused, "Crate"});
     checkRoundTrip(world, SaveBlueprint{unused, true});
@@ -545,6 +550,10 @@ VX_TEST("core.invalid_asset_commands_change_nothing") {
     checkRejected(world, RenameAsset{definition, ""});
     for (const float size : {0.0f, -1.0f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()})
         checkRejected(world, SetVoxelSize{size});
+    for (const float value : {-1.0f, 1001.0f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) checkRejected(world, SetGravity{value});
+    checkRejected(world, SetInputMap{{{"fire", ActionType::Button, {}}, {"fire", ActionType::Button, {}}}});
+    checkRejected(world, SetInputMap{{{"fire", ActionType::Button, {Key(200)}}}});
+    checkRejected(world, SetInputMap{InputMap(kMaxActions + 1, InputAction{"a", ActionType::Button, {}})});
 }
 
 VX_TEST("core.volume_codec_round_trip") {
@@ -558,9 +567,32 @@ VX_TEST("core.volume_codec_round_trip") {
         const std::optional<VoxelVolume> copy = decodeVolume(*encodeVolume(volume), error);
         CHECK_MSG(copy, "{}", error);
         CHECK(sameCells(*copy, volume) && copy->usage == volume.usage);
-        for (const auto& [coord, chunk] : volume.chunks) CHECK(sameCells(*decodeChunk(*encodeChunk(chunk)), chunk));
+        for (const auto& [coord, chunk] : volume.chunks) CHECK(sameCells(*decodeChunk(*encodeChunk(*chunk)), *chunk));
     }
     CHECK(encodeVolume({})->size() < 20 && !encodeChunk({}));
+}
+
+VX_TEST("core.groups_have_a_limited_depth") {
+    World world;
+    std::vector<Uuid> chain{addDefinition(world, solidBox({1, 1, 1}), "0")}; // each contains the one before
+    while (chain.size() < kMostLevels) {
+        chain.push_back(addDefinition(world, {}, std::to_string(chain.size())));
+        addGroup(world, chain[chain.size() - 2], {1, 0, 0}, chain.back());
+    }
+    addGroup(world, chain.back());
+    updateDerived(world);
+    CHECK(world.tree().nodes.size() == kMostLevels);
+    const auto refused = [&](const Command& command) {
+        const ApplyResult result = world.apply(command);
+        return !result.ok && result.error.find("deep") != std::string::npos;
+    };
+    const auto holding = [](Uuid definition) { return std::vector<AnyComponent>{Name{"g"}, Transform{}, GroupRef{definition}}; };
+    Uuid outer = addDefinition(world, {}, "outer");
+    CHECK(refused(CreateEntity{generateUuid(), holding(chain.back()), outer}));                                           // around all of them
+    CHECK(refused(CreateDefinition{generateUuid(), "new", encodeVolume({}), {{generateUuid(), holding(chain.back())}}})); // also in one go
+    CHECK(refused(CreateEntity{generateUuid(), holding(outer), chain.front()}));                                          // in the innermost
+    addGroup(world, outer, {}, chain[1]); // beside it: just as deep as before
+    addGroup(world, chain[chain.size() - 2], {}, outer = addDefinition(world, {}, "other"));
 }
 
 VX_TEST("core.volume_codec_refuses_damaged_data") {
@@ -773,4 +805,92 @@ VX_TEST("core.entity_destroyed_is_queued_not_immediate") {
     CHECK(listener.seen.empty());
     world.events().update();
     CHECK(listener.seen == std::vector<Uuid>{id});
+}
+
+// ---- v3: play copies and what belongs to the contents ---------------------------------------------------
+
+VX_TEST("core.a_play_copy_shares_chunks_and_changes_nothing") { // design v3 3.1
+    World world;
+    const Uuid lamp = addDefinition(world, solidBox({40, 3, 3}), "lamp"), tower = addDefinition(world, solidBox({4, 4, 4}), "tower");
+    addGroup(world, lamp, {0, 10, 0}, tower);
+    const Uuid first = addGroup(world, tower), second = addGroup(world, tower, {50, 0, 0});
+    setVoxels(world, {}, {runAt({0, -1, 0}, 1, 100)});
+    updateDerived(world);
+    const WorldState before = capture(world);
+
+    const std::unique_ptr<World> play = world.playCopy();
+    updateDerived(*play);
+    const auto groups = [](const World& w) {
+        std::vector<std::pair<Uuid, glm::mat4>> found;
+        for (const PlacedVolume& v : placedVolumes(w)) found.emplace_back(v.entity, v.worldFromLocal);
+        return found;
+    };
+    CHECK(groups(*play) == groups(world) && groups(world).size() == 5); // also those inside of groups
+    CHECK(play->looseVoxels().chunks.begin()->second == world.looseVoxels().chunks.begin()->second); // the same memory
+    CHECK(play->looseVoxels().identity != world.looseVoxels().identity);
+
+    // A change of one copy leaves the other linked one alone, and the edited world too.
+    const Entity shown = play->find(combine(second, world.assets().groups.get(tower)->children[0].id));
+    CHECK(shown != entt::null);
+    const Uuid own = play->ownDefinition(shown);
+    CHECK(own != lamp && play->ownDefinition(shown) == own && play->volume(lamp)->identity != play->volume(own)->identity);
+    play->setChunk(own, {0, 0, 0}, {});
+    CHECK(play->volume(own)->chunks.size() == 1 && play->volume(lamp)->chunks.size() == 2);
+    CHECK(play->volume(own)->chunks.begin()->second == world.volume(lamp)->chunks.rbegin()->second);
+    mustApply(*play, SetMaterial{kDefaultMaterial, {.roughness = 0.1f}});
+    mustApply(*play, SetComponent{first, Transform{{5.5f, 0, 0}, glm::angleAxis(0.5f, glm::vec3(0, 1, 0))}});
+    updateDerived(*play);
+    updateDerived(world);
+    CHECK(capture(world) == before);
+
+    // Groups turn with the group they are in.
+    const glm::mat4 outer = toMatrix({{5.5f, 0, 0}, glm::angleAxis(0.5f, glm::vec3(0, 1, 0))});
+    int turned = 0;
+    for (const PlacedVolume& v : placedVolumes(*play)) {
+        CHECK(v.isOnGrid == isOnGrid(v.worldFromLocal));
+        turned += !v.isOnGrid;
+        if (v.entity == combine(first, world.assets().groups.get(tower)->children[0].id))
+            CHECK(v.worldFromLocal == outer * toMatrix({{0, 10, 0}, {1, 0, 0, 0}}));
+    }
+    CHECK(turned == 2);
+}
+
+VX_TEST("core.contents_components_are_shared_by_linked_copies") { // design v3 4.2
+    World world;
+    const Uuid lamp = addDefinition(world, solidBox({2, 2, 2})), other = addDefinition(world, {}), script = generateUuid();
+    const Uuid a = addGroup(world, lamp), b = addGroup(world, lamp, {9, 0, 0});
+    checkRoundTrip(world, CreateScript{script, "lamp.lua"});
+    checkRejected(world, CreateScript{script, "again.lua"});
+    checkRoundTrip(world, RenameAsset{script, "lights/lamp.lua"});
+    checkRejected(world, SetComponent{a, SpotLight{}}); // of one copy
+    checkRejected(world, SetComponent{lamp, PointLight{}, lamp}); // this one belongs to the copy
+    checkRejected(world, SetComponent{lamp, Scripts{{{generateUuid(), {}}}}, lamp});
+    checkRejected(world, SetComponent{lamp, Scripts{{{script, {{"speed", std::numeric_limits<double>::quiet_NaN()}}}}}, lamp});
+    checkRoundTrip(world, SetComponent{lamp, SpotLight{.intensity = 3.0f}, lamp});
+    checkRoundTrip(world, SetComponent{lamp, Scripts{{{script, {{"speed", 5.0}}}}}, lamp});
+    checkRoundTrip(world, SetComponent{lamp, SpotLight{.intensity = 4.0f}, lamp});
+    checkRejected(world, DestroyScript{script}); // it is used
+    updateDerived(world);
+    const entt::registry& registry = world.registry();
+    for (const Uuid copy : {a, b}) {
+        CHECK(registry.get<SpotLight>(world.find(copy)).intensity == 4.0f && registry.get<Scripts>(world.find(copy)).list.size() == 1);
+        CHECK(keyOf(world, world.find(copy), componentIndex<SpotLight>()) == (EntityKey{lamp, lamp}));
+        CHECK(snapshot(registry, world.find(copy)).size() == 3); // what is saved with the copy: name, place and group
+        checkRejected(world, RemoveComponent{copy, componentIndex<SpotLight>()});
+    }
+    mustApply(world, SetComponent{b, GroupRef{other}});
+    updateDerived(world);
+    CHECK((!registry.any_of<SpotLight, Scripts>(world.find(b)) && registry.all_of<SpotLight>(world.find(a))));
+    checkRejected(world, SetComponent{addEntity(world, "lamp", {SpotLight{}}), GroupRef{lamp}});
+
+    // In a play copy every object has its own.
+    updateDerived(world);
+    const std::unique_ptr<World> play = world.playCopy();
+    updateDerived(*play);
+    CHECK(play->registry().get<SpotLight>(play->find(a)).intensity == 4.0f);
+    CHECK(keyOf(*play, play->find(a), componentIndex<SpotLight>()) == (EntityKey{{}, a}));
+    mustApply(*play, SetComponent{a, SpotLight{.intensity = 9.0f}});
+    updateDerived(*play);
+    CHECK(play->registry().get<SpotLight>(play->find(a)).intensity == 9.0f && registry.get<SpotLight>(world.find(a)).intensity == 4.0f);
+    checkRoundTrip(world, DestroyEntity{a});
 }

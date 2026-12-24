@@ -32,6 +32,9 @@ vx_declare(vulkan_headers KhronosGroup/Vulkan-Headers               v1.4.350)
 vx_declare(vk_bootstrap   charles-lunarg/vk-bootstrap               v1.4.350)
 vx_declare(vma            GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator v3.4.0)
 
+# The script language (design v3 4.9, ADR-0040). The repository has no build files that we could use.
+vx_declare(lua            lua/lua                                   v5.4.9)
+
 # stb has no releases, so it is pinned by commit (a hash cannot be cloned shallowly).
 FetchContent_Declare(stb
     GIT_REPOSITORY https://github.com/nothings/stb.git
@@ -56,10 +59,27 @@ FetchContent_MakeAvailable(glm entt vulkan_headers json ogt_vox)
 # vk-bootstrap looks for Vulkan::Headers itself and uses the pinned ones made available above.
 set(VK_BOOTSTRAP_TEST OFF CACHE BOOL "" FORCE)
 set(VK_BOOTSTRAP_INSTALL OFF CACHE BOOL "" FORCE)
-FetchContent_MakeAvailable(vk_bootstrap vma stb)
+FetchContent_MakeAvailable(vk_bootstrap vma stb lua)
 
 add_library(vx_stb INTERFACE)
 target_include_directories(vx_stb SYSTEM INTERFACE "${stb_SOURCE_DIR}")
+
+# Lua as C++, so that its errors are exceptions, which clean up our objects on their way. Without the parts that reach
+# files, other programs or the insides of Lua: scripts must not have them, so they are not even here.
+set(VX_LUA_FILES lapi lauxlib lbaselib lcode lcorolib lctype ldebug ldo ldump lfunc lgc llex lmathlib lmem lobject
+    lopcodes lparser lstate lstring lstrlib ltable ltablib ltm lundump lutf8lib lvm lzio)
+list(TRANSFORM VX_LUA_FILES PREPEND "${lua_SOURCE_DIR}/")
+list(TRANSFORM VX_LUA_FILES APPEND ".c")
+add_library(vx_lua STATIC ${VX_LUA_FILES})
+set_source_files_properties(${VX_LUA_FILES} PROPERTIES LANGUAGE CXX)
+target_include_directories(vx_lua SYSTEM PUBLIC "${lua_SOURCE_DIR}")
+target_compile_options(vx_lua PRIVATE -w)
+foreach(part IN ITEMS "lstrlib;STRING_LIBRARY" "ltablib;TABLE_LIBRARY" "lstate;STATE")
+    list(GET part 0 file)
+    list(GET part 1 name)
+    set_property(SOURCE "${lua_SOURCE_DIR}/${file}.c" PROPERTY COMPILE_OPTIONS
+        -include "${CMAKE_SOURCE_DIR}/src/script_lua/time_limit.h" "-DVX_LUA_${name}")
+endforeach()
 
 add_library(vx_ogt_vox INTERFACE)
 target_include_directories(vx_ogt_vox SYSTEM INTERFACE "${ogt_vox_SOURCE_DIR}")

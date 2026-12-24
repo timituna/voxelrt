@@ -24,6 +24,7 @@ public:
     }
 
     void draw() {
+        drawPlayNotice(c_);
         drawButtons();
         ImGui::Separator();
         if (ImGui::BeginChild("tree")) {
@@ -34,11 +35,11 @@ public:
             const ImVec2 rest = ImGui::GetContentRegionAvail();
             ImGui::InvisibleButton("##rest", ImVec2(std::max(1.0f, rest.x), std::max(24.0f, rest.y)));
             if (ImGui::IsItemClicked()) deselect(c_);
-            if (ImGui::BeginDragDropTarget()) {
+            if (!c_.isPlaying() && ImGui::BeginDragDropTarget()) {
                 if (accept(false)) moveHere({}, place);
                 ImGui::EndDragDropTarget();
             }
-            handleKeys();
+            if (!c_.isPlaying()) handleKeys();
         }
         ImGui::EndChild();
         c_.state.showInTree = {};
@@ -51,18 +52,25 @@ private:
         whenSettled(c_, [name, components = std::move(components)](const PanelContext& c) {
             Plan plan = addEntity(c.world, c.level(), name, components);
             Selection result = std::move(plan.result);
-            if (c.act("Add " + quoted(name), std::move(plan))) select(c, std::move(result));
+            if (c.act("Add " + quoted(name), std::move(plan))) selectMade(c, std::move(result));
         });
+    }
+
+    glm::quat cameraRotation() const {
+        const auto cameras = registry_.view<const ActiveCamera, const WorldTransform>();
+        for (const Entity entity : cameras) return toTransform(cameras.get<const WorldTransform>(entity).worldFromLocal).rotation;
+        return {1.0f, 0.0f, 0.0f, 0.0f};
     }
 
     void drawAddMenu() {
         const Level level = c_.level();
         if (ImGui::MenuItem("Empty group")) { // and open: the next voxels go in there
             whenSettled(c_, [](const PanelContext& c) {
-                const CreateDefinition definition{generateUuid(), unusedEntityName(c.world, "Group"), encodeVolume({}), {}};
+                CreateDefinition definition{generateUuid(), unusedEntityName(c.world, "Group"), encodeVolume({}), {}};
                 const Level here = c.level();
                 Transform place = inFrontOfCamera(c.world, here, 60.0f);
                 place.position = glm::round(place.position);
+                definition.imageOffset = here.imageOffset + glm::ivec3(place.position);
                 Plan plan = addEntity(c.world, here, "Group", {place, GroupRef{definition.id}});
                 plan.commands.insert(plan.commands.begin(), definition);
                 const Uuid group = plan.result.entities[0];
@@ -75,19 +83,34 @@ private:
         ImGui::SetItemTooltip("It is opened: the voxels that you draw next belong to it.");
         ImGui::Separator();
         if (ImGui::MenuItem("Point light")) create("Point light", {inFrontOfCamera(c_.world, level, 40.0f), PointLight{glm::vec3(1.0f), 10.0f, 60.0f}});
+        if (ImGui::MenuItem("Spotlight")) {
+            Transform pose = inFrontOfCamera(c_.world, level, 0.0f); // it shines where the user looks
+            pose.rotation = cameraRotation();
+            create("Spotlight", {pose, SpotLight{.color = glm::vec3(1.0f), .intensity = 40.0f, .range = 200.0f}});
+        }
         if (ImGui::MenuItem("Sun light")) create("Sun light", {Transform{{}, sunRotation({120.0f, 50.0f})}, SunLight{}});
         if (ImGui::MenuItem("Camera")) {
             Transform pose = inFrontOfCamera(c_.world, level, 0.0f);
-            const auto cameras = registry_.view<const ActiveCamera, const WorldTransform>();
-            for (const Entity entity : cameras) pose.rotation = toTransform(cameras.get<const WorldTransform>(entity).worldFromLocal).rotation;
+            pose.rotation = cameraRotation();
             create("Camera", {pose, Camera{}});
         }
+        if (ImGui::MenuItem("Particles")) create("Particles", {inFrontOfCamera(c_.world, level, 40.0f), ParticleEmitter{}});
+        ImGui::SetItemTooltip("Small coloured cubes for smoke, sparks or spray. They appear when the scene is played.");
+        if (ImGui::MenuItem("Water", nullptr, false, level.group.isNull())) {
+            whenSettled(c_, [](const PanelContext& c) {
+                Plan plan = newWater(c.world);
+                Selection result = std::move(plan.result);
+                if (c.act("Add water", std::move(plan))) selectMade(c, std::move(result));
+            });
+        }
+        ImGui::SetItemTooltip("A sea or a pool. Voxels are always in front of it, so it fits any shore.");
         const bool mayHaveSettings = registry_.view<const Environment>().empty() && level.group.isNull();
         if (ImGui::MenuItem("Scene settings", nullptr, false, mayHaveSettings))
             create("Scene settings", {Environment{{0.2f, 0.42f, 0.85f}, {0.75f, 0.78f, 0.8f}, 0.9f}});
     }
 
     void drawButtons() {
+        ImGui::BeginDisabled(c_.isPlaying());
         if (ImGui::Button("Add")) ImGui::OpenPopup("add");
         if (ImGui::BeginPopup("add")) {
             drawAddMenu();
@@ -96,6 +119,7 @@ private:
         ImGui::SameLine();
         ImGui::BeginDisabled(c_.state.selection.entities.empty());
         if (ImGui::Button("Delete")) deleteSelected(c_);
+        ImGui::EndDisabled();
         ImGui::EndDisabled();
         ImGui::SameLine();
         ImGui::TextDisabled("(?)");
@@ -136,7 +160,7 @@ private:
             Plan plan = moveInTree(c.world, moved, group, index);
             Selection result = std::move(plan.result);
             if (!c.act("Move " + name + " in the scene", std::move(plan))) return;
-            if (group == c.state.openGroup && !result.empty()) select(c, std::move(result));
+            if (group == c.state.openGroup && !result.empty()) selectMade(c, std::move(result));
         });
     }
     // Upper part of a row: before it. Lower part: after it. The middle of a group: into that.
@@ -168,9 +192,8 @@ private:
     }
     void handleKeys() {
         const std::vector<Uuid>& selected = c_.state.selection.entities;
-        if (selected.size() != 1 || !c_.state.renaming.isNull()) return;
-        if (!ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) || ImGui::GetIO().WantTextInput) return;
-        if (ImGui::IsKeyPressed(ImGuiKey_F2)) startRename(selected[0]);
+        const bool isPressed = ImGui::Shortcut(ImGuiKey_F2, ImGuiInputFlags_RouteGlobal); // in every frame, or the first press is lost
+        if (isPressed && selected.size() == 1 && c_.state.renaming.isNull() && !ImGui::GetIO().WantTextInput) startRename(selected[0]);
     }
     void drawRename(Uuid id) {
         if (c_.state.focusRename) ImGui::SetKeyboardFocusHere();
@@ -228,6 +251,7 @@ private:
         ImGui::TreeNodeEx("Loose voxels", ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen | ImGuiTreeNodeFlags_SpanAvailWidth);
         ImGui::PopStyleColor();
         helpTooltip("All voxels that belong to no group. They are behind every group.");
+        if (c_.isPlaying()) return;
         if (ImGui::IsItemClicked()) openGroup(c_, {});
         if (ImGui::BeginPopupContextItem("context")) {
             if (ImGui::MenuItem("Select all")) {
@@ -268,7 +292,7 @@ private:
         const GroupRef* ref = registry_.try_get<GroupRef>(entity);
         const char* mark = registry_.all_of<ActiveCamera>(entity) ? "  (active)"
                            : c_.state.openGroup == id             ? "  (open)"
-                           : ref && copies_.at(ref->definition) > 1 ? "  (linked)"
+                           : ref && copies_.at(ref->definition) > 1 && !c_.isPlaying() ? "  (linked)"
                                                                     : "";
         ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(registry_.any_of<Hidden, Disabled>(entity) ? ImGuiCol_TextDisabled : ImGuiCol_Text));
         const bool isOpen = ImGui::TreeNodeEx("node", flags, "%s%s", nameOf(registry_, entity).c_str(), mark);
@@ -277,14 +301,19 @@ private:
         // When the button is released, so that dragging an entry does not select it.
         const bool isOnArrow = hasChildren && ImGui::GetMousePos().x < ImGui::GetItemRectMin().x + ImGui::GetTreeNodeToLabelSpacing();
         const bool isHovered = ImGui::IsItemHovered();
-        if (isHovered && !isOnArrow && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && ref) openGroup(c_, id);
-        else if (isHovered && !isOnArrow && ImGui::IsItemDeactivated() && c_.state.openGroup != id) {
+        // With a key, tree nodes do not take clicks (and cannot be dragged): then as soon as it is pressed.
+        const Combine how = combineByKeys();
+        const bool isClicked = ImGui::IsItemDeactivated() || (how != Combine::Replace && ImGui::IsMouseClicked(ImGuiMouseButton_Left));
+        if (isHovered && !isOnArrow && how == Combine::Replace && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && ref && !c_.isPlaying()) openGroup(c_, id);
+        else if (isHovered && !isOnArrow && isClicked && c_.state.openGroup != id) {
             if (c_.state.tools.choosesGroup) ref ? addSelectedTo(c_, id) : c_.notify("Click a group, or press Esc.");
-            else selectEntity(c_, id, combineByKeys());
+            else selectEntity(c_, id, how);
         }
-        drag(id);
-        acceptOnRow(index, around, place, isOpen);
-        drawContextMenu(entity, id);
+        if (!c_.isPlaying()) {
+            drag(id);
+            acceptOnRow(index, around, place, isOpen);
+            drawContextMenu(entity, id);
+        }
         if (isOpen) {
             uint32_t childPlace = 0;
             for (uint32_t i = index + 1; i < node.end; i = nodes_[i].end) drawNode(i, id, childPlace++);

@@ -1,0 +1,44 @@
+{
+  "version": 4,
+  "scriptApi": 1,
+  "name": "Sample",
+  "voxelSize": 0.05000000074505806,
+  "gravity": 1.625,
+  "groups": [
+    {
+      "id": "5a3b1e00-0000-4000-8000-00000000000a",
+      "name": "Box"
+    },
+    {
+      "id": "5a3b1e00-0000-4000-8000-00000000000b",
+      "name": "Empty"
+    },
+    {
+      "id": "5a3b1e00-0000-4000-8000-00000000000c",
+      "name": "Blueprint"
+    },
+    {
+      "id": "bf0d6824-fd84-8e9e-a6c3-e8144308c992",
+      "name": "Group"
+    }
+  ],
+  "images": [
+    {
+      "id": "5a3b1e00-0000-4000-8000-000000000028",
+      "name": "stripes.jpg"
+    }
+  ],
+  "scripts": [
+    {
+      "id": "5a3b1e00-0000-4000-8000-00000000001f",
+      "path": "doors/door ä.lua"
+    },
+    {
+      "id": "5a3b1e00-0000-4000-8000-00000000001e",
+      "path": "lamp.lua"
+    }
+  ],
+  "scenes": [
+    "scenes/main.vxscene"
+  ]
+}

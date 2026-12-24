@@ -77,6 +77,7 @@ Options parseOptions(int argc, const char* const* argv) {
         else if (flag == "--size") parseSize(options, value());
         else if (flag == "--samples") options.samples = parseNumber(flag, value(), 1, 1'000'000);
         else if (flag == "--frames") options.frames = parseNumber(flag, value(), 1, 1'000'000'000);
+        else if (flag == "--play") options.playFrames = parseNumber(flag, value(), 1, 1'000'000);
         else if (flag == "--vsync") {
             const std::string_view state = value();
             if (state != "on" && state != "off")
@@ -91,6 +92,7 @@ Options parseOptions(int argc, const char* const* argv) {
     }
     if (options.guiTest) options.scene = SceneKind::Test; // the script knows its size
     if (options.scene && !options.project.empty()) throw std::invalid_argument("--scene and --project exclude each other");
+    if (options.playFrames > 0 && options.mode != Mode::Headless) throw std::invalid_argument("--play needs --headless");
     if (options.mode == Mode::Headless && options.matchViewport)
         throw std::invalid_argument("--size viewport needs a window");
     return options;
@@ -114,6 +116,8 @@ std::string usage() {
            "Rendering. In a window, these override the saved settings for this run.\n"
            "  --size SIZE           render resolution: 720p, 1080p, WxH, or viewport (window only)\n"
            "  --samples N           headless: frames to accumulate (default 16)\n"
+           "  --play N              headless: play the project for N frames of 1/60 s first; prints what the\n"
+           "                        scripts write. A script error makes the run fail\n"
            "  --reflections         one glossy reflection ray per pixel (slower)\n"
            "  --vsync on|off        window only\n"
            "\n"

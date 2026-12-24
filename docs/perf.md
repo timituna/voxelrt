@@ -2,6 +2,80 @@
 
 GPU timestamps, release build, default camera of a built-in scene.
 
+## Version 0.5: the lighthouse
+
+The targets of [design v3](design-v3.md) 12.1 are for the RTX 4080 laptop with the example project at 1080p. All three are
+met. This plays ten seconds of it, 600 frames, and prints the times:
+
+```bash
+./build/release/bin/voxel-app --project examples/lighthouse --headless lighthouse.png --size 1080p --samples 1 --play 600
+```
+
+| Target | Value | Measured |
+|---|---|---|
+| Frame rate at 1 sample per pixel | At least 30 per second, so a `trace` median of at most 33.3 ms | **6.5 ms** on the RTX 4080 laptop |
+| CPU time per frame for scripts, simulation, water and particles | At most 8 ms | **1.8 ms** on the same laptop, 4.2 ms on one core of a 2.1 GHz Xeon |
+| Delay after pressing Play | Under 0.5 s | **0.03 s** on the Xeon: 4 ms for the copy and the scripts, 25 ms for the first frame, in which the coastline is found |
+
+The run on the laptop, version 0.5.0 on Fedora 45, 2026-12-23. The camera stands behind the character on the beach, so other
+views can cost more, and the editor's own panels are not included:
+
+| What | Median | Worst |
+|---|---|---|
+| GPU upload | 0.18 ms | 0.28 ms |
+| GPU trace | 6.46 ms | 9.55 ms |
+| CPU play | 1.80 ms | 15.05 ms |
+
+On the Xeon, the worst CPU time is that of the first frame, 25 ms. All others stay below 7 ms.
+
+Most of the CPU time is the sea with its 1024 × 1024 columns. This and the following were measured on the Xeon:
+
+| Water, four waves | Heights | Heights and shore contacts |
+|---|---|---|
+| 256 × 256 | 0.12 ms | 0.18 ms |
+| 1024 × 1024 | 1.6 ms | 2.7 ms |
+| 2048 × 2048 | 6.8 ms | 11.3 ms |
+
+15,000 particles take 0.35 ms if they pass through everything and 2.7 ms if they touch voxels, and 3.6 ms more for the tree
+that the GPU needs. Many groups, all with the same script and one character among them:
+
+| Groups | Nothing moves | All of them turn | One ray of a script |
+|---|---|---|---|
+| 1000 | 0.3 ms | 1.3 ms | 0.1 ms |
+| 4000 | 1.2 ms | 5.2 ms | 0.4 ms |
+| 8000 | 3.0 ms | 11.2 ms | 0.9 ms |
+
+**Scenes without anything new** look the same as in 0.4.1, bit by bit, and take as long, except that the very small scene
+`test` is about 5 % slower. Both versions in turns, three times each, 8 samples each time:
+
+| Date | Device | Scene | Resolution | 0.4.1, trace median | 0.5.0, trace median |
+|---|---|---|---|---|---|
+| 2026-12-23 | lavapipe on 4 cores | `default`, 512 voxels wide | 720p | 528, 598 and 754 ms | 524, 531 and 609 ms |
+| 2026-12-23 | the same | `village` | 720p | 977, 1180 and 1213 ms | 963, 1077 and 1078 ms |
+| 2026-12-23 | the same | `glass` | 720p | 694, 742 and 744 ms | 657, 706 and 730 ms |
+| 2026-12-23 | the same | `test` | 720p | 260, 265 and 270 ms | 276, 277 and 281 ms |
+
+**Version 0.5.1** crosses the empty part of a brick at once ([ADR-0036](adr/0036-chunk-pool.md)). Both versions in turns,
+three times each, 5 samples each time. The same scene varies by up to 40 % here, so this shows only that nothing became
+slower. Not measured on the RTX 4080 yet:
+
+| Date | Device | Scene | Resolution | 0.5.0, trace median | 0.5.1, trace median |
+|---|---|---|---|---|---|
+| 2026-12-23 | lavapipe on 4 cores | `test` | 720p | 223, 236 and 248 ms | 167, 203 and 234 ms |
+| 2026-12-23 | the same | `models` | 720p | 214, 218 and 304 ms | 196, 203 and 243 ms |
+| 2026-12-23 | the same | `village` | 720p | 719, 766 and 834 ms | 696, 718 and 727 ms |
+| 2026-12-23 | the same | `glass` | 720p | 529, 555 and 657 ms | 489, 493 and 496 ms |
+
+The program compiles only the variant of the shader that the scene needs. Until the first picture of the scene `glass`,
+in a very small image and without a cache of the driver, it takes 1.3 s instead of 1.6 s there.
+
+The time that the editor needs for one frame while many groups are selected that are not linked:
+
+| Selected groups | 0.5.0 | 0.5.1 |
+|---|---|---|
+| 500 | 49 ms | 0.6 ms |
+| 1000 | 253 ms | 1.3 ms |
+
 ## Version 0.4: the village
 
 The target of [design v2.5](design-v2.5.md) 7.4 is a `trace` median of at most **33.3 ms** at 1080p on the RTX 4080

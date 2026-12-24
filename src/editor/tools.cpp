@@ -5,6 +5,7 @@
 
 #include "core/volume_draft.h"
 #include "core/voxel_ops.h"
+#include "core/water.h"
 
 #include <algorithm>
 #include <cmath>
@@ -132,6 +133,102 @@ public:
         else tools_.hover.reset();
     }
 
+    // While the scene runs, a click only says what the inspector shows.
+    void updateInPlay() {
+        const ImVec2 mouse = ImGui::GetIO().MousePos;
+        if (image_.hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            if (clickIcon(mouse, false)) tools_.click.reset();
+            else tools_.click = ToolState::Click{{++tools_.lastQuestion, image_.pixelAt(mouse)}, mouse, false, Combine::Replace};
+        }
+        if (const std::optional<PickAnswer>& answer = c_.frame.pick; answer && tools_.click && answer->id == tools_.click->question.id) {
+            tools_.click.reset();
+            const Uuid member = answer->hit ? memberWith(c_.world, level_, answer->entity) : Uuid{};
+            if (member.isNull()) deselect(c_);
+            else selectEntity(c_, member);
+        }
+        if (tools_.click) c_.out.pick = tools_.click->question;
+    }
+    // The box of a selected character: what bumps into things (design v3 7.2).
+    void drawCharacterBoxes(ImDrawList& list) const {
+        const entt::registry& registry = c_.world.registry();
+        for (const Uuid id : c_.state.selection.entities) {
+            const Entity entity = c_.world.find(id);
+            const Character* const character = entity == entt::null ? nullptr : registry.try_get<Character>(entity);
+            const GroupRef* const group = character ? registry.try_get<GroupRef>(entity) : nullptr;
+            const VoxelVolume* const own = group ? c_.world.volume(group->definition) : nullptr;
+            const std::optional<CellBox> bounds = own ? solidBounds(*own) : std::nullopt;
+            if (!bounds) continue;
+            const glm::vec3 middle = glm::vec3(bounds->lo + bounds->hi) * 0.5f; // as vx_play puts it
+            const glm::vec3 foot(registry.get<WorldTransform>(entity).worldFromLocal * glm::vec4(middle.x, float(bounds->lo.y), middle.z, 1.0f));
+            const float half = character->width * 0.5f;
+            image_.box(list, foot - glm::vec3(half, 0.0f, half), foot + glm::vec3(half, character->height, half), IM_COL32(110, 230, 140, 230), 1.5f, glm::mat4(1.0f));
+        }
+    }
+    // The area of selected water.
+    void drawWaterAreas(ImDrawList& list) const {
+        for (const Uuid id : c_.state.selection.entities) {
+            const Entity entity = c_.world.find(id);
+            const WaterSurface* const water = entity == entt::null ? nullptr : c_.world.registry().try_get<WaterSurface>(entity);
+            if (water) image_.box(list, water->corner, water->corner + glm::ivec3(water->size.x, int(water->water.depth), water->size.y), IM_COL32(90, 180, 255, 230), 1.5f, glm::mat4(1.0f));
+        }
+    }
+    // Where a selected spotlight shines, which nothing else shows.
+    void drawCones(ImDrawList& list) const {
+        const entt::registry& registry = c_.world.registry();
+        for (const Uuid id : c_.state.selection.entities) {
+            const Entity entity = c_.world.find(id);
+            if (entity == entt::null || !registry.all_of<SpotLight, WorldTransform>(entity)) continue;
+            const SpotLight& spot = registry.get<SpotLight>(entity);
+            const glm::mat4& pose = registry.get<WorldTransform>(entity).worldFromLocal;
+            const float distance = std::min(spot.range, 60.0f), radius = distance * std::tan(std::min(spot.outerAngle, glm::radians(80.0f)));
+            const auto place = [&](int i) {
+                const float angle = float(i) * glm::two_pi<float>() / 24.0f;
+                return glm::vec3(pose * glm::vec4(radius * std::cos(angle), radius * std::sin(angle), -distance, 1.0f));
+            };
+            constexpr ImU32 kConeColor = IM_COL32(255, 205, 70, 200);
+            for (int i = 0; i < 24; ++i) {
+                image_.line(list, place(i), place(i + 1), kConeColor, 1.5f);
+                if (i % 6 == 0) image_.line(list, glm::vec3(pose[3]), place(i), kConeColor, 1.0f);
+            }
+        }
+    }
+    // Where selected emitters make particles, and where these go.
+    void drawEmitters(ImDrawList& list) const {
+        const entt::registry& registry = c_.world.registry();
+        for (const Uuid id : c_.state.selection.entities) {
+            const Entity entity = c_.world.find(id);
+            if (entity == entt::null || !registry.all_of<ParticleEmitter, WorldTransform>(entity)) continue;
+            const ParticleEmitter& emitter = registry.get<ParticleEmitter>(entity);
+            if (emitter.source == ParticleSource::Shore) continue;
+            const glm::mat4& pose = registry.get<WorldTransform>(entity).worldFromLocal;
+            constexpr ImU32 kEmitterColor = IM_COL32(150, 230, 170, 220);
+            if (emitter.source == ParticleSource::Box) image_.box(list, -glm::abs(emitter.boxSize) * 0.5f, glm::abs(emitter.boxSize) * 0.5f, kEmitterColor, 1.5f, pose);
+            const float length = glm::length(emitter.direction);
+            const glm::vec3 direction = length > 1e-6f ? glm::mat3(pose) * emitter.direction / length : glm::vec3(0, 1, 0), from(pose[3]);
+            image_.line(list, from, from + direction * std::clamp(emitter.speed * 0.25f, 3.0f, 30.0f), kEmitterColor, 2.0f);
+        }
+    }
+    void drawInPlay(ImDrawList& list) const {
+        const entt::registry& registry = c_.world.registry();
+        if (c_.frame.play == PlayState::Paused) forEachIcon([&](Uuid id, ImVec2 at) { drawIcon(list, at, c_.world.find(id), c_.state.selection.contains(id)); });
+        if (c_.state.selection.entities.empty()) return;
+        drawCones(list);
+        drawCharacterBoxes(list);
+        drawWaterAreas(list);
+        drawEmitters(list);
+        const Entity selected = c_.world.find(c_.state.selection.entities[0]);
+        const TreeNode* node = registry.try_get<TreeNode>(selected);
+        if (!node) return;
+        const std::vector<SceneTree::Node>& nodes = c_.world.tree().nodes;
+        constexpr uint32_t kMostOutlines = 200;
+        for (uint32_t i = node->index; i < std::min(nodes[node->index].end, node->index + kMostOutlines); ++i) { // with everything in it
+            const GroupRef* ref = registry.try_get<GroupRef>(nodes[i].entity);
+            const VoxelVolume* volume = ref ? c_.world.volume(ref->definition) : nullptr;
+            const std::optional<CellBox> box = volume ? solidBounds(*volume) : std::nullopt;
+            if (box) image_.box(list, box->lo, box->hi, IM_COL32(255, 170, 40, 220), 1.5f, registry.get<WorldTransform>(nodes[i].entity).worldFromLocal);
+        }
+    }
+
 private:
     // ---- clicks -------------------------------------------------------------------------------
 
@@ -139,6 +236,19 @@ private:
     std::optional<Place> placeOf(const PickAnswer& answer) const {
         if (!answer.hit) return std::nullopt;
         Place place{answer.entity, answer.cell, answer.normal};
+        const Entity water = answer.entity.isNull() ? Entity{entt::null} : c_.world.find(answer.entity);
+        if (water != entt::null && c_.world.registry().all_of<Water>(water)) {
+            if (tools_.active == Tool::Select) {
+                place.material = c_.world.materialNumber(c_.world.registry().get<Water>(water).material);
+                return place;
+            }
+            // The other tools are about voxels: they reach through the water.
+            const ImVec2 at{image_.min.x + (float(answer.pixel.x) + 0.5f) / float(c_.frame.renderSize.x) * (image_.max.x - image_.min.x),
+                            image_.min.y + (float(answer.pixel.y) + 0.5f) / float(c_.frame.renderSize.y) * (image_.max.y - image_.min.y)};
+            const std::optional<SceneHit> hit = raycast(visibleVolumes(c_.world, level_.group), image_.rayAt(at));
+            if (!hit) return std::nullopt;
+            return placeOf({.id = answer.id, .pixel = answer.pixel, .hit = true, .entity = hit->entity, .cell = hit->cell, .normal = hit->normal});
+        }
         if (answer.entity.isNull()) { // one of the selected voxels, which may float
             place.entity = level_.voxelEntity();
             if (c_.state.floating) place.material = cellAt(c_.state.shown, answer.cell - level_.origin - c_.state.floating->offset);
@@ -159,7 +269,7 @@ private:
         const entt::registry& registry = c_.world.registry();
         const Entity open = level_.group.isNull() ? Entity{entt::null} : c_.world.find(level_.group);
         for (const auto [entity, id, transform] : registry.view<const PersistentId, const WorldTransform>(entt::exclude<Hidden, GroupRef>).each()) {
-            if (!registry.any_of<PointLight, SunLight, Camera>(entity) || id.value == image_.cameraEntity) continue;
+            if (!registry.any_of<PointLight, SpotLight, SunLight, Camera, ParticleEmitter>(entity) || id.value == image_.cameraEntity) continue;
             if (open != entt::null && !isInside(c_.world, entity, open)) continue; // out of reach
             glm::vec3 place(transform.worldFromLocal[3]);
             if (registry.all_of<SunLight>(entity)) // in the sky, where the light comes from
@@ -433,6 +543,10 @@ public:
     void draw(ImDrawList& list) const {
         forEachIcon([&](Uuid id, ImVec2 at) { drawIcon(list, at, c_.world.find(id), c_.state.selection.contains(id)); });
         drawWorldBoundary(list);
+        drawCones(list);
+        drawCharacterBoxes(list);
+        drawWaterAreas(list);
+        drawEmitters(list);
 
         if (!level_.group.isNull())
             if (const auto box = boundsOf(c_.world, level_.group)) image_.box(list, box->lo, box->hi, IM_COL32(110, 190, 255, 170), 1.5f);
@@ -545,10 +659,19 @@ private:
             list.AddTriangleFilled({at.x + r * 0.3f, at.y}, {at.x + r * 1.2f, at.y - r * 0.7f}, {at.x + r * 1.2f, at.y + r * 0.7f}, color);
             return;
         }
-        if (const PointLight* light = registry.try_get<PointLight>(entity)) {
-            const float strongest = std::max({light->color.r, light->color.g, light->color.b, 1e-6f});
-            color = ImGui::ColorConvertFloat4ToU32(toImGui(light->color / strongest));
-            list.AddCircleFilled(at, r * 0.9f, color);
+        const PointLight* light = registry.try_get<PointLight>(entity);
+        const SpotLight* spot = registry.try_get<SpotLight>(entity);
+        const ParticleEmitter* emitter = registry.try_get<ParticleEmitter>(entity);
+        if (emitter && !light && !spot && !registry.all_of<SunLight>(entity)) { // cubes that fly up
+            for (const ImVec2 cube : {ImVec2(-0.1f, 0.9f), {-0.9f, 0.1f}, {0.7f, 0.0f}, {-0.2f, -0.9f}})
+                list.AddRectFilled({at.x + (cube.x - 0.3f) * r, at.y + (cube.y - 0.3f) * r}, {at.x + (cube.x + 0.35f) * r, at.y + (cube.y + 0.35f) * r}, color);
+            return;
+        }
+        if (light || spot) {
+            const glm::vec3 shown = light ? light->color : spot->color;
+            color = ImGui::ColorConvertFloat4ToU32(toImGui(shown / std::max({shown.r, shown.g, shown.b, 1e-6f})));
+            if (light) list.AddCircleFilled(at, r * 0.9f, color);
+            else list.AddTriangleFilled({at.x, at.y - r * 1.1f}, {at.x + r, at.y + r * 0.9f}, {at.x - r, at.y + r * 0.9f}, color);
             return;
         }
         list.AddCircleFilled(at, r * 0.7f, color); // the sun
@@ -578,7 +701,7 @@ void setTool(const PanelContext& c, Tool tool) {
 void drawToolButtons(const PanelContext& c) {
     ToolState& tools = c.state.tools;
     const ImGuiIO& io = ImGui::GetIO();
-    const bool mayUseKeys = !io.WantTextInput && !io.KeyCtrl && !io.KeyAlt && !tools.stroke && !tools.usingGizmo && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
+    const bool mayUseKeys = !c.isPlaying() && !io.WantTextInput && !io.KeyCtrl && !io.KeyAlt && !tools.stroke && !tools.usingGizmo && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
     const ImGuiStyle& style = ImGui::GetStyle();
     const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
     const auto continueLine = [&](float width) { // or start another one in a narrow window
@@ -609,11 +732,46 @@ void updateTools(const PanelContext& c, const ViewportImage& image) {
     if (image.hasCamera) Tools(c, image).update();
 }
 
+void selectInPlay(const PanelContext& c, const ViewportImage& image) {
+    if (image.hasCamera) Tools(c, image).updateInPlay();
+}
+
+namespace {
+// Which way north is, in the upper right corner: for materials whose sides have different images (design v3 6.1).
+void drawCompass(ImDrawList& list, const ViewportImage& image) {
+    if (!image.hasCamera) return;
+    glm::vec3 ahead = -glm::vec3(image.worldFromCamera[2]);
+    if (std::abs(ahead.y) > 0.99f) ahead = glm::vec3(image.worldFromCamera[1]) * (ahead.y < 0.0f ? 1.0f : -1.0f); // straight up or down
+    const glm::vec2 forward = glm::normalize(glm::vec2(ahead.x, ahead.z)), right(-forward.y, forward.x);
+    const float radius = ImGui::GetFontSize() * 1.7f;
+    const ImVec2 centre(image.max.x - radius * 1.8f, image.min.y + radius * 1.8f);
+    list.AddCircleFilled(centre, radius * 1.45f, IM_COL32(20, 22, 26, 170));
+    const auto letter = [&](const char* text, glm::vec2 direction, ImU32 color) {
+        const ImVec2 at(centre.x + glm::dot(direction, right) * radius, centre.y - glm::dot(direction, forward) * radius), size = ImGui::CalcTextSize(text);
+        list.AddText({at.x - size.x * 0.5f, at.y - size.y * 0.5f}, color, text);
+        list.AddLine(centre, {centre.x + (at.x - centre.x) * 0.55f, centre.y + (at.y - centre.y) * 0.55f}, color, 1.5f);
+    };
+    letter("N", {0.0f, -1.0f}, IM_COL32(255, 120, 90, 255));
+    letter("E", {1.0f, 0.0f}, IM_COL32(225, 225, 225, 230));
+    letter("S", {0.0f, 1.0f}, IM_COL32(225, 225, 225, 230));
+    letter("W", {-1.0f, 0.0f}, IM_COL32(225, 225, 225, 230));
+}
+} // namespace
+
+void drawInPlay(const PanelContext& c, const ViewportImage& image) {
+    if (!image.hasCamera) return;
+    ImDrawList& list = *ImGui::GetWindowDrawList();
+    list.PushClipRect(image.min, image.max, true);
+    Tools(c, image).drawInPlay(list);
+    list.PopClipRect();
+}
+
 void drawOverlay(const PanelContext& c, const ViewportImage& image) {
     if (!image.hasCamera) return;
     ImDrawList& list = *ImGui::GetWindowDrawList();
     list.PushClipRect(image.min, image.max, true);
     Tools(c, image).draw(list);
+    if (const MaterialAsset* active = c.world.material(c.state.tools.material); active && active->layout == TextureLayout::SixSides) drawCompass(list, image);
     list.PopClipRect();
 }
 
@@ -641,7 +799,7 @@ void acceptBlueprint(const PanelContext& c, const ViewportImage& image) {
                 Selection result = std::move(plan.result);
                 const AssetInfo* info = later.world.assets().groups.info(definition);
                 if (!later.act("Place " + quoted(info ? info->name : ""), std::move(plan))) return;
-                select(later, std::move(result));
+                selectMade(later, std::move(result));
                 later.state.tools.active = Tool::Select;
             });
         }
