@@ -60,8 +60,8 @@ press Play. C++20, Vulkan 1.3 compute (no hardware ray tracing, no graphics pipe
 | Branch | Holds | State |
 |---|---|---|
 | `main` | 0.4.1 | Pull requests [1](https://github.com/timituna/voxelrt/pull/1) (0.1.0) and [2](https://github.com/timituna/voxelrt/pull/2) (0.4.1), both squashed |
-| `dev-tuna-claude` | 0.4.1 | Pull request [3](https://github.com/timituna/voxelrt/pull/3) |
-| `dev-tuna-claude-testing` | **0.5.1** | Where work happens. Contains `main`. CI passes. No open pull request: the owner is testing 0.5.1 |
+| `dev-tuna-claude` | 0.4.1, and 0.5.1 once its pull request is merged | Pull request [3](https://github.com/timituna/voxelrt/pull/3) (0.4.1). The owner asked for one with 0.5.1 on 2026-12-24 |
+| `dev-tuna-claude-testing` | **0.5.1** | Where work happens. Contains `main` and `dev-tuna-claude`. CI passes |
 | `claude/upbeat-keller-kfggs3` | An experiment with the validation layer | Not needed for anything |
 | `dev/erkut`, `newErkut`, `voxel-app-berkan` | Not part of this implementation | Leave them alone |
 
@@ -314,7 +314,7 @@ allows them), Windows (only an unused CMake preset).
 
 **Open, for the owner to decide**
 
-1. Whether and when 0.5.1 goes to `main`. `dev-tuna-claude` is at 0.4.1 as well.
+1. Whether and when 0.5.1 goes to `main`.
 2. **Thin floors:** a chunk that is not all one material takes 64 KiB, however little is in it. 2048 × 2048 × 1 voxels take
    256 MiB, both in RAM and on the GPU. This was reported by the owner and left alone in 0.5.1, because it needs another way
    to store voxels. A candidate for 0.6.0. Until then, a floor 32 voxels thick with its top at a multiple of 32 takes almost
