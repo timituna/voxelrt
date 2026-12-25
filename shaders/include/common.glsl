@@ -31,6 +31,8 @@ const uint kIgnoreTransparent = 0xFFFFFFFEu;   // as if transparent voxels were 
 
 const float PI = 3.14159265358979;
 const float kFar = 1e30;
+const float kUnseen = 2e-5;   // light behind glass or water that would add less than this to a pixel is not looked for.
+                              // The tone mapping shows everything below 1.8e-4 as black
 
 struct Ray {
     vec3 origin;
@@ -58,6 +60,10 @@ Material materialOf(Hit hit) {
 // The share of the light that a surface lets through. Metals let nothing through.
 float transmissionOf(Material m) {
     return m.transmission * (1.0 - m.metallic);
+}
+
+float largest(vec3 v) {
+    return max(v.x, max(v.y, v.z));
 }
 
 #endif

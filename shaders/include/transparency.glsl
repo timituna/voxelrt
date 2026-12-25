@@ -28,12 +28,13 @@ void enter(inout Path path, Hit hit) {
 }
 
 // Follows the ray to the next surface: a change of material, seen from the air or from inside a material.
-// Leaving a material into the air is not one. Tints `light` on the way. False: there is none.
-bool nextSurface(inout Path path, inout vec3 light, out Hit hit) {
+// Leaving a material into the air is not one. Tints `light` on the way. False: there is none, or `light` has become
+// less than `darkest`.
+bool nextSurface(inout Path path, inout vec3 light, float darkest, out Hit hit) {
     uint left = kAir;   // the material the ray has just come out of
     for (uint i = 0u; i < 16u; ++i) {
         Leave leave;
-        const bool isHit = traceScene(path.ray, path.distance, path.medium, hit, leave);
+        const bool isHit = traceScene(path.ray, path.distance, path.medium, true, hit, leave);
         if (path.medium == kAir) {
             if (!isHit) return false;
             // Two groups of the same material that touch are one solid, too.
@@ -44,7 +45,8 @@ bool nextSurface(inout Path path, inout vec3 light, out Hit hit) {
         }
         const float inside = isHit ? min(hit.t, leave.t) : leave.t;
         light *= tint(path.medium, inside);
-        if (isHit && hit.t <= leave.t + 1e-4) return true;   // straight into another material
+        if (largest(light) < darkest) return false;
+        if (isHit && hit.t <= leave.t + kTouching) return true;   // straight into another material
         if (leave.t >= path.distance) return false;
         const vec3 position = path.ray.origin + path.ray.dir * leave.t;
         path.ray.origin = position + leave.normal * surfaceBias(position, path.ray.origin);
@@ -55,14 +57,14 @@ bool nextSurface(inout Path path, inout vec3 light, out Hit hit) {
     return false;
 }
 
-// The share of the light that arrives, per colour: black behind an opaque voxel, tinted behind glass.
-vec3 lightThrough(Hit hit, vec3 direction, float distance) {
-    if (!TRANSPARENCY) return isOccluded(Ray(hit.rayOrigin, direction), distance) ? vec3(0.0) : vec3(1.0);
+// What arrives of `light`: nothing behind an opaque voxel, a tinted part behind glass, and nothing if that is less than
+// `darkest`.
+vec3 lightThrough(Hit hit, vec3 direction, float distance, vec3 light, float darkest) {
+    if (!TRANSPARENCY) return isOccluded(Ray(hit.rayOrigin, direction), distance) ? vec3(0.0) : light;
     Path path = Path(Ray(hit.rayOrigin, direction), hit.medium, distance);
-    vec3 light = vec3(1.0);
     for (uint surfaces = 0u; surfaces <= scene.maxTransparentSurfaces; ++surfaces) {
         Hit blocker;
-        if (!nextSurface(path, light, blocker)) return light;
+        if (!nextSurface(path, light, darkest, blocker)) return largest(light) < darkest ? vec3(0.0) : light;
         const float transmission = transmissionOf(materialOf(blocker));
         if (transmission == 0.0) break;
         light *= transmission;

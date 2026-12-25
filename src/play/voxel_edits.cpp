@@ -24,14 +24,20 @@ void VoxelEdits::set(const World& world, Uuid owner, const CellBox& cells, Mater
                 if (lo == glm::ivec3(0) && hi == glm::ivec3(kEdge)) { // all of it: this takes no memory
                     Chunk whole;
                     whole.uniform = material;
-                    open_.insert_or_assign(Key{owner, coord}, std::move(whole));
+                    Chunk& open = open_[Key{owner, coord}];
+                    if (!open.cells.empty()) --mixed_;
+                    open = std::move(whole);
                     continue;
                 }
                 const auto [entry, isNew] = open_.try_emplace(Key{owner, coord});
                 Chunk& chunk = entry->second;
                 if (isNew)
-                    if (const Chunk* const now = chunkAt(volume, coord)) chunk = *now;
+                    if (const Chunk* const now = chunkAt(volume, coord)) {
+                        chunk = *now;
+                        if (!chunk.cells.empty()) ++mixed_;
+                    }
                 if (chunk.cells.empty() && chunk.uniform == material) continue;
+                if (chunk.cells.empty()) ++mixed_;
                 MaterialNumber* const all = writableCells(chunk);
                 for (int z = lo.z; z < hi.z; ++z)
                     for (int y = lo.y; y < hi.y; ++y) std::fill_n(all + indexInChunk({lo.x, y, z}), hi.x - lo.x, material);
@@ -49,6 +55,7 @@ void VoxelEdits::finish(World& world) {
         world.setChunk(owner, coord, std::move(chunk));
     }
     open_.clear();
+    mixed_ = 0;
 }
 
 } // namespace vx::play

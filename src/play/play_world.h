@@ -18,7 +18,7 @@ using ObjectId = Uuid;
 
 class PlayWorld {
 public:
-    explicit PlayWorld(const World& edited); // updateDerived() must have been called on it
+    explicit PlayWorld(const World& edited); // updateDerived() must have been called on it. Throws std::runtime_error if there is too much in it
 
     World& world() { return *world_; }
     const World& world() const { return *world_; }
@@ -54,12 +54,14 @@ public:
     MaterialNumber voxelAt(Entity entity, glm::ivec3 cell) const;
     void setVoxels(Entity entity, const CellBox& cells, MaterialNumber material); // in reach; kAir removes them
     void finishEdits() { edits_.finish(*world_); }
+    std::size_t mixedChunks() const { return world_->mixedChunks() + edits_.mixedChunks(); } // that take memory, also for collected changes
 
     // ---- objects come and go ----------------------------------------------------------------------
     // A copy of a group definition, with everything in it. At the top level if there is no parent.
     Entity create(Uuid definition, const Transform& pose, Entity parent = entt::null);
     Uuid blueprintNamed(std::string_view name) const; // null: there is none
     std::size_t objectCount() const { return count_; }
+    std::size_t objectsIn(Uuid definition) const; // how many create() would make; above SceneTree::kMaxNodes, only that it is more
 
     // Removed objects stay until removeNow(), so that nothing disappears while scripts are running.
     void remove(Entity entity);

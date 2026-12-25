@@ -72,6 +72,7 @@ double numberOr(std::span<const ScriptValue> arguments, std::size_t i, double ot
 bool isGiven(std::span<const ScriptValue> arguments, std::size_t i);
 const std::string& textAt(std::span<const ScriptValue> arguments, std::size_t i);
 glm::vec3 vec3At(std::span<const ScriptValue> arguments, std::size_t i);
+glm::vec3 directionAt(std::span<const ScriptValue> arguments, std::size_t i, std::string_view what); // one long, however long it was given
 glm::vec2 vec2At(std::span<const ScriptValue> arguments, std::size_t i);
 Entity objectAt(ApiContext& context, std::span<const ScriptValue> arguments, std::size_t i); // it exists
 ScriptValue objectOrNothing(ApiContext& context, Entity entity);

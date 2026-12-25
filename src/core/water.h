@@ -24,7 +24,7 @@ struct WaterSurface { // derived: a column of water for each place, from the bot
     glm::ivec2 size{0};             // along x and z
     std::vector<uint16_t> heights;  // of the columns in cells, x + size.x * z
     std::vector<uint32_t> blocks;   // for each 8 x 8 columns: the lowest one, and the highest one * 65536
-    int highest = 0;                // of all of them
+    int lowest = 0, highest = 0;    // of all of them
     uint64_t revision = 0;          // changes with the heights; no two surfaces have the same
 
     // What it was made from:

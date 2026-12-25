@@ -53,7 +53,7 @@ void fill(WaterSurface& surface) {
     std::vector<int16_t> now(width), lowest(width), highest(width); // of the rows of a block so far
     std::vector<float> row(width);
     const float rest = surface.position.y + 0.5f - float(surface.corner.y); // rounds to the nearest cell below
-    uint16_t top = 0;
+    uint16_t bottom = 0xFFFF, top = 0;
     for (int z = 0; z < size.y; ++z) {
         std::fill(row.begin(), row.end(), rest);
         for (const Row& wave : waves) {
@@ -83,9 +83,11 @@ void fill(WaterSurface& surface) {
             const auto lo = uint32_t(*std::min_element(lowest.begin() + first, lowest.begin() + end));
             const auto hi = uint32_t(*std::max_element(highest.begin() + first, highest.begin() + end));
             surface.blocks[std::size_t(block + blocks.x * (z / kWaterBlock))] = lo | hi << 16;
+            bottom = std::min(bottom, uint16_t(lo));
             top = std::max(top, uint16_t(hi));
         }
     }
+    surface.lowest = bottom;
     surface.highest = top;
     surface.revision = newRevision();
 }

@@ -96,6 +96,7 @@ private:
     // Along one axis of the world, until something is in the way. Does not move it yet.
     Way free(const Box& from, int axis, float distance, const std::vector<const Solid*>& solids) const {
         Way way;
+        if (!std::isfinite(distance)) return way; // it would never get there
         while (way.length != distance) {
             const float rest = distance - way.length, part = std::clamp(rest, -kLongestMove, kLongestMove);
             glm::vec3 offset(0.0f);

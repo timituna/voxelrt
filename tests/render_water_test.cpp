@@ -112,6 +112,48 @@ VX_TEST("render.water_looks_like_voxels") {
     });
 }
 
+// Rays look for the end of the water first and for everything else only up to there. That must not hide what goes on
+// behind it: blocks of the same material that touch the water or are partly in it, and glass in both.
+VX_TEST("render.water_and_blocks_of_the_same_material_are_one") {
+    withGpu([](gpu::Context& context) {
+        Session session(context, kSmall);
+        Shore stage({.albedo = {0.2f, 0.5f, 0.6f}, .roughness = 0.2f, .transmission = 0.8f, .tintDistance = 12.0f});
+        const MaterialNumber red = vxtest::addMaterial(stage.world, "glass", {.albedo = {0.9f, 0.3f, 0.3f}, .transmission = 0.6f, .tintDistance = 5.0f});
+        const auto block = [&](glm::ivec3 lo, glm::ivec3 hi, MaterialNumber material) {
+            VoxelVolume voxels;
+            fillBox(voxels, lo, hi, material);
+            stage.place(addDefinition(stage.world, voxels, "block"), {0, 0, 0});
+        };
+        block({-34, -4, -8}, {-20, 9, 6}, stage.materials[0]); // out of the water
+        block({-26, -2, 0}, {-14, 7, 12}, stage.materials[0]); // and one in the same place as that
+        block({-14, -5, 0}, {-8, 8, 12}, stage.materials[0]);  // touches it
+        block({-30, -3, 8}, {-12, 5, 16}, red);
+        for (const bool reflections : {false, true}) {
+            session.settings.reflections = reflections;
+            const std::vector<uint8_t> apart = session.image(stage.world, 1);
+
+            VoxelVolume merged = stage.asVoxels();
+            for (const PlacedVolume& placed : placedVolumes(stage.world)) applyRuns(merged, allRuns(*placed.volume)); // from the lowest to the highest
+            World& world = stage.world;
+            std::vector<Uuid> hidden{stage.sea};
+            for (const Uuid id : world.sceneEntities())
+                if (world.registry().all_of<GroupRef>(world.find(id))) hidden.push_back(id);
+            for (const Uuid id : hidden) mustApply(world, SetComponent{id, Disabled{}});
+            const std::vector<VoxelRun> runs = allRuns(merged);
+            setVoxels(world, {}, runs);
+            const std::vector<uint8_t> together = session.image(world, 1);
+            std::size_t different = 0;
+            for (std::size_t i = 0; i < apart.size(); ++i) different += std::abs(int(apart[i]) - int(together[i])) > 6;
+            CHECK_MSG(different < 20, "reflections {}: {} values differ", reflections, different);
+
+            std::vector<VoxelRun> none = runs;
+            for (VoxelRun& run : none) run.material = kAir;
+            setVoxels(world, {}, none);
+            for (const Uuid id : hidden) mustApply(world, RemoveComponent{id, componentIndex<Disabled>()});
+        }
+    });
+}
+
 VX_TEST("render.under_water_everything_has_its_colour") {
     withGpu([](gpu::Context& context) {
         Stage stage;

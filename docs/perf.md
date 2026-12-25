@@ -76,6 +76,26 @@ The time that the editor needs for one frame while many groups are selected that
 | 500 | 49 ms | 0.6 ms |
 | 1000 | 253 ms | 1.3 ms |
 
+## Version 0.5.2: views across the sea
+
+The lighthouse at 1080p with one sample per pixel, 3 frames after pressing Play. Both versions in turns, twice each, on
+lavapipe on 4 cores, 2026-12-24. The better of the two medians. They say nothing certain about a GPU:
+
+| View | 0.5.1, trace | 0.5.2, trace | |
+|---|---|---|---|
+| Default, towards the lighthouse | 1294 ms | 1338 ms | the same within the noise |
+| From the start, out to sea (yaw 180°, pitch -20°) | 3161 ms | 2539 ms | -20 % |
+| From the start, along the shore (yaw 270°, pitch -20°) | 2543 ms | 2191 ms | -14 % |
+| From the corner of the sea, (500, 12, 500), yaw 45° | 3107 ms | 1586 ms | -49 % |
+| Low over the sea, (0, 9, 200), yaw 270° | 3319 ms | 2325 ms | -30 % |
+
+At 320 × 180 over the first 60 frames, the four views of the sea take 22 to 44 % less. The scenes `default`, `test`, `models`,
+`village` and `glass` take as long as before. Compiling the shader takes as long, too, but with GPU-assisted validation 71 s
+instead of 62 s for the scene `glass`. Not measured on the RTX 4080 yet.
+
+The views of the sea still take up to 1.9 times as long as the default one: each pixel of water needs light on the surface
+and on the ground below it.
+
 ## Version 0.4: the village
 
 The target of [design v2.5](design-v2.5.md) 7.4 is a `trace` median of at most **33.3 ms** at 1080p on the RTX 4080

@@ -1,10 +1,22 @@
 #include "play/play_world.h"
 
+#include <algorithm>
+#include <format>
+#include <map>
+#include <stdexcept>
 #include <type_traits>
 
 namespace vx::play {
 
-PlayWorld::PlayWorld(const World& edited) : world_(edited.playCopy()) {
+namespace {
+const World& checked(const World& edited) { // the tree ends there, and what comes after it would not be found
+    if (edited.tree().isCut)
+        throw std::runtime_error(std::format("There are more than {} objects in the scene, counting what is in every copy of a group. That is too many to play it.", SceneTree::kMaxNodes));
+    return edited;
+}
+} // namespace
+
+PlayWorld::PlayWorld(const World& edited) : world_(checked(edited).playCopy()) {
     const std::vector<SceneTree::Node>& nodes = world_->tree().nodes;
     for (const SceneTree::Node& node : nodes) {
         const Entity parent = node.parent == SceneTree::kTopLevel ? Entity{entt::null} : nodes[node.parent].entity;
@@ -126,6 +138,21 @@ Entity PlayWorld::create(Uuid definition, const Transform& pose, Entity parent) 
     fill(group);
     treeChanged_ = true;
     return group;
+}
+
+std::size_t PlayWorld::objectsIn(Uuid definition) const {
+    std::map<Uuid, std::size_t> known; // a group can be in others very many times
+    const auto count = [&](const auto& self, Uuid id) -> std::size_t {
+        if (const auto it = known.find(id); it != known.end()) return it->second;
+        std::size_t all = 1; // the group itself
+        if (const GroupDefinition* const contents = world_->assets().groups.get(id))
+            for (const EntityRecord& record : contents->children) {
+                const GroupRef* const ref = componentOf<GroupRef>(record);
+                all = std::min(all + (ref ? self(self, ref->definition) : 1), SceneTree::kMaxNodes + 1);
+            }
+        return known[id] = all;
+    };
+    return count(count, definition);
 }
 
 Uuid PlayWorld::blueprintNamed(std::string_view name) const {

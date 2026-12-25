@@ -146,6 +146,12 @@ const std::string& textAt(std::span<const ScriptValue> arguments, std::size_t i)
 glm::vec3 vec3At(std::span<const ScriptValue> arguments, std::size_t i) {
     return *arguments[i].as<glm::vec3>();
 }
+glm::vec3 directionAt(std::span<const ScriptValue> arguments, std::size_t i, std::string_view what) {
+    const glm::dvec3 direction(vec3At(arguments, i));
+    const double length = glm::length(direction); // as a float it could be infinite
+    if (length < 1e-6) throw ScriptError(std::format("{} must not be zero", what));
+    return glm::vec3(direction / length);
+}
 glm::vec2 vec2At(std::span<const ScriptValue> arguments, std::size_t i) {
     return *arguments[i].as<glm::vec2>();
 }

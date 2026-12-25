@@ -17,3 +17,4 @@ the same steps as through voxels.
   them per frame and water, evenly chosen.
 - Ray and columns meet in exactly the same places as voxels do, so still water looks like a block of the same material.
   A test compares them pixel by pixel.
+- Water comes first in the tree over the volumes (since 0.5.2): where a ray leaves it limits the search for everything else.

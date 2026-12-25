@@ -13,7 +13,8 @@ namespace {
 
 constexpr const char* kObject = "object";
 constexpr const char* kPart = "part"; // object.character
-constexpr const char* kPropertyKind = "property";
+constexpr const char* kPropertyKind = "property"; // the metatable
+constexpr std::string_view kPropertyKinds[] = {"number", "object", "color"};
 constexpr const char* kObjectCache = "vx.objects";
 
 // Runs engine code and turns what it throws into a Lua error, with the line of the script in front.
@@ -81,11 +82,12 @@ int setMetatable(lua_State* L) { // upvalue: Lua's own
     return 1;
 }
 int print(lua_State* L) {
+    constexpr std::size_t kEnough = 8000; // the console shows less
     std::string text;
-    for (int i = 1, count = lua_gettop(L); i <= count; ++i) {
+    for (int i = 1, count = lua_gettop(L); i <= count && text.size() < kEnough; ++i) {
         std::size_t size = 0;
         const char* const part = luaL_tolstring(L, i, &size);
-        text.append(i > 1 ? "  " : "").append(part, size);
+        text.append(i > 1 ? "  " : "").append(part, std::min(size, kEnough));
         lua_pop(L, 1);
     }
     if (ApiContext* context = State::of(L).contextOrNull()) context->host.print(ConsoleLine::Kind::Info, text);
@@ -107,16 +109,19 @@ const ApiEntry& entryAt(lua_State* L, int upvalue) {
 int callEntry(lua_State* L) { // upvalue: the entry
     const ApiEntry& entry = entryAt(L, 1);
     ApiContext& context = State::of(L).context(L, entry.area.data());
-    return guarded(L, [&] {
+    const int results = guarded(L, [&] {
         const int count = lua_gettop(L);
+        std::size_t room = State::of(L).limits().values;
         ScriptValue few[6]; // without memory of their own, for most calls
         std::vector<ScriptValue> many;
         if (count > int(std::size(few))) many.resize(std::size_t(count));
         ScriptValue* const arguments = many.empty() ? few : many.data();
-        for (int i = 0; i < count; ++i) arguments[i] = toValue(L, i + 1);
+        for (int i = 0; i < count; ++i) arguments[i] = toValue(L, i + 1, room);
         pushValue(L, call(entry, context, {arguments, std::size_t(count)}));
         return 1;
     });
+    State::of(L).checkTime(L, State::kOften); // for Lua it was one instruction, but it can take long
+    return results;
 }
 
 // The members of an area, or of objects or their parts: functions, or pointers to the entries of values.
@@ -305,7 +310,9 @@ PropertyInfo propertyAt(lua_State* L, const std::string& name) { // the value on
     int value = at;
     if (isHelper) {
         lua_getfield(L, at, "kind");
-        kind = lua_tostring(L, -1);
+        if (lua_type(L, -1) == LUA_TSTRING) kind = lua_tostring(L, -1);
+        if (std::find(std::begin(kPropertyKinds), std::end(kPropertyKinds), kind) == std::end(kPropertyKinds))
+            luaL_error(L, "the kind of the property \"%s\" was changed. Use property.number, property.object or property.color", name.c_str());
         lua_getfield(L, at, "value");
         value = lua_gettop(L);
         for (const auto& [limit, target] : {std::pair{"min", &info.min}, std::pair{"max", &info.max}})
@@ -441,10 +448,10 @@ void addPropertyHelpers(lua_State* L) {
     luaL_newmetatable(L, kPropertyKind);
     lua_pop(L, 1);
     lua_newtable(L);
-    for (const char* const kind : {"number", "object", "color"}) {
-        lua_pushstring(L, kind);
+    for (const std::string_view kind : kPropertyKinds) {
+        lua_pushlstring(L, kind.data(), kind.size());
         lua_pushcclosure(L, makeProperty, 1);
-        lua_setfield(L, -2, kind);
+        lua_setfield(L, -2, kind.data());
     }
     lua_setfield(L, -2, "property");
 }

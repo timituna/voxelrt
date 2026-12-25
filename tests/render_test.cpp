@@ -901,6 +901,15 @@ VX_TEST("render.touching_glass") {
         checkWallSeenAs(context, different.world, both, "two materials in two groups");
         mustApply(different.world, SetComponent{different.place(different.box({4, 4, 4}, different.materials[1]), {0, 0, 14}), Disabled{}});
         checkWallSeenAs(context, different.world, both, "with a hidden pane");
+
+        // One group ends in the middle of the other one and has something further back: the glass goes on up to that.
+        DarkStage inside;
+        inside.place(inside.box({40, 30, 24}, inside.materials[0]), {0, 0, 0}); // z from -12 to 12
+        VoxelVolume parts;
+        vxtest::fillBox(parts, {-20, -15, 8}, {20, 15, 12}, inside.materials[0]);
+        vxtest::fillBox(parts, {-20, -15, -6}, {20, 15, -4}, inside.materials[2]);
+        inside.place(vxtest::addDefinition(inside.world, parts, "pane and wall"), {0, 0, 0});
+        checkWallSeenAs(context, inside.world, throughGlass(kRedGlass, 16.0f) * kNotReflected, "a wall inside of glass");
     });
 }
 
@@ -943,6 +952,12 @@ VX_TEST("render.glass_colours_the_light_behind_it") {
         MaterialAsset opaque = kRedGlass;
         opaque.transmission = 0.0f;
         CHECK(lit(opaque, glm::vec3(1.0f))[0] == 0);
+
+        // Light too weak to be seen is not looked for. What counts is what arrives, not which part of the light that is.
+        const MaterialAsset dark{.albedo = glm::vec3(0.01f), .roughness = 0.1f, .transmission = 0.9f, .tintDistance = 2.5f}; // a 10,000th
+        const std::array<int, 3> strong = lit(dark, glm::vec3(1e4f)), weak = lit({}, glm::vec3(0.9f));
+        CHECK_MSG(isClose(strong, weak) && strong[0] > 50, "{} instead of {}", strong[0], weak[0]);
+        CHECK(lit(dark, glm::vec3(1.0f))[0] == 0);
     });
 }
 

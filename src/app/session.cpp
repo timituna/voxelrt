@@ -69,7 +69,7 @@ std::unique_ptr<Session> Session::open(const fs::path& folder, bool useRecovery)
         return session;
     }
     session->project_ = io::loadProject(session->folder_ / kRecoveryFolder);
-    session->project_.saved = io::savedFilesIn(session->folder_); // what we have is about the copy, but the next save goes there
+    io::continueCopyIn(session->folder_, session->project_); // the next save goes there
     session->history_.markUnsaved();
     return session;
 }
