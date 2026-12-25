@@ -11,11 +11,6 @@ namespace {
 using gpu::kBrick;
 using gpu::kChunk;
 
-void sortUnique(std::vector<ChunkCoord>& chunks) {
-    std::sort(chunks.begin(), chunks.end());
-    chunks.erase(std::unique(chunks.begin(), chunks.end()), chunks.end());
-}
-
 void count(VoxelVolume& v, const Chunk& chunk, bool add) {
     forEachStretch(chunk, [&](uint32_t, uint32_t length, MaterialNumber material) {
         if (material == kAir) return;
@@ -39,7 +34,7 @@ void markDirty(VoxelVolume& v, ChunkCoord coord) {
 std::optional<CellBox> solidBounds(const VoxelVolume& v) {
     std::optional<CellBox> all;
     for (const auto& [coord, chunk] : v.chunks) {
-        const CellBox box{firstCell(coord) + glm::ivec3(chunk.lo), firstCell(coord) + glm::ivec3(chunk.hi)};
+        const CellBox box{firstCell(coord) + glm::ivec3(chunk->lo), firstCell(coord) + glm::ivec3(chunk->hi)};
         all = all ? together(*all, box) : box;
     }
     return all;
@@ -94,11 +89,12 @@ bool sameCells(const Chunk& a, const Chunk& b) { // both settled
 
 void setChunk(VoxelVolume& v, ChunkCoord coord, Chunk chunk) {
     const auto old = v.chunks.find(coord);
-    if (old != v.chunks.end()) count(v, old->second, false);
+    if (old != v.chunks.end()) count(v, *old->second, false);
     count(v, chunk, true);
     if (chunk.filled > 0) {
-        if (old != v.chunks.end()) old->second = std::move(chunk);
-        else v.chunks.emplace(coord, std::move(chunk));
+        auto shared = std::make_shared<const Chunk>(std::move(chunk));
+        if (old != v.chunks.end()) old->second = std::move(shared);
+        else v.chunks.emplace(coord, std::move(shared));
     } else if (old != v.chunks.end()) {
         v.chunks.erase(old);
     }
@@ -106,7 +102,7 @@ void setChunk(VoxelVolume& v, ChunkCoord coord, Chunk chunk) {
 }
 
 void applyRuns(VoxelVolume& v, std::span<const VoxelRun> runs) {
-    std::map<ChunkCoord, Chunk> touched;
+    ChunkMap touched;
     ChunkCoord current{};
     MaterialNumber* cells = nullptr; // of the chunk at `current`
     for (const VoxelRun& run : runs) {
@@ -117,7 +113,7 @@ void applyRuns(VoxelVolume& v, std::span<const VoxelRun> runs) {
             const int partEnd = std::min(end, (coord.x + 1) * int(kChunk));
             if (!cells || coord != current) {
                 const auto [entry, isNew] = touched.try_emplace(coord);
-                if (const auto stored = v.chunks.find(coord); isNew && stored != v.chunks.end()) entry->second = stored->second;
+                if (const Chunk* stored = chunkAt(v, coord); isNew && stored) entry->second = *stored;
                 cells = writableCells(entry->second);
                 current = coord;
             }
@@ -127,31 +123,28 @@ void applyRuns(VoxelVolume& v, std::span<const VoxelRun> runs) {
     }
     for (auto& [coord, chunk] : touched) {
         settle(chunk);
-        const auto stored = v.chunks.find(coord);
-        if (stored == v.chunks.end() ? chunk.filled == 0 : sameCells(stored->second, chunk)) continue;
+        const Chunk* stored = chunkAt(v, coord);
+        if (stored ? sameCells(*stored, chunk) : chunk.filled == 0) continue;
         setChunk(v, coord, std::move(chunk));
     }
 }
 
-void rebuildDerived(VoxelVolume& v) {
-    v.usage.clear();
-    for (auto it = v.chunks.begin(); it != v.chunks.end();) {
-        settle(it->second);
-        if (it->second.filled == 0) {
-            it = v.chunks.erase(it);
-            continue;
-        }
-        count(v, it->second, true);
-        ++it;
+VoxelVolume makeVolume(ChunkMap chunks) {
+    VoxelVolume v;
+    for (auto& [coord, chunk] : chunks) {
+        settle(chunk);
+        if (chunk.filled == 0) continue;
+        count(v, chunk, true);
+        v.chunks.emplace_hint(v.chunks.end(), coord, std::make_shared<const Chunk>(std::move(chunk)));
     }
-    sortUnique(v.dirtyChunks);
+    return v;
 }
 
 std::vector<VoxelRun> allRuns(const VoxelVolume& v) {
     std::vector<VoxelRun> runs;
     for (const auto& [coord, chunk] : v.chunks) {
         const glm::ivec3 base = firstCell(coord);
-        forEachStretch(chunk, [&](uint32_t at, uint32_t length, MaterialNumber material) {
+        forEachStretch(*chunk, [&](uint32_t at, uint32_t length, MaterialNumber material) {
             if (material == kAir) return;
             for (const uint32_t end = at + length; at < end;) { // row by row
                 const uint32_t part = std::min(end - at, kChunk - at % kChunk);
@@ -165,7 +158,7 @@ std::vector<VoxelRun> allRuns(const VoxelVolume& v) {
 
 bool sameCells(const VoxelVolume& a, const VoxelVolume& b) {
     return std::equal(a.chunks.begin(), a.chunks.end(), b.chunks.begin(), b.chunks.end(),
-                      [](const auto& x, const auto& y) { return x.first == y.first && sameCells(x.second, y.second); });
+                      [](const auto& x, const auto& y) { return x.first == y.first && (x.second == y.second || sameCells(*x.second, *y.second)); });
 }
 
 uint64_t countVoxels(const VoxelVolume& v) {
@@ -175,7 +168,7 @@ uint64_t countVoxels(const VoxelVolume& v) {
 }
 
 std::size_t countMixed(const VoxelVolume& v) {
-    return std::size_t(std::count_if(v.chunks.begin(), v.chunks.end(), [](const auto& entry) { return !entry.second.cells.empty(); }));
+    return std::size_t(std::count_if(v.chunks.begin(), v.chunks.end(), [](const auto& entry) { return !entry.second->cells.empty(); }));
 }
 
 } // namespace vx

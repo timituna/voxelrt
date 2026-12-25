@@ -4,6 +4,7 @@
 #include "gpu/context.h"
 
 #include <cstddef>
+#include <span>
 #include <vector>
 
 struct VmaAllocation_T;
@@ -50,6 +51,7 @@ struct ImageDesc {
     VkImageType type = VK_IMAGE_TYPE_2D;
     VkFormat format = VK_FORMAT_UNDEFINED;
     VkImageUsageFlags usage = 0;
+    uint32_t mipLevels = 1;
     const char* name = "image";
 };
 
@@ -75,6 +77,9 @@ private:
     VkExtent3D extent_{0, 0, 0};
     VkFormat format_ = VK_FORMAT_UNDEFINED;
 };
+
+// An image for shaders to sample, with all of its smaller versions. Waits for the GPU.
+Image makeTexture(Context& context, VkExtent2D extent, std::span<const std::byte> rgba8, const char* name); // colours in sRGB
 
 // Copies a whole 2D image to the CPU, tightly packed. Waits for the GPU.
 std::vector<std::byte> readImage(Context& context, const Image& image, uint32_t bytesPerPixel);

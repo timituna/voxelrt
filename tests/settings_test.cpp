@@ -16,7 +16,7 @@ app::Options flags(std::initializer_list<const char*> list) {
     return app::parseOptions(static_cast<int>(argv.size()), argv.data());
 }
 
-const GraphicsSettings kChanged{{RenderResolution::MatchViewport, true, 300}, {false}};
+const GraphicsSettings kChanged{{.resolution = RenderResolution::MatchViewport, .samplesPerPixel = 4, .reflections = true, .maxSteps = 300}, {false}};
 
 } // namespace
 

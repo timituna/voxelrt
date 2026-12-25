@@ -18,3 +18,14 @@ One page per decision that changes or adds to the design. 0001 to 0024 are liste
 | [0035](0035-material-numbers.md) | Project-wide material numbers replace palettes (changes ADR-0026) |
 | [0036](0036-chunk-pool.md) | Chunk pool and BVH (replaces ADR-0028) |
 | [0037](0037-semantic-versioning.md) | Semantic versioning; the project owner decides about 1.0.0 |
+| [0038](0038-play-copy.md) | Play mode runs on a copy with shared chunks |
+| [0039](0039-script-api.md) | One language-neutral script API with generated bindings |
+| [0040](0040-lua.md) | Plain Lua as the first script language, with safety limits |
+| [0041](0041-direct-changes.md) | Scripts change the play world directly |
+| [0042](0042-water.md) | Water as a height map calculated on the CPU |
+| [0043](0043-images.md) | Images positioned by voxel coordinates, with six references per material |
+| [0044](0044-voxel-collision.md) | Own voxel collision for characters, no physics library |
+| [0045](0045-platforms.md) | Characters are positioned relative to the platform they stand on |
+| [0046](0046-saving-after-damage.md) | Saving goes by what was loaded, and never loses what could not be read |
+
+Design v3 lists its records as 0037 to 0044. Number 0037 was taken already, so they are 0038 to 0045 here.

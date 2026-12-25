@@ -3,6 +3,7 @@
 // virtual display. Not part of vx_app_support: it needs vx_present.
 #pragma once
 
+#include "app/game.h"
 #include "app/session.h"
 #include "core/settings.h"
 #include "present/display.h"
@@ -22,6 +23,8 @@ public:
     struct Actions { // what a step may do, besides resizing the window
         std::vector<Edit>& edits;
         std::function<void(const GraphicsSettings&)> changeSettings; // as if made in the settings tab
+        std::function<void(bool)> play;                              // Play or Stop
+        Game* game = nullptr;                                        // while it runs
     };
 
     GuiTest(present::Window& window, Session& session, const render::Renderer& renderer, const present::Display& display);
@@ -50,6 +53,7 @@ private:
     MaterialNumber material_; // one that the group does not consist of
     std::size_t entitiesAtStart_ = 0;
     VkDeviceSize memory_ = 0;
+    uint64_t uploads_ = 0;
     int waitsWhileHidden_ = 0;
     uint32_t samplesWhenHidden_ = 0;
     std::vector<std::string> failures_;

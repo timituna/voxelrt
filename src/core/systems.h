@@ -16,14 +16,19 @@ glm::mat4 toMatrix(const Transform& transform);
 // The Transform that produces `matrix`, which must be translation * rotation.
 Transform toTransform(const glm::mat4& matrix);
 
+// Rotations for people: degrees around X (up and down), Y (around the vertical) and Z (tilt), applied in the order Z,
+// X, Y. So a turn around the vertical alone is one number, however far it goes.
+glm::vec3 eulerDegrees(const glm::quat& rotation);
+glm::quat fromEulerDegrees(glm::vec3 degrees);
+
 // ---- phase 6, in this order ---------------------------------------------------------------------
 // Makes entities for what is in each copy of a group, and World::tree(). They keep their ids for as long as
 // the copy and its definition contain them. Does nothing if World::structure() is still the same.
 void expandGroups(World& world);
 // Transform -> WorldTransform, and Disabled -> Hidden. Groups stand on whole voxels and do not turn what is in
-// them.
+// them, except in a play copy.
 void propagateTransforms(World& world);
-void updateDerived(World& world); // both
+void updateDerived(World& world); // both, and updateWater()
 
 // ---- where things are ---------------------------------------------------------------------------
 // The position of a group (or of the loose voxels) as a cell of the world: there is cell (0, 0, 0) of its voxels.
@@ -41,7 +46,11 @@ struct PlacedVolume {
     const VoxelVolume* volume = nullptr; // valid until the World changes
     glm::ivec3 origin{0};
     uint32_t priority = 0; // the highest is seen where several have a voxel in the same cell (design v2.5 3.3)
+    glm::mat4 worldFromLocal{1.0f};
+    bool isOnGrid = true; // only during play it may be false; then `origin` is about where it is
+    glm::ivec3 imageOffset{0}; // of its definition
 };
+bool isOnGrid(const glm::mat4& pose); // not turned, and on whole voxels
 // Lowest priority first: the loose voxels, then the groups in the order of the Scene panel, a group before
 // what is inside it. `openGroup` and everything in it come last.
 std::vector<PlacedVolume> placedVolumes(const World& world, Uuid openGroup = {});

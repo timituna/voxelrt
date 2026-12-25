@@ -1,19 +1,27 @@
 #pragma once
 
+#include "core/assets.h"
+
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <span>
 #include <vector>
 
 namespace vx::io {
 
-struct ImageRgba8 {
-    uint32_t width = 0, height = 0;
-    std::vector<uint8_t> pixels; // 4 bytes per pixel, rows top to bottom
-};
+using vx::ImageRgba8;
 
 // Both throw std::runtime_error with the path and reason on failure.
 void writePng(const std::filesystem::path& path, const ImageRgba8& image);
 ImageRgba8 readPng(const std::filesystem::path& path);
+std::vector<std::byte> encodePng(const ImageRgba8& image);
+
+// ---- images of materials (design v3 6): PNG or JPEG ---------------------------------------------
+// Looks at the beginning of the file only. Throws std::runtime_error with the reason if it cannot be used.
+ImageAsset imageFrom(std::vector<std::byte> file);
+ImageRgba8 decodeImage(std::span<const std::byte> file); // throws std::runtime_error
+const char* imageExtension(std::span<const std::byte> file); // ".png" or ".jpg"
 
 struct ImageDifference {
     double meanAbsolute = 0.0;    // over all colour channels, in 8-bit steps

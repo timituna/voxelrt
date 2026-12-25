@@ -1,0 +1,88 @@
+{
+  "version": 4,
+  "name": "Lamp",
+  "savedAsBlueprint": false,
+  "imageOffset": [
+    0,
+    0,
+    0
+  ],
+  "components": {
+    "Scripts": {
+      "list": [
+        {
+          "script": "11687400-e000-4000-8000-0000000000c8",
+          "properties": {}
+        }
+      ]
+    }
+  },
+  "children": [
+    {
+      "id": "11687400-e000-4000-8000-000000000136",
+      "components": {
+        "Name": {
+          "value": "Beam"
+        },
+        "Transform": {
+          "position": [
+            0.0,
+            0.0,
+            -7.5
+          ],
+          "rotation": [
+            -0.20791170001029968,
+            -0.0,
+            -0.0,
+            0.9781476259231567
+          ]
+        },
+        "SpotLight": {
+          "color": [
+            1.0,
+            0.8600000143051147,
+            0.6000000238418579
+          ],
+          "intensity": 60.0,
+          "range": 1100.0,
+          "innerAngle": 0.27925267815589905,
+          "outerAngle": 0.4712388813495636,
+          "important": true
+        }
+      }
+    },
+    {
+      "id": "11687400-e000-4000-8000-000000000137",
+      "components": {
+        "Name": {
+          "value": "Beam to the other side"
+        },
+        "Transform": {
+          "position": [
+            0.0,
+            0.0,
+            7.5
+          ],
+          "rotation": [
+            9.088108932076011e-09,
+            0.9781476259231567,
+            0.20791170001029968,
+            -4.275619147620091e-08
+          ]
+        },
+        "SpotLight": {
+          "color": [
+            1.0,
+            0.8600000143051147,
+            0.6000000238418579
+          ],
+          "intensity": 60.0,
+          "range": 1100.0,
+          "innerAngle": 0.27925267815589905,
+          "outerAngle": 0.4712388813495636,
+          "important": true
+        }
+      }
+    }
+  ]
+}

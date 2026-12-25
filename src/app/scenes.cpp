@@ -59,7 +59,7 @@ public:
         const glm::ivec3 cell = p - pivot_;
         if (const ChunkCoord coord = chunkOf(cell); !chunk_ || coord != coord_) {
             coord_ = coord;
-            chunk_ = writableCells(volume_.chunks[coord]);
+            chunk_ = writableCells(chunks_[coord]);
         }
         chunk_[indexInChunk(cell)] = material;
     }
@@ -76,15 +76,12 @@ public:
                     if (glm::distance(glm::vec3(x, y, z) + 0.5f, center) <= radius) put(x, y, z, material);
     }
     void join(Canvas& other) { // no chunk may exist in both
-        volume_.chunks.merge(other.volume_.chunks);
+        chunks_.merge(other.chunks_);
     }
-    VoxelVolume take() {
-        rebuildDerived(volume_);
-        return std::move(volume_);
-    }
+    VoxelVolume take() { return makeVolume(std::move(chunks_)); }
 
 private:
-    VoxelVolume volume_;
+    ChunkMap chunks_;
     glm::ivec3 size_, pivot_;
     ChunkCoord coord_{};
     MaterialNumber* chunk_ = nullptr; // the cells of the chunk at coord_
@@ -249,7 +246,7 @@ public:
     }
     void looseVoxels(const VoxelVolume& voxels) {
         EditVolume edit;
-        for (const auto& [coord, chunk] : voxels.chunks) edit.chunks.push_back({coord, encodeChunk(chunk)});
+        for (const auto& [coord, chunk] : voxels.chunks) edit.chunks.push_back({coord, encodeChunk(*chunk)});
         apply(edit);
     }
 

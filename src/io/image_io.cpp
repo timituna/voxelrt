@@ -1,5 +1,7 @@
 #include "io/image_io.h"
 
+#include "io/files.h"
+
 #include <algorithm>
 #include <cstdlib>
 #include <format>
@@ -7,6 +9,7 @@
 #include <iterator>
 #include <memory>
 #include <stdexcept>
+#include <utility>
 
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
@@ -15,6 +18,7 @@
 #define STB_IMAGE_STATIC
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
+#define STBI_ONLY_JPEG
 #define STBI_NO_STDIO
 #include <stb_image.h>
 #define STB_IMAGE_WRITE_STATIC
@@ -40,19 +44,48 @@ void writePng(const std::filesystem::path& path, const ImageRgba8& image) {
     if (!encoded || !file) throw std::runtime_error(std::format("writing {} failed", path.string()));
 }
 
-ImageRgba8 readPng(const std::filesystem::path& path) {
-    std::ifstream file(path, std::ios::binary);
-    if (!file) throw std::runtime_error(std::format("cannot open {}", path.string()));
-    const std::vector<char> bytes{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+std::vector<std::byte> encodePng(const ImageRgba8& image) {
+    std::vector<std::byte> bytes;
+    const auto sink = [](void* context, void* data, int size) {
+        const auto* first = static_cast<const std::byte*>(data);
+        static_cast<std::vector<std::byte>*>(context)->insert(static_cast<std::vector<std::byte>*>(context)->end(), first, first + size);
+    };
+    const int width = static_cast<int>(image.width), height = static_cast<int>(image.height);
+    if (stbi_write_png_to_func(sink, &bytes, width, height, 4, image.pixels.data(), width * 4) == 0) throw std::runtime_error("cannot encode an image");
+    return bytes;
+}
+
+ImageRgba8 decodeImage(std::span<const std::byte> file) {
     int width = 0, height = 0, channels = 0;
     const std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> data(
-        stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(bytes.data()), static_cast<int>(bytes.size()), &width,
-                              &height, &channels, 4),
-        &stbi_image_free);
-    if (!data) throw std::runtime_error(std::format("cannot decode {}: {}", path.string(), stbi_failure_reason()));
+        stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(file.data()), static_cast<int>(file.size()), &width, &height, &channels, 4), &stbi_image_free);
+    if (!data) throw std::runtime_error(std::format("the image is damaged ({})", stbi_failure_reason()));
     ImageRgba8 image{static_cast<uint32_t>(width), static_cast<uint32_t>(height), {}};
     image.pixels.assign(data.get(), data.get() + std::size_t(image.width) * image.height * 4);
     return image;
+}
+
+ImageRgba8 readPng(const std::filesystem::path& path) {
+    const std::vector<std::byte> bytes = readFile(path);
+    try {
+        return decodeImage(bytes);
+    } catch (const std::runtime_error& problem) {
+        throw std::runtime_error(std::format("cannot decode {}: {}", path.string(), problem.what()));
+    }
+}
+
+const char* imageExtension(std::span<const std::byte> file) {
+    return !file.empty() && file.front() == std::byte{0x89} ? ".png" : ".jpg";
+}
+
+ImageAsset imageFrom(std::vector<std::byte> file) {
+    int width = 0, height = 0, channels = 0;
+    if (file.size() > (std::size_t(1) << 30) || stbi_info_from_memory(reinterpret_cast<const stbi_uc*>(file.data()), static_cast<int>(file.size()), &width, &height, &channels) == 0)
+        throw std::runtime_error("it is not a PNG or JPEG image");
+    const int most = static_cast<int>(kMaxImageSize);
+    if (width < 1 || height < 1 || width > most || height > most)
+        throw std::runtime_error(std::format("it has {} x {} pixels, and at most {} x {} are possible", width, height, most, most));
+    return {std::make_shared<const std::vector<std::byte>>(std::move(file)), glm::uvec2(width, height)};
 }
 
 ImageDifference compare(const ImageRgba8& a, const ImageRgba8& b) {

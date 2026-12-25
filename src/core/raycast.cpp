@@ -47,8 +47,7 @@ std::optional<VoxelHit> raycast(const VoxelVolume& volume, const Ray& ray) {
     while (glm::all(glm::greaterThanEqual(cell, box->lo)) && glm::all(glm::lessThan(cell, box->hi))) {
         if (const ChunkCoord here = chunkOf(cell); here != coord) {
             coord = here;
-            const auto found = volume.chunks.find(coord);
-            chunk = found == volume.chunks.end() ? nullptr : &found->second;
+            chunk = chunkAt(volume, coord);
         }
         int size = int(gpu::kChunk); // of the empty block around the cell
         if (chunk) {

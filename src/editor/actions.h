@@ -23,12 +23,16 @@ struct Level {
     Uuid owner;           // for commands: its definition; null = the scene
     glm::ivec3 origin{0}; // where its cell (0, 0, 0) is in the world
     const VoxelVolume* voxels = nullptr; // its own ones; valid until the World changes
+    glm::ivec3 imageOffset{0};           // see GroupDefinition
 
     Uuid voxelEntity() const { return group.isNull() ? kLooseVoxels : group; }
 };
-std::optional<Level> levelOf(const World& world, Uuid group); // nullopt: there is no such group, or its file is missing
+std::optional<Level> levelOf(const World& world, Uuid group); // nullopt: there is no such group, or see whyClosed()
+std::string whyClosed(const World& world, Uuid group);        // why nothing in it can be changed; empty: it can
 std::vector<Uuid> membersOf(const World& world, const Level& level); // the entities directly on it, in order
 Uuid memberId(const Level& level, Uuid record); // the entity that shows a record of the level's owner
+// The same material with another layout: sides that get a field of their own begin with the image they show now.
+MaterialAsset withLayout(MaterialAsset material, TextureLayout layout);
 Uuid groupAround(const World& world, Uuid entity); // null: it is in the scene itself
 // The member of the level that is or contains this entity. Null: it is on no lower level.
 Uuid memberWith(const World& world, const Level& level, Uuid entity);
@@ -100,6 +104,7 @@ glm::ivec3 besideIt(const World& world, const Level& level, const Selection& sel
 
 std::size_t linkedCopies(const World& world, Uuid definition); // everything in the scene that shows it
 bool isShared(const World& world, Uuid group); // it, or a group in it, has the same contents as something outside of it
+bool isAnyShared(const World& world, std::span<const Uuid> groups);
 Plan makeIndependent(const World& world, std::span<const Uuid> groups);
 
 // ---- blueprints (design v2.5 5.2) -------------------------------------------------------------------
@@ -112,6 +117,13 @@ struct Blueprint { // a definition with linked copies, or one that was saved
 std::vector<Blueprint> blueprints(const World& world); // by name
 Plan placeBlueprint(const World& world, const Level& level, Uuid definition, glm::ivec3 position); // in the world
 Plan deleteBlueprint(const World& world, Uuid definition, bool deleteCopies); // or make them independent
+
+// ---- water (design v3 8.1) ------------------------------------------------------------------------------
+Plan newWater(const World& world); // around the middle of the scene, a little above its lowest voxels; with a material that looks like water
+
+// ---- components ---------------------------------------------------------------------------------------
+// What a new one begins with. Often that can be seen from the scene: a character is as large as its group.
+AnyComponent firstValue(const World& world, Entity entity, std::size_t type);
 
 // ---- the sun ------------------------------------------------------------------------------------------
 // It has a direction and no position. Where it stands in the sky, in degrees: `direction` clockwise from -z

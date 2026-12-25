@@ -2,12 +2,17 @@
 // flag in options.cpp and a construction call here.
 #include "app/windowed.h"
 
+#include "app/game.h"
 #include "app/gui_test.h"
 #include "app/paths.h"
+#include "app/script_library.h"
 #include "app/session.h"
 #include "app/settings_control.h"
 #include "core/log.h"
 #include "core/systems.h"
+#include "core/water.h"
+#include "io/image_import.h"
+#include "io/image_io.h"
 #include "io/project_file.h"
 #include "io/recent_projects.h"
 #include "io/vox_import.h"
@@ -24,6 +29,7 @@
 
 #include <chrono>
 #include <ctime>
+#include <deque>
 #include <format>
 #include <functional>
 #include <memory>
@@ -38,9 +44,9 @@ namespace fs = std::filesystem;
 // Turns the resolution setting into pixels. "Match viewport" waits until the panel stops being resized.
 class ResolutionControl {
 public:
-    glm::uvec2 resolve(const SettingsControl& settings, glm::uvec2 viewport, VkExtent2D current) {
-        if (settings.customSize()) return *settings.customSize();
-        switch (settings.current().render.resolution) {
+    glm::uvec2 resolve(std::optional<glm::uvec2> custom, RenderResolution wanted, glm::uvec2 viewport, VkExtent2D current) {
+        if (custom) return *custom;
+        switch (wanted) {
         case RenderResolution::R720p: return {1280, 720};
         case RenderResolution::R1080p: return {1920, 1080};
         case RenderResolution::MatchViewport: break;
@@ -154,6 +160,9 @@ private:
     // Phase 1 only: the renderer goes away together with the project it shows.
     void setSession(std::unique_ptr<Session> session) {
         context_.waitIdle();
+        stopPlaying();
+        lastConsole_.clear();
+        library_.reset();
         display_.setSceneImage(VK_NULL_HANDLE);
         sceneTexture_ = ImTextureID_Invalid;
         renderer_.reset();
@@ -167,10 +176,10 @@ private:
             return;
         }
         updateDerived(session_->world()); // the UI phase of the first frame already reads it
-        const glm::uvec2 size = resolution_.resolve(settings_, viewport_, {1280, 720});
+        const glm::uvec2 size = resolution_.resolve(settings_.customSize(), settings_.current().render.resolution, viewport_, {1280, 720});
         renderer_ = std::make_unique<render::Renderer>(
             context_, render::RendererDesc{.shaderDir = baseDir() / "shaders", .extent = {size.x, size.y},
-                                           .settings = settings_.current().render, .debugPrintf = options_.debugPrintf});
+                                           .settings = settings_.current().render, .decodeImage = io::decodeImage, .debugPrintf = options_.debugPrintf});
         sceneTexture_ = display_.setSceneImage(renderer_->output().view());
         session_->history().setChunkLimit(renderer_->maxChunks());
         window_.setTitle((session_->name() + " - voxel-app").c_str());
@@ -185,7 +194,74 @@ private:
         if (!session_->warnings().empty()) editor_.showProblems("Some parts of this project could not be loaded:", notes);
         else if (isOlder) editor_.showProblems("About this project:", notes);
 #endif
+        openScripts();
         rememberSession();
+    }
+
+    // The folder scripts/ of the project, and the files that help with writing them.
+    void openScripts() {
+        library_ = std::make_unique<ScriptLibrary>(session_->folder());
+        if (session_->format() == io::kProjectFormatVersion) writeScriptHelp(session_->folder()); // else with the first save
+#if VX_HAS_EDITOR
+        std::vector<std::string> notes;
+        for (const std::string& path : missingScripts(session_->world(), library_->files()))
+            notes.push_back(std::format("{} is not in the folder scripts. If it was renamed, select an object that uses it: the inspector asks where it is now.", path));
+        if (session_->scriptApi() != kScriptApiVersion)
+            notes.push_back(std::format("The scripts of this project were written for version {} of the functions for scripts, and this program has version {}. "
+                                        "Some of them may have to be changed.", session_->scriptApi(), kScriptApiVersion));
+        if (!notes.empty()) editor_.addProblems("About the scripts of this project:", notes);
+#endif
+    }
+
+    // ---- play (design v3 3) -------------------------------------------------------------------
+
+    World& shownWorld() { return game_ ? game_->world() : session_->world(); }
+
+    void play() {
+        if (playState_ == PlayState::Edit) {
+            library_->refresh();
+            updateDerived(session_->world());
+            try {
+                game_ = std::make_unique<Game>(session_->world(), Game::Desc{.scripts = library_->texts(), .graphics = settings_.current().render});
+            } catch (const std::runtime_error& error) {
+                log::error("{}", error.what());
+#if VX_HAS_EDITOR
+                editor_.showProblems("The scene cannot be played.", {error.what()});
+#endif
+                return;
+            }
+#if VX_HAS_EDITOR
+            editor_.beginPlay();
+#endif
+            linesBefore_ += lastLines_;
+        } else if (playState_ == PlayState::Paused) {
+            game_->dropFreeCamera();
+        }
+        playState_ = PlayState::Playing;
+        lastFrame_ = std::chrono::steady_clock::now();
+    }
+    void stopPlaying() {
+        if (!game_) return;
+        game_->stop();
+        lastConsole_ = game_->console();
+        lastLines_ = game_->linesWritten();
+        game_.reset();
+        gate_ = {};
+        playState_ = PlayState::Edit;
+        lastPick_.reset();
+#if VX_HAS_EDITOR
+        editor_.endPlay();
+#endif
+    }
+    // Phases 4 to 6 of the game.
+    void advanceGame() {
+        const auto now = std::chrono::steady_clock::now();
+        const float seconds = isScripted() ? Game::kStep : std::chrono::duration<float>(now - lastFrame_).count();
+        lastFrame_ = now;
+        const InputState input = gate_.pass(window_.input(), window_.gameHasInput() && playState_ == PlayState::Playing);
+        if (playState_ == PlayState::Playing) game_->advance(seconds, input);
+        else if (std::exchange(stepsOnce_, false)) game_->advance(Game::kStep);
+        else game_->play().updateDerived(); // what the user changes is seen at once
     }
 
     // True if the user has to choose first; the answer arrives in launcherUi().
@@ -299,12 +375,20 @@ private:
         return false;
     }
 
+    bool changeGame(const Edit& edit) {
+        const std::string error = game_->change(edit);
+#if VX_HAS_EDITOR
+        if (!error.empty()) editor_.showMessage("Not possible: " + error);
+#endif
+        return error.empty();
+    }
+
     // ---- the frame --------------------------------------------------------------------------
 
     void runFrame() {
         // ---- 1. platform: events, then everything that needs the device idle ---------------------
-        // In the background ten frames per second are enough. Any event ends the wait.
-        if (!isScripted() && !window_.hasFocus()) window_.waitForEvent(100);
+        // In the background ten frames per second are enough, unless the game runs. Any event ends the wait.
+        if (!isScripted() && !window_.hasFocus() && playState_ != PlayState::Playing) window_.waitForEvent(100);
         const present::Window::Events events = window_.pollEvents();
         if (events.quit || (events.escape && !kHasEditor)) quit();
         if (const auto action = std::exchange(atFrameStart_, nullptr)) action();
@@ -322,6 +406,7 @@ private:
         // ---- 2. ui: panels read the World and return Edits and requests ----------------------------
         std::vector<Edit> edits;
         std::optional<render::PickRequest> pick;
+        if (library_ && playState_ == PlayState::Edit) library_->refreshIfDue(std::chrono::steady_clock::now());
         display_.beginGui();
 #if VX_HAS_EDITOR
         editor::Output ui;
@@ -332,10 +417,14 @@ private:
         viewport_ = drawPlainView();
 #endif
         if (guiTest_) {
-            const bool more = guiTest_->step({.edits = edits, .changeSettings = [&](const GraphicsSettings& next) {
-                                                  settings_.change(next);
-                                                  settings_.dropCustomSize();
-                                              }});
+            const bool more = guiTest_->step({.edits = edits,
+                                              .changeSettings =
+                                                  [&](const GraphicsSettings& next) {
+                                                      settings_.change(next);
+                                                      settings_.dropCustomSize();
+                                                  },
+                                              .play = [&](bool wanted) { wanted ? play() : stopPlaying(); },
+                                              .game = game_.get()});
             guiTestDone_ = !more;
             running_ = more;
             pick = guiTest_->pickRequest();
@@ -345,7 +434,7 @@ private:
         // ---- 3. commands: the only place where intent changes the World --------------------------
         if (session_) {
             bool isAllDone = true;
-            for (const Edit& edit : edits) isAllDone &= perform(edit);
+            for (const Edit& edit : edits) isAllDone &= game_ ? changeGame(edit) : perform(edit);
 #if VX_HAS_EDITOR
             handleRequests(ui, isAllDone);
 #endif
@@ -353,19 +442,24 @@ private:
             autosaveIfDue();
         }
 
-        // ---- 4. scripts, 5. simulation: later stages insert themselves here ----------------------
+        // ---- 4. scripts, 5. simulation, 6. derived ------------------------------------------------
+        if (playState_ != PlayState::Playing) window_.giveInputToGame(false);
+        if (game_) advanceGame();
+        else if (session_) updateDerived(session_->world());
 
-        // ---- 6. derived, 7. extract --------------------------------------------------------------
+        // ---- 7. extract -----------------------------------------------------------------------------
         std::optional<render::SceneView> view;
         if (session_) {
-            updateDerived(session_->world());
+            render::ViewOptions options;
 #if VX_HAS_EDITOR
-            const editor::ViewAdditions additions = editor_.additions(session_->world());
-            const render::ViewOptions options{additions.openGroup, additions.selection, additions.selectionOrigin};
-#else
-            const render::ViewOptions options;
+            if (!game_) {
+                const editor::ViewAdditions additions = editor_.additions(session_->world());
+                options = {additions.openGroup, additions.selection, additions.selectionOrigin, {}};
+            }
 #endif
-            view = render::extract(session_->world(), options);
+            if (game_) options.particles = game_->particles();
+            view = render::extract(shownWorld(), options);
+            view->spreadUploads = game_ != nullptr;
             instancesLeftOut_ = view->instancesLeftOut;
             renderer_->prepare(*view);
         }
@@ -391,9 +485,11 @@ private:
 
     bool isScripted() const { return options_.guiTest || options_.frames > 0; }
 
+    const RenderSettings& renderSettings() const { return game_ ? game_->graphics() : settings_.current().render; }
+
     void applyRenderSettings() {
-        renderer_->apply(settings_.current().render);
-        const glm::uvec2 wanted = resolution_.resolve(settings_, viewport_, renderer_->extent());
+        renderer_->apply(renderSettings());
+        const glm::uvec2 wanted = resolution_.resolve(settings_.customSize(), renderSettings().resolution, viewport_, renderer_->extent());
         if (wanted != glm::uvec2(renderer_->extent().width, renderer_->extent().height)) {
             renderer_->setExtent({wanted.x, wanted.y});
             sceneTexture_ = display_.setSceneImage(renderer_->output().view());
@@ -414,9 +510,17 @@ private:
                         .undo = {}, .redo = {}, .undoBytes = history.memoryUsed()};
         if (history.canUndo()) info.project.undo = history.undoName();
         if (history.canRedo()) info.project.redo = history.redoName();
+        info.play = playState_;
+        info.playTime = game_ ? game_->time() : 0.0;
+        info.gameHasInput = window_.gameHasInput();
+        info.input = &window_.input();
+        info.console = game_ ? &game_->console() : &lastConsole_;
+        info.consoleLines = linesBefore_ + (game_ ? game_->linesWritten() : lastLines_);
+        info.scripts = &library_->files();
         info.sceneTexture = sceneTexture_;
         info.renderSize = {renderer_->extent().width, renderer_->extent().height};
         info.settings = settings_.current();
+        info.settings.render = renderSettings();
         info.customSize = settings_.customSize();
         info.samples = renderer_->samples();
         info.pick.reset();
@@ -433,24 +537,39 @@ private:
 
     editor::Output editorUi(std::vector<Edit>& edits, std::optional<render::PickRequest>& pick) {
         fillFrameInfo();
-        editor::Output ui = editor_.draw(session_->world(), frameInfo_);
+        if (game_) game_->showProperties(editor_.selectedEntity());
+        editor::Output ui = editor_.draw(shownWorld(), frameInfo_);
         viewport_ = editor_.viewportPixels();
         edits = std::exchange(ui.edits, {});
         if (ui.pick) pick = render::PickRequest{ui.pick->pixel, ui.pick->id};
-        if (ui.settings) settings_.change(*ui.settings);
+        if (ui.settings && game_) {
+            game_->setGraphics(ui.settings->render);
+            GraphicsSettings kept = settings_.current(); // those of the display are the user's, also now
+            kept.display = ui.settings->display;
+            settings_.change(kept);
+        } else if (ui.settings) settings_.change(*ui.settings);
+        if (ui.cameraMove && playState_ == PlayState::Paused) game_->moveFreeCamera(*ui.cameraMove);
+        else if (ui.cameraMove && game_) game_->moveCamera(*ui.cameraMove);
         if (ui.resolutionPicked) settings_.dropCustomSize();
+        if (ui.giveInputToGame) window_.giveInputToGame(true);
+        if (ui.previewWaves) moveWaves(session_->world(), ImGui::GetIO().DeltaTime);
+        else stopWaves(session_->world());
         return ui;
     }
 
     // In phase 3, after the edits of the frame: what is saved, undone or left includes them.
     void handleRequests(const editor::Output& ui, bool isAllDone) {
         for (const editor::Request request : ui.requests) {
-            const bool needsEdits = request == editor::Request::Save || request == editor::Request::CloseProject || request == editor::Request::Quit;
+            const bool needsEdits = request == editor::Request::Save || request == editor::Request::CloseProject || request == editor::Request::Quit ||
+                                    request == editor::Request::Play;
             if (isAllDone || !needsEdits) handle(request); // otherwise the user is told why it was not possible
         }
+        if (ui.createScript) createScript(*ui.createScript);
+        if (ui.openScript) openScript(*ui.openScript);
         if (!isAllDone) return;
         if (ui.openProject) leave("opening another project", [this, path = *ui.openProject] { tryToOpen(path); });
         if (ui.importVox) importVox(*ui.importVox);
+        if (ui.importImage) importImage(*ui.importImage);
         if (ui.unsavedAnswer) {
             const auto action = std::exchange(leaveAction_, nullptr);
             if (*ui.unsavedAnswer == editor::UnsavedAnswer::Discard || (*ui.unsavedAnswer == editor::UnsavedAnswer::Save && save()))
@@ -477,7 +596,44 @@ private:
             if (fileDialog_.chooseFile(window_.handle(), "MagicaVoxel scenes", "vox"))
                 dialogAnswer_ = [this](const std::string& path) { if (session_) editor_.onVoxFileChosen(path); };
             break;
+        case editor::Request::BrowseForImage:
+            if (fileDialog_.chooseFile(window_.handle(), "Images", "png;jpg;jpeg"))
+                dialogAnswer_ = [this](const std::string& path) { if (session_) editor_.onImageChosen(path); };
+            break;
+        case editor::Request::Play: play(); break;
+        case editor::Request::Pause:
+            if (game_) playState_ = PlayState::Paused;
+            break;
+        case editor::Request::Step: stepsOnce_ = playState_ == PlayState::Paused; break;
+        case editor::Request::Stop: stopPlaying(); break;
         }
+    }
+
+    void createScript(const std::string& path) {
+        try {
+            library_->create(path);
+            openScript(path);
+        } catch (const std::runtime_error& error) {
+            log::error("{}", error.what());
+            editor_.showProblems("The script could not be created.", {error.what()});
+        }
+    }
+    void openScript(const std::string& path) {
+        const fs::path file = library_->fileOf(path);
+        if (const std::string error = present::openInDefaultProgram(file); !error.empty())
+            editor_.showProblems("No program could be started for this kind of file.", {error, "Open this file in a text editor of your choice: " + file.string()});
+    }
+
+    void importImage(const editor::ImageChoice& choice) {
+        const std::string name = fs::path(choice.path).filename().string();
+        std::string error;
+        try {
+            World& world = session_->world();
+            error = session_->history().perform(world, {"Add " + name, io::importImage(choice.path, world, choice.material, choice.side), 0, true});
+        } catch (const std::exception& failure) {
+            error = failure.what();
+        }
+        if (!error.empty()) editor_.showProblems("The image was not added.", {error});
     }
 
     void importVox(const std::string& path) {
@@ -501,7 +657,7 @@ private:
     void tryToOpen(const std::string& path, std::optional<bool> useRecovery = {}) {
         try {
             if (useRecovery || !askAboutRecovery(path)) setSession(openProject(path, useRecovery.value_or(false)));
-        } catch (const std::runtime_error& error) {
+        } catch (const std::exception& error) { // whatever is wrong with one project must not end the program
             reportOpenError(error.what());
         }
     }
@@ -594,6 +750,14 @@ private:
     std::function<void(const std::string&)> dialogAnswer_; // what to do with the path from the dialog
 #endif
     std::unique_ptr<Session> session_;
+    std::unique_ptr<ScriptLibrary> library_; // like renderer_
+    std::unique_ptr<Game> game_;             // exists unless playState_ is Edit
+    InputGate gate_; // between the user and the game
+    PlayState playState_ = PlayState::Edit;
+    bool stepsOnce_ = false;
+    std::chrono::steady_clock::time_point lastFrame_{};
+    std::deque<ConsoleLine> lastConsole_; // of the last game
+    uint64_t lastLines_ = 0, linesBefore_ = 0;
     std::unique_ptr<render::Renderer> renderer_; // exists exactly while a session does
     std::unique_ptr<GuiTest> guiTest_;
 

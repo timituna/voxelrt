@@ -30,6 +30,7 @@ public:
     const std::filesystem::path& folder() const { return folder_; } // empty: built-in
     const std::vector<std::string>& warnings() const { return project_.warnings; }
     int format() const { return project_.format; } // of the files that it was read from
+    int scriptApi() const { return project_.scriptApi; } // for which its scripts were written
 
     bool hasUnsavedChanges() const { return !folder_.empty() && history_.hasUnsavedChanges(); }
     void save(io::Storage& storage); // throws std::runtime_error; the previous save is then still there

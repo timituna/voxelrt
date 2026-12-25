@@ -1,0 +1,4 @@
+# What the editor makes by itself: help for writing scripts, and copies of unsaved work.
+.api/
+.luarc.json
+.recovery/

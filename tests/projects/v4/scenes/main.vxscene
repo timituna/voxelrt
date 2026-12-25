@@ -1,0 +1,273 @@
+{
+  "version": 4,
+  "entities": [
+    {
+      "id": "100c0170-0000-4000-8000-000000000001",
+      "components": {
+        "Name": {
+          "value": "Loose voxels"
+        }
+      }
+    },
+    {
+      "id": "5a3b1e00-0000-4000-8000-000000000014",
+      "components": {
+        "Name": {
+          "value": "Settings"
+        },
+        "Environment": {
+          "skyTop": [
+            0.20000000298023224,
+            0.4000000059604645,
+            0.800000011920929
+          ],
+          "skyBottom": [
+            0.699999988079071,
+            0.800000011920929,
+            0.800000011920929
+          ],
+          "ambient": 0.699999988079071
+        }
+      }
+    },
+    {
+      "id": "5a3b1e00-0000-4000-8000-000000000015",
+      "components": {
+        "Name": {
+          "value": "Camera"
+        },
+        "Transform": {
+          "position": [
+            0.0,
+            40.0,
+            60.0
+          ],
+          "rotation": [
+            -0.25881901383399963,
+            0.0,
+            0.0,
+            0.9659258127212524
+          ]
+        },
+        "Camera": {
+          "fovY": 0.8999999761581421,
+          "maxDistance": 500.0
+        },
+        "ActiveCamera": {},
+        "FollowCamera": {
+          "target": "5a3b1e00-0000-4000-8000-000000000017",
+          "distance": 25.0,
+          "height": 16.0,
+          "turnSpeed": 1.0,
+          "lowestAngle": -1.3962630033493042,
+          "highestAngle": 1.3962630033493042
+        }
+      }
+    },
+    {
+      "id": "5a3b1e00-0000-4000-8000-000000000016",
+      "components": {
+        "Name": {
+          "value": "Sun"
+        },
+        "Transform": {
+          "position": [
+            0.0,
+            50.0,
+            0.0
+          ],
+          "rotation": [
+            -0.5,
+            0.0,
+            0.0,
+            0.8660253882408142
+          ]
+        },
+        "SunLight": {
+          "color": [
+            1.0,
+            0.949999988079071,
+            0.8999999761581421
+          ],
+          "intensity": 2.5
+        }
+      }
+    },
+    {
+      "id": "5a3b1e00-0000-4000-8000-00000000001a",
+      "components": {
+        "Name": {
+          "value": "Lamp"
+        },
+        "Transform": {
+          "position": [
+            10.0,
+            9.0,
+            5.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "PointLight": {
+          "color": [
+            1.0,
+            0.699999988079071,
+            0.30000001192092896
+          ],
+          "intensity": 5.0,
+          "range": 45.0,
+          "important": false
+        }
+      }
+    },
+    {
+      "id": "5a3b1e00-0000-4000-8000-00000000001c",
+      "components": {
+        "Name": {
+          "value": "Sea"
+        },
+        "Transform": {
+          "position": [
+            -40.0,
+            2.0,
+            9.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "Water": {
+          "width": 300,
+          "length": 77,
+          "depth": 12,
+          "material": "5a3b1e00-0000-4000-8000-000000000003",
+          "wave1Height": 2.5,
+          "wave1Length": 90.0,
+          "wave1Speed": 11.0,
+          "wave1Direction": 0.5,
+          "wave2Height": 2.0,
+          "wave2Length": 47.0,
+          "wave2Speed": 10.0,
+          "wave2Direction": 1.1344640254974365,
+          "wave3Height": 1.0,
+          "wave3Length": 23.0,
+          "wave3Speed": 7.0,
+          "wave3Direction": 5.759586811065674,
+          "wave4Height": 1.0,
+          "wave4Length": 13.0,
+          "wave4Speed": 0.0,
+          "wave4Direction": -1.0
+        }
+      }
+    },
+    {
+      "id": "5a3b1e00-0000-4000-8000-00000000001d",
+      "components": {
+        "Name": {
+          "value": "Spray"
+        },
+        "Transform": {
+          "position": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "ParticleEmitter": {
+          "source": "Shore",
+          "boxSize": [
+            20.0,
+            20.0,
+            20.0
+          ],
+          "water": "5a3b1e00-0000-4000-8000-00000000001c",
+          "emitting": true,
+          "rate": 1.5,
+          "burst": 7,
+          "lifetime": 2.0,
+          "size": 1.0,
+          "speed": 40.0,
+          "direction": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "spread": 0.5,
+          "gravity": -0.25,
+          "startColor": [
+            0.5,
+            0.25,
+            1.0
+          ],
+          "endColor": [
+            0.6000000238418579,
+            0.6000000238418579,
+            0.6000000238418579
+          ],
+          "contact": "Stop"
+        }
+      }
+    },
+    {
+      "id": "5a3b1e00-0000-4000-8000-00000000001b",
+      "components": {
+        "Name": {
+          "value": "Linked box"
+        },
+        "Transform": {
+          "position": [
+            90.0,
+            0.0,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "GroupRef": {
+          "definition": "5a3b1e00-0000-4000-8000-00000000000a"
+        }
+      }
+    },
+    {
+      "id": "5a3b1e00-0000-4000-8000-000000000017",
+      "components": {
+        "Name": {
+          "value": "Group"
+        },
+        "Transform": {
+          "position": [
+            3.0,
+            0.0,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "GroupRef": {
+          "definition": "bf0d6824-fd84-8e9e-a6c3-e8144308c992"
+        }
+      }
+    }
+  ]
+}

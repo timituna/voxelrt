@@ -1,6 +1,7 @@
 #include "app/session.h"
 
 #include "app/scenes.h"
+#include "app/script_library.h"
 
 #include <format>
 #include <stdexcept>
@@ -68,7 +69,7 @@ std::unique_ptr<Session> Session::open(const fs::path& folder, bool useRecovery)
         return session;
     }
     session->project_ = io::loadProject(session->folder_ / kRecoveryFolder);
-    session->project_.saved.states.clear(); // that was about the copy: the next save writes everything
+    io::continueCopyIn(session->folder_, session->project_); // the next save goes there
     session->history_.markUnsaved();
     return session;
 }
@@ -77,6 +78,7 @@ void Session::save(io::Storage& storage) {
     if (folder_.empty()) throw std::runtime_error("a built-in scene cannot be saved");
     io::saveProject(folder_, world(), project_.name, project_.saved, storage);
     history_.markSaved();
+    writeScriptHelp(folder_);
     discardRecovery();
 }
 
@@ -111,7 +113,13 @@ void Session::autosave(io::Storage& storage, const std::optional<Edit>& unfinish
     if (unfinished)
         for (const Command& command : unfinished->commands)
             if (ApplyResult result = world().apply(command); result.ok) performed.inverses.push_back(std::move(result.inverse));
-    io::saveProject(folder_ / kRecoveryFolder, world(), project_.name, recovered_, storage);
+    const fs::path copy = folder_ / kRecoveryFolder;
+    if (recovered_.states.empty()) { // the first one of this session. What is there is from another one
+        std::error_code error;
+        if (io::isProjectFolder(copy)) recovered_ = io::savedFilesIn(copy);
+        else fs::remove_all(copy, error); // it was never finished
+    }
+    io::saveProject(copy, world(), project_.name, recovered_, storage);
     recoveredState_ = history_.state();
 }
 

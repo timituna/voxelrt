@@ -4,11 +4,13 @@
 #include "core/voxel_ops.h"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <format>
 #include <map>
 #include <set>
+#include <unordered_map>
 #include <utility>
 
 namespace vx::editor {
@@ -102,11 +104,24 @@ std::vector<AnyComponent> movedComponents(const World& world, Uuid entity, glm::
     return components;
 }
 
+// What is left of a group when its voxels and entries are taken out: its lights, scripts and so on. Empty: nothing.
+std::vector<AnyComponent> restOfGroup(const World& world, Uuid group) {
+    const GroupRef* ref = groupRefOf(world, group);
+    std::vector<AnyComponent> rest = snapshot(world.registry(), world.find(group));
+    if (const GroupDefinition* definition = world.assets().groups.get(ref->definition)) rest.insert(rest.end(), definition->components.begin(), definition->components.end());
+    std::erase_if(rest, [](const AnyComponent& component) { return isOnlyForGroups(component.index()) || component.index() == componentIndex<GroupRef>(); });
+    const bool hasAny = std::any_of(rest.begin(), rest.end(), [](const AnyComponent& component) {
+        return component.index() != componentIndex<Name>() && component.index() != componentIndex<Transform>();
+    });
+    return hasAny ? rest : std::vector<AnyComponent>{};
+}
+
 // Why this entity has to stay on the level of the scene; empty = it need not.
 std::string whyNotInGroup(const World& world, Uuid entity) {
     const Entity e = world.find(entity);
     if (world.registry().all_of<ActiveCamera>(e)) return "the active camera has to stay outside of groups. Make another camera active first, or leave this one out";
     if (world.registry().all_of<Environment>(e)) return "the scene settings belong to the scene and cannot be in a group";
+    if (world.registry().all_of<Water>(e)) return "water belongs to the scene and cannot be in a group";
     return {};
 }
 std::string whyNotInside(const World& world, Uuid entity, Uuid definition) { // of a group with this definition
@@ -187,7 +202,8 @@ struct Copier {
         if (isMissing(world, definition)) return definition;
         if (const auto known = copies.find(definition); known != copies.end()) return known->second;
         const GroupDefinition& original = *world.assets().groups.get(definition);
-        CreateDefinition created{generateUuid(), world.assets().groups.info(definition)->name, encodeVolume(original.voxels), original.children};
+        CreateDefinition created{generateUuid(), world.assets().groups.info(definition)->name, encodeVolume(original.voxels), original.children, false,
+                                 original.components, original.imageOffset};
         for (EntityRecord& child : created.children) // the inner ones have to exist first
             for (AnyComponent& component : child.components)
                 if (GroupRef* ref = std::get_if<GroupRef>(&component)) ref->definition = copy(ref->definition);
@@ -220,7 +236,8 @@ template <class Names> std::string unusedName(const Names& taken, const std::str
 EditVolume replaceMaterial(const VoxelVolume& volume, Uuid owner, MaterialNumber from, MaterialNumber to) {
     EditVolume edit{owner, {}};
     if (!volume.usage.contains(from)) return edit;
-    for (const auto& [coord, chunk] : volume.chunks) {
+    for (const auto& [coord, shared] : volume.chunks) {
+        const Chunk& chunk = *shared;
         Chunk changed = chunk;
         if (chunk.cells.empty()) {
             if (chunk.uniform != from) continue;
@@ -247,12 +264,38 @@ bool Selection::contains(Uuid entity) const {
     return std::find(entities.begin(), entities.end(), entity) != entities.end();
 }
 
+std::string whyClosed(const World& world, Uuid group) {
+    const GroupRef* ref = groupRefOf(world, group);
+    if (!ref) return "it is no group";
+    if (isMissing(world, ref->definition)) return "the file of " + quoted(nameOf(world, group)) + " is missing or damaged";
+    // Further away than any group whose voxels are in the world. Only an edited file can have that, and the numbers of
+    // cells would not be large enough.
+    if (glm::any(glm::greaterThan(glm::abs(gridOrigin(world.registry(), world.find(group))), kReach * 2)))
+        return quoted(nameOf(world, group)) + " is far outside of the world. Give it another position first";
+    return {};
+}
+
 std::optional<Level> levelOf(const World& world, Uuid group) {
     if (group.isNull()) return Level{.group = {}, .owner = {}, .voxels = &world.looseVoxels()};
-    const GroupRef* ref = groupRefOf(world, group);
-    const VoxelVolume* voxels = ref ? world.volume(ref->definition) : nullptr;
-    if (!voxels) return std::nullopt;
-    return Level{group, ref->definition, gridOrigin(world.registry(), world.find(group)), voxels};
+    if (!whyClosed(world, group).empty()) return std::nullopt;
+    const Uuid definition = groupRefOf(world, group)->definition;
+    return Level{group, definition, gridOrigin(world.registry(), world.find(group)), world.volume(definition), world.assets().groups.get(definition)->imageOffset};
+}
+
+namespace {
+// Loose voxels can only be in the world. Those of a group may stick out of it, if a file says so.
+bool isRoomFor(const Level& to, const std::optional<CellBox>& inWorld) {
+    return !to.group.isNull() || !inWorld || vx::contains({kWorldLo, kWorldHi}, *inWorld);
+}
+constexpr const char* kSticksOut = " reaches over the edge of the world. Move it inside first";
+} // namespace
+
+MaterialAsset withLayout(MaterialAsset material, TextureLayout layout) {
+    const MaterialAsset before = material;
+    material.layout = layout;
+    for (std::size_t i = 0; i < kSides; ++i)
+        if (imageSide(layout, Side(i)) == Side(i) && material.images[i].isNull()) material.images[i] = imageOn(before, Side(i));
+    return material;
 }
 
 std::vector<Uuid> membersOf(const World& world, const Level& level) {
@@ -379,21 +422,20 @@ EditVolume setCells(const World& world, Uuid owner, const CellSet& cells, Materi
 
 VoxelVolume copyOf(const VoxelVolume& volume, const CellSet& cells, glm::ivec3 offset) {
     if (offset == glm::ivec3(0)) { // chunk by chunk: a selection can be as large as a landscape
-        VoxelVolume copy;
+        ChunkMap copy;
         for (const auto& [coord, bits] : cells.chunks()) {
-            const auto source = volume.chunks.find(coord);
-            if (source == volume.chunks.end()) continue;
-            Chunk chunk = source->second;
+            const Chunk* source = chunkAt(volume, coord);
+            if (!source) continue;
+            Chunk chunk = *source;
             MaterialNumber* row = nullptr;
             for (std::size_t i = 0; i < bits.size(); ++i) {
                 if (bits[i] == ~0u) continue;
                 if (!row) row = writableCells(chunk);
                 for (uint32_t left = ~bits[i]; left != 0; left &= left - 1) row[i * gpu::kChunk + uint32_t(std::countr_zero(left))] = kAir;
             }
-            copy.chunks.emplace(coord, std::move(chunk));
+            copy.emplace_hint(copy.end(), coord, std::move(chunk));
         }
-        rebuildDerived(copy);
-        return copy;
+        return makeVolume(std::move(copy));
     }
     std::vector<VoxelRun> runs = runsIn(volume, cells);
     for (VoxelRun& run : runs) run = runAt(run.cell() + offset, run.material, run.length);
@@ -441,7 +483,7 @@ Plan renameEntity(const World& world, Uuid entity, const std::string& name) {
 
 Plan moveInTree(const World& world, std::span<const Uuid> entities, Uuid group, uint32_t index) {
     const std::optional<Level> to = levelOf(world, group);
-    if (!to) return impossible("the file of that group is missing or damaged");
+    if (!to) return impossible(whyClosed(world, group));
     const std::vector<Uuid> members = membersOf(world, *to);
     index = std::min(index, uint32_t(members.size()));
     std::set<Uuid> moved; // members that are taken out of the order first
@@ -496,7 +538,7 @@ Plan groupSelection(const World& world, const Level& level, const Selection& sel
 
     const glm::ivec3 origin = box ? bottomCentre(*box) - level.origin : glm::ivec3(0); // in the level
     const VoxelVolume voxels = copyOf(*level.voxels, selection.cells, -origin);
-    CreateDefinition definition{generateUuid(), unusedEntityName(world, "Group"), encodeVolume(voxels), {}};
+    CreateDefinition definition{generateUuid(), unusedEntityName(world, "Group"), encodeVolume(voxels), {}, false, {}, level.imageOffset + origin};
     VisibleVolume loose{{{}, {}, &voxels, level.origin + origin, 0}, {}};
     if (const std::optional<CellBox> bounds = solidBounds(voxels)) loose.box = bounds->movedBy(loose.origin);
     const uint32_t index = placeInOrder(world, members, selection, voxels.chunks.empty() ? nullptr : &loose);
@@ -518,7 +560,7 @@ Plan groupSelection(const World& world, const Level& level, const Selection& sel
 
 Plan addToGroup(const World& world, const Level& level, const Selection& selection, Uuid group) {
     const std::optional<Level> to = levelOf(world, group);
-    if (!to || !isGroup(world, group)) return impossible("the file of that group is missing or damaged");
+    if (!to || group.isNull()) return impossible(whyClosed(world, group));
     if (world.registry().all_of<Hidden>(world.find(group))) return impossible("that group is hidden. Show it first");
     const std::vector<Uuid> members = membersOf(world, level);
     std::vector<Uuid> selected = inOrder(members, selection);
@@ -556,6 +598,7 @@ Plan takeOut(const World& world, const Level& level, const Selection& selection)
     if (!to || (selected.empty() && selection.cells.empty())) return impossible("nothing is selected");
     if (!selection.cells.empty() && world.registry().all_of<Hidden>(world.find(to->voxelEntity()))) return impossible("the loose voxels are hidden. Show them first");
     const glm::ivec3 movement = level.origin - to->origin;
+    if (!selection.cells.empty() && !isRoomFor(*to, selection.cells.bounds()->movedBy(level.origin))) return impossible(quoted(nameOf(world, level.group)) + kSticksOut);
     Plan plan;
     if (!selection.cells.empty()) { // they were in front of the voxels around the group
         VolumeDraft draft(to->voxels);
@@ -583,17 +626,24 @@ Plan ungroup(const World& world, const Level& level, std::span<const Uuid> group
         const GroupRef* ref = groupRefOf(world, group);
         if (!ref) continue;
         const std::optional<Level> inside = levelOf(world, group);
-        if (!inside) return impossible("the file of " + quoted(nameOf(world, group)) + " is missing or damaged");
+        if (!inside) return impossible(whyClosed(world, group));
         if (world.registry().all_of<Hidden>(entity)) return impossible(quoted(nameOf(world, group)) + " is hidden. Show it first");
         if (!inside->voxels->chunks.empty() && world.registry().all_of<Hidden>(world.find(level.voxelEntity())))
             return impossible("the loose voxels are hidden. Show them first");
+        const std::optional<CellBox> box = solidBounds(*inside->voxels);
+        if (box && !isRoomFor(level, box->movedBy(inside->origin))) return impossible(quoted(nameOf(world, group)) + kSticksOut);
 
         const glm::ivec3 movement = inside->origin - level.origin;
         for (const VoxelRun& run : allRuns(*inside->voxels)) draft.set(runAt(run.cell() + movement, run.material, run.length));
-        if (const std::optional<CellBox> box = solidBounds(*inside->voxels)) plan.result.cells.add(solidCells(*inside->voxels, *box).movedBy(movement));
+        if (box) plan.result.cells.add(solidCells(*inside->voxels, *box).movedBy(movement));
         const EntityKey key = keyOf(world.registry(), entity);
         plan.commands.push_back(DestroyEntity{key.id, key.owner});
         order.erase(order.begin() + std::ptrdiff_t(i));
+        if (std::vector<AnyComponent> rest = restOfGroup(world, group); !rest.empty()) {
+            plan.commands.push_back(CreateEntity{key.id, std::move(rest), key.owner, uint32_t(i)});
+            plan.result.entities.push_back(group);
+            order.insert(order.begin() + std::ptrdiff_t(i++), group);
+        }
         for (const Uuid child : membersOf(world, *inside)) {
             // Copies, not moves: other linked copies keep their contents.
             const Uuid record = keyOf(world.registry(), world.find(child)).id;
@@ -664,26 +714,38 @@ std::size_t linkedCopies(const World& world, Uuid definition) {
     return count;
 }
 
-bool isShared(const World& world, Uuid group) {
+namespace {
+using Users = std::unordered_map<Uuid, std::vector<EntityKey>>; // from usersOfGroups(): it takes a moment, so only once for many groups
+
+bool isShared(const World& world, const Users& users, Uuid group) {
     const GroupRef* ref = groupRefOf(world, group);
     if (!ref || isMissing(world, ref->definition)) return false;
     const EntityKey self = keyOf(world.registry(), world.find(group));
     const std::set<Uuid> inside = definitionsIn(world, ref->definition);
-    for (const Uuid definition : inside) {
+    return std::any_of(inside.begin(), inside.end(), [&](Uuid definition) {
         const GroupDefinition* contents = world.assets().groups.get(definition);
         if (contents && contents->savedAsBlueprint) return true;
-        for (const EntityKey& user : groupsUsing(world, definition))
-            if (user != self && !inside.contains(user.owner)) return true;
-    }
-    return false;
+        const auto all = users.find(definition);
+        return all != users.end() && std::any_of(all->second.begin(), all->second.end(), [&](const EntityKey& user) { return user != self && !inside.contains(user.owner); });
+    });
+}
+} // namespace
+
+bool isAnyShared(const World& world, std::span<const Uuid> groups) {
+    const Users users = usersOfGroups(world);
+    return std::any_of(groups.begin(), groups.end(), [&](Uuid group) { return isShared(world, users, group); });
+}
+bool isShared(const World& world, Uuid group) {
+    return isAnyShared(world, std::array{group});
 }
 
 Plan makeIndependent(const World& world, std::span<const Uuid> groups) {
     Copier copier{world, {}, {}};
     std::vector<Command> changes;
     std::set<std::pair<Uuid, Uuid>> done; // several entities can show one record
+    const Users users = usersOfGroups(world);
     for (const Uuid group : groups) {
-        if (!isShared(world, group)) continue;
+        if (!isShared(world, users, group)) continue;
         const EntityKey key = keyOf(world.registry(), world.find(group));
         if (!done.insert({key.owner, key.id}).second) continue;
         changes.push_back(SetComponent{key.id, GroupRef{copier.copy(groupRefOf(world, group)->definition)}, key.owner});
@@ -776,6 +838,24 @@ Plan createMaterial(const World& world, const std::string& name, const MaterialA
 }
 } // namespace
 
+Plan newWater(const World& world) {
+    const char* const kName = "Water";
+    Water water;
+    Plan plan;
+    water.material = world.materialNamed(kName);
+    if (water.material.isNull()) {
+        plan = createMaterial(world, kName, {.albedo = {0.08f, 0.36f, 0.42f}, .roughness = 0.1f, .transmission = 0.85f, .tintDistance = 24.0f});
+        if (!plan.problem.empty()) return plan;
+        water.material = std::get<CreateMaterial>(plan.commands[0]).id;
+    }
+    Transform place;
+    if (const std::optional<CellBox> scene = boundsOfScene(world)) place.position = glm::vec3((scene->lo.x + scene->hi.x) / 2, std::min(scene->lo.y + 4, scene->hi.y), (scene->lo.z + scene->hi.z) / 2);
+    Plan entity = addEntity(world, {}, kName, {place, water});
+    plan.commands.push_back(std::move(entity.commands[0]));
+    plan.result = std::move(entity.result);
+    return plan;
+}
+
 Plan newMaterial(const World& world) {
     return createMaterial(world, "Material", {});
 }
@@ -815,6 +895,31 @@ Plan makeMaterialUnique(const World& world, Uuid owner, MaterialNumber material,
     if (edit.chunks.empty()) return impossible("none of these voxels has this material");
     plan.commands.push_back(std::move(edit));
     return plan;
+}
+
+AnyComponent firstValue(const World& world, Entity entity, std::size_t type) {
+    const entt::registry& registry = world.registry();
+    if (type == componentIndex<Character>()) {
+        Character character;
+        if (const std::optional<CellBox> box = boundsOf(world, idOf(registry, entity))) {
+            const glm::vec3 size(box->size());
+            character.width = std::clamp(std::max(size.x, size.z), 1.0f, 256.0f);
+            character.height = std::clamp(size.y, 1.0f, 256.0f);
+        }
+        return character;
+    }
+    if (type == componentIndex<FollowCamera>()) {
+        FollowCamera camera;
+        for (const SceneTree::Node& node : world.tree().nodes) {
+            const Character* const character = registry.try_get<Character>(node.entity);
+            if (!character || node.parent != SceneTree::kTopLevel) continue;
+            camera.target = idOf(registry, node.entity);
+            camera.height = std::round(character->height * 0.9f);
+            break;
+        }
+        return camera;
+    }
+    return defaultComponent(type);
 }
 
 } // namespace vx::editor

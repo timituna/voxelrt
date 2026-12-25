@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cctype>
 #include <format>
+#include <map>
 #include <string>
 
 namespace vx::editor {
@@ -27,15 +28,21 @@ void drawNotes(const PanelContext& c, Entity entity, std::size_t type) {
         if (sun != entity && sun != entt::null && !registry.any_of<Disabled, Hidden>(entity))
             warningText(std::format("Not used: a scene has one sun, and \"{}\" comes first. Hide that one to see this.", nameOf(registry, sun)).c_str());
     }
-    const bool needsPose = type == componentIndex<Camera>() || type == componentIndex<SunLight>() || type == componentIndex<PointLight>();
+    const bool needsPose = type == componentIndex<Camera>() || type == componentIndex<SunLight>() || type == componentIndex<PointLight>() ||
+                           type == componentIndex<SpotLight>() || type == componentIndex<Water>() || type == componentIndex<ParticleEmitter>();
     if (needsPose && !registry.all_of<Transform>(entity)) warningText("Has no effect without a Transform.");
+    if (type == componentIndex<Character>()) ImGui::TextDisabled("The box in the image is what bumps into things.\nA script makes it walk.");
+    if (const FollowCamera* follow = registry.try_get<FollowCamera>(entity); follow && type == componentIndex<FollowCamera>() && follow->target.isNull())
+        warningText("Without a target the camera stays where it is.");
 }
+
 
 // What a group contains is changed in the image, not here.
 void groupContents(const PanelContext& c, Uuid id, const GroupRef& ref) {
     const GroupDefinition* group = c.world.assets().groups.get(ref.definition);
     if (!group) return warningText("The file with the contents of this group is missing or damaged, so it is not shown.");
     drawVoxelInfo(c, group->voxels);
+    if (c.isPlaying()) return;
     if (const std::size_t inside = group->children.size(); inside > 0) ImGui::Text("%zu %s inside", inside, inside == 1 ? "entry" : "entries");
     else if (group->voxels.chunks.empty()) ImGui::TextDisabled("Empty. Open it and draw something.");
 
@@ -89,32 +96,120 @@ void sunDirection(const PanelContext& c, Entity entity, Uuid id, Transform& tran
     fields.changed = true;
 }
 
-void drawComponent(const PanelContext& c, Entity entity, Uuid id, const EntityKey& key, std::size_t type) {
+// Water stands on whole voxels, too.
+void waterPosition(Transform& transform, FieldEditor& fields) {
+    rowLabel("Position");
+    glm::ivec3 position(glm::round(transform.position));
+    const bool changed = ImGui::DragInt3("##position", &position.x, 0.1f, kWorldLo.x, kWorldHi.x);
+    ImGui::SetItemTooltip("The middle of the surface when it is calm");
+    if (!changed) return;
+    transform.position = glm::vec3(glm::clamp(position, kWorldLo, kWorldHi));
+    fields.changed = true;
+}
+
+bool chooseMaterial(const PanelContext& c, const char* label, Uuid& value) {
+    rowLabel(label);
+    const auto& materials = c.world.assets().materials;
+    const AssetInfo* const current = materials.info(materials.find(c.world.materialId(c.world.materialNumber(value))));
+    if (!ImGui::BeginCombo("##material", current->name.c_str())) return false;
+    bool changed = false;
+    materials.forEach([&](AssetHandle<MaterialAsset>, const AssetInfo& info, const MaterialAsset&) {
+        ImGui::PushID(int(info.number));
+        if (ImGui::Selectable(info.name.c_str(), &info == current) && info.id != value) {
+            value = info.id;
+            changed = true;
+        }
+        ImGui::PopID();
+    });
+    ImGui::EndCombo();
+    return changed;
+}
+
+void drawWater(const PanelContext& c, Water& water, FieldEditor& fields) {
+    static const std::map<std::string, std::string, std::less<>> kHelp{
+        {"width", "Along X, in voxels"}, {"length", "Along Z, in voxels"}, {"depth", "Down from the calm surface, in voxels"},
+        {"height", "From the lowest to the highest point, in voxels. 0: this wave does not exist"}};
+    static const std::map<std::string, std::string, std::less<>> kWaveHelp{
+        {"height", kHelp.at("height")}, {"length", "From one crest to the next, in voxels"}, {"speed", "In voxels per second"},
+        {"direction", "Where it goes, seen from above: 0° is towards -z, 90° towards +x"}};
+    fields.help = &kHelp;
+    fields("width", water.width, Range{1.0f, 2048.0f});
+    fields("length", water.length, Range{1.0f, 2048.0f});
+    fields("depth", water.depth, Range{1.0f, 1024.0f});
+    fields.changed |= chooseMaterial(c, "Material", water.material);
+    fields.help = &kWaveHelp;
+    for (std::size_t i = 0; i < kWaves; ++i) {
+        ImGui::PushID(int(i));
+        ImGui::SeparatorText(std::format("Wave {}", i + 1).c_str());
+        visit(water.waves[i], fields);
+        ImGui::PopID();
+    }
+    fields.help = nullptr;
+    if (c.isPlaying()) return;
+    ImGui::Separator();
+    ImGui::Checkbox("Preview waves", &c.state.previewWaves);
+    ImGui::SetItemTooltip("Lets the waves of all waters move while you edit. Otherwise they stand still.");
+}
+
+void drawEmitter(const PanelContext& c, ParticleEmitter& emitter, FieldEditor& fields) {
+    static const std::map<std::string, std::string, std::less<>> kHelp{
+        {"source", "Where they begin: at the object, anywhere in a box around it, or where waves meet the land"},
+        {"water", "The water whose waves count. None: all of them"},
+        {"emitting", "Whether new ones appear. Scripts can start and stop them"},
+        {"rate", "New ones per second. From the shore: for each place that a wave reaches"},
+        {"burst", "As many as this appear at once when it begins"},
+        {"lifetime", "In seconds"}, {"size", "In voxels"},
+        {"speed", "At the beginning, in voxels per second. From the shore, the speed of the rising water is added"},
+        {"direction", "As the object sees it"}, {"spread", "How far they stray from the direction"},
+        {"gravity", "1: they fall like everything else. 0: they do not. Below that they rise, like smoke"},
+        {"contact", "What happens when they meet voxels. What disappears also does so when it falls into water"}};
+    FieldEditor::Unavailable unavailable;
+    if (emitter.source != ParticleSource::Box) unavailable["boxSize"] = "Only if the source is a box";
+    if (emitter.source != ParticleSource::Shore) unavailable["water"] = "Only if the source is the shore";
+    else unavailable["burst"] = "The shore has no beginning: its particles come with the waves";
+    fields.help = &kHelp;
+    fields.unavailable = &unavailable;
+    visit(emitter, fields);
+    fields.unavailable = nullptr;
+    fields.help = nullptr;
+    if (!c.isPlaying()) ImGui::TextDisabled("They appear when the scene is played.");
+}
+
+void drawComponent(const PanelContext& c, Entity entity, Uuid id, std::size_t type) {
     const entt::registry& registry = c.world.registry();
+    const EntityKey key = keyOf(c.world, entity, type);
     std::optional<AnyComponent> component = getComponent(registry, entity, type);
     if (!component) return;
     const GroupRef* group = std::get_if<GroupRef>(&*component);
     const bool isHidden = type == componentIndex<Disabled>();
     const std::string title = group ? "Group" : isHidden ? "Hidden" : displayName(componentName(type));
     const bool belongsToGroup = group || (registry.all_of<GroupRef>(entity) && type == componentIndex<Transform>());
-    const bool removable = type != componentIndex<Name>() && type != componentIndex<ActiveCamera>() && !belongsToGroup;
+    const bool removable = type != componentIndex<Name>() && type != componentIndex<ActiveCamera>() && !belongsToGroup && (!c.isPlaying() || isHidden);
     ImGui::PushID(static_cast<int>(type));
     bool keep = true;
     const bool open = ImGui::CollapsingHeader(title.c_str(), removable ? &keep : nullptr, ImGuiTreeNodeFlags_DefaultOpen);
     if (open) {
         FieldEditor visitor(id, c.state.euler);
+        if (c.isPlaying()) visitor.held = &c.state.held;
+        visitor.object = [&](const char* name, Uuid& value) { return drawObjectChoice(c, entity, name, value); };
         Transform* transform = std::get_if<Transform>(&*component);
         if (transform && registry.all_of<SunLight>(entity)) sunDirection(c, entity, id, *transform, visitor);
-        else if (transform && registry.all_of<GroupRef>(entity)) groupPosition(c, entity, id, *transform, visitor);
+        else if (transform && registry.all_of<Water>(entity) && !c.isPlaying()) waterPosition(*transform, visitor);
+        else if (Water* water = std::get_if<Water>(&*component)) drawWater(c, *water, visitor);
+        else if (ParticleEmitter* emitter = std::get_if<ParticleEmitter>(&*component)) drawEmitter(c, *emitter, visitor);
+        else if (transform && registry.all_of<GroupRef>(entity) && !c.isPlaying()) groupPosition(c, entity, id, *transform, visitor);
         else if (group) groupContents(c, id, *group);
+        else if (Scripts* scripts = std::get_if<Scripts>(&*component)) visitor.changed |= drawScripts(c, entity, *scripts);
         else std::visit([&](auto& value) { visit(value, visitor); }, *component);
         if (visitor.changed) {
             const Name* name = std::get_if<Name>(&*component);
             // Renaming a group also renames what it is a copy of, if it is the only one.
-            if (!name) c.change("Change " + lowerFirst(title), {SetComponent{key.id, *component, key.owner}});
+            if (!name || c.isPlaying()) c.change("Change " + lowerFirst(title), {SetComponent{key.id, *component, key.owner}});
             else if (!name->value.empty()) c.change("Rename", renameEntity(c.world, id, name->value).commands);
         }
         drawNotes(c, entity, type);
+        if (const GroupRef* ref = registry.try_get<GroupRef>(entity); ref && !c.isPlaying() && belongsToContents(type))
+            if (const std::size_t copies = linkedCopies(c.world, ref->definition); copies > 1) ImGui::TextDisabled("The same for all %zu linked copies.", copies);
         if (type == componentIndex<ActiveCamera>()) ImGui::TextDisabled("The scene is seen through this camera.");
         if (isHidden) ImGui::TextDisabled("Not shown, and neither is anything in it.");
         ImGui::Spacing();
@@ -123,15 +218,23 @@ void drawComponent(const PanelContext& c, Entity entity, Uuid id, const EntityKe
     ImGui::PopID();
 }
 
-void drawAddComponentMenu(const PanelContext& c, Entity entity, const EntityKey& key) {
+void drawAddComponentMenu(const PanelContext& c, Entity entity) {
     if (ImGui::Button("Add component", ImVec2(-FLT_MIN, 0.0f))) ImGui::OpenPopup("add component");
     if (!ImGui::BeginPopup("add component")) return;
     for (std::size_t type = 0; type < kComponentTypeCount; ++type) {
         if (hasComponent(c.world.registry(), entity, type) || type == componentIndex<GroupRef>()) continue; // groups are made of a selection
-        const bool onlyInScene = type == componentIndex<ActiveCamera>() || type == componentIndex<Environment>();
-        if (onlyInScene && !key.owner.isNull()) continue;
+        const EntityKey key = keyOf(c.world, entity, type);
+        const bool onlyInScene = type == componentIndex<ActiveCamera>() || type == componentIndex<Environment>() || type == componentIndex<Water>();
+        if ((onlyInScene && !key.owner.isNull()) || !isUseful(type, c.world.registry().all_of<GroupRef>(entity), c.world.registry().all_of<Camera>(entity))) continue;
         const std::string name = displayName(componentName(type));
-        if (ImGui::MenuItem(name.c_str())) c.act("Add " + lowerFirst(name), {SetComponent{key.id, defaultComponent(type), key.owner}});
+        if (type == componentIndex<Scripts>()) {
+            if (ImGui::BeginMenu("Script")) {
+                drawScriptMenu(c, idOf(c.world.registry(), entity));
+                ImGui::EndMenu();
+            }
+            continue;
+        }
+        if (ImGui::MenuItem(name.c_str())) c.act("Add " + lowerFirst(name), {SetComponent{key.id, firstValue(c.world, entity, type), key.owner}});
     }
     ImGui::EndPopup();
 }
@@ -141,8 +244,8 @@ void drawEntity(const PanelContext& c, Uuid id) {
     if (entity == entt::null) return;
     const EntityKey key = keyOf(c.world.registry(), entity);
     ImGui::PushID(static_cast<int>(entt::to_integral(entity)));
-    for (std::size_t type = 0; type < kComponentTypeCount; ++type) drawComponent(c, entity, id, key, type);
-    drawAddComponentMenu(c, entity, key);
+    for (std::size_t type = 0; type < kComponentTypeCount; ++type) drawComponent(c, entity, id, type);
+    if (!c.isPlaying()) drawAddComponentMenu(c, entity);
     ImGui::TextDisabled("%s", toString(key.id).c_str());
     ImGui::PopID();
 }
@@ -158,14 +261,14 @@ void drawSeveral(const PanelContext& c) {
         ImGui::PopID();
     }
     if (entities.size() > kMostShown) ImGui::TextDisabled("and %zu more", entities.size() - kMostShown);
-    const bool anyShared = std::any_of(entities.begin(), entities.end(), [&](Uuid id) { return isGroup(c.world, id) && isShared(c.world, id); });
-    if (anyShared && ImGui::Button("Make independent", {-FLT_MIN, 0})) makeSelectedIndependent(c);
+    if (isAnyShared(c.world, entities) && ImGui::Button("Make independent", {-FLT_MIN, 0})) makeSelectedIndependent(c);
 }
 
 } // namespace
 
 void drawInspectorPanel(const PanelContext& c) {
     if (ImGui::Begin(kInspectorWindow)) {
+        drawPlayNotice(c);
         const Selection selection = c.state.selection; // a click in here may change it
         if (!selection.cells.empty()) drawVoxelSelection(c);
         if (selection.entities.size() == 1) drawEntity(c, selection.entities[0]);

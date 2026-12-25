@@ -272,17 +272,16 @@ VoxelVolume rotated(const ogt_vox_model& source, const Rotation& rotation) {
     const glm::ivec3 center = size / 2;
     // A cell reaches from its corner to the next one; in our space, the lower of the two is the corner.
     const glm::ivec3 first = glm::min(rotation * (-center), rotation * (1 - center));
-    VoxelVolume volume;
+    ChunkMap chunks;
     std::size_t i = 0;
     for (int z = 0; z < size.z; ++z)
         for (int y = 0; y < size.y; ++y)
             for (int x = 0; x < size.x; ++x, ++i) {
                 if (source.voxel_data[i] == 0) continue;
                 const glm::ivec3 cell = first + rotation * glm::ivec3(x, y, z);
-                writableCells(volume.chunks[chunkOf(cell)])[indexInChunk(cell)] = source.voxel_data[i];
+                writableCells(chunks[chunkOf(cell)])[indexInChunk(cell)] = source.voxel_data[i];
             }
-    rebuildDerived(volume);
-    return volume;
+    return makeVolume(std::move(chunks));
 }
 
 float linear(uint8_t srgb) {

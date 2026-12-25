@@ -1,9 +1,11 @@
 // Projects on disk (design v2 8): nothing is lost, damage is survived, a failed save hurts nothing.
+#include "images.h"
 #include "world_state.h"
 
 #include "app/scenes.h"
 #include "app/session.h"
 #include "io/files.h"
+#include "io/image_io.h"
 #include "io/project_file.h"
 #include "io/recent_projects.h"
 #include "temp_dir.h"
@@ -41,12 +43,25 @@ void replaceIn(const fs::path& file, const std::string& from, const std::string&
     CHECK_MSG(at != std::string::npos, "{} not in {}", from, file.string());
     writeText(file, text.replace(at, from.size(), to));
 }
+// Like a merge that dropped some lines: without the entries of a list that contain this text. They have no lists of
+// objects in them.
+std::string withoutEntry(std::string text, const std::string& part) {
+    for (std::size_t at; (at = text.find(part)) != std::string::npos;) {
+        const std::size_t from = text.rfind('{', at), end = text.find('}', at) + 1;
+        const std::size_t comma = text.find_first_not_of(" \n", end), before = text.find_last_not_of(" \n", from - 1);
+        if (text[comma] == ',') text.erase(from, comma + 1 - from);
+        else if (text[before] == ',') text.erase(before, end - before);
+        else text.erase(from, end - from);
+    }
+    return text;
+}
 
 // What a file keeps of a World: definitions that nothing uses are left out (design v2.5 8).
 WorldState savedStateOf(const World& world) {
     WorldState state = capture(world);
     const std::vector<Uuid> used = definitionsInUse(world);
     std::erase_if(state.definitions, [&](const auto& entry) { return !std::binary_search(used.begin(), used.end(), entry.first); });
+    std::erase_if(state.images, [&](const auto& entry) { return !isImageUsed(world, entry.first); });
     return state;
 }
 uint64_t voxelsShown(World& world) {
@@ -116,6 +131,7 @@ VX_TEST("project.save_and_load_keep_everything") {
     CHECK(loaded.name == "My \"project\"");
     CHECK(capture(*loaded.world) == savedStateOf(world));
     CHECK(definitionsInUse(world).size() > 3 && world.assets().groups.count() > definitionsInUse(world).size());
+    CHECK(!capture(*loaded.world).images.empty());
 
     // Saving what was loaded writes the same files.
     const auto before = filesIn(dir.path() / "p");
@@ -144,7 +160,7 @@ VX_TEST("project.saving_writes_only_changed_files") {
         CHECK(storage.files.erase(top + "project.vxproj") == 1); // always, and last
         return storage.files;
     };
-    CHECK(save().size() == 4 * 2 + 3); // four groups, the materials, the loose voxels and the scene
+    CHECK(save().size() == 4 * 2 + 4); // four groups, the materials, the keys, the loose voxels and the scene
     CHECK(save().empty());
     const Uuid tree = definitionNamed(world, "Tree");
     const std::string json = "groups/" + toString(tree) + ".json", voxels = "groups/" + toString(tree) + ".vxm";
@@ -226,7 +242,7 @@ VX_TEST("project.damaged_files_never_crash") {
         io::saveProject(folder, world, "p", saved, storage);
     }
     const auto good = filesIn(folder);
-    CHECK(good.size() == 6);
+    CHECK(good.size() == 7);
     std::mt19937 rng(17);
     int opened = 0, refused = 0;
     for (const auto& [name, bytes] : good) {
@@ -301,6 +317,40 @@ VX_TEST("project.small_damage_costs_only_itself") {
 }
 
 // What a damaged file does not say any more may be what kept another group in the project.
+VX_TEST("project.damaged_keys_become_the_default_ones") {
+    const TempDir dir;
+    World world;
+    const InputMap map{{"fire", ActionType::Button, {Key::MouseLeft}}, {"steer", ActionType::TwoDirections, {Key::Up, Key::Left, Key::Down, Key::Right}, true}};
+    mustApply(world, SetInputMap{map});
+    io::SavedFiles saved;
+    io::Storage storage;
+    io::saveProject(dir.path(), world, "Keys", saved, storage);
+    const fs::path file = dir.path() / "input.json";
+    const std::string text = readText(file);
+    CHECK(io::loadProject(dir.path()).world->input() == map);
+    const auto loadedWith = [&](std::string_view from, std::string_view to, std::size_t warnings) {
+        std::string changed = text;
+        CHECK(changed.find(from) != std::string::npos);
+        changed.replace(changed.find(from), from.size(), to);
+        writeText(file, changed);
+        const io::LoadedProject project = io::loadProject(dir.path());
+        CHECK_MSG(project.warnings.size() == warnings, "{} warnings", project.warnings.size());
+        return project.world->input();
+    };
+    CHECK(loadedWith("{", "[", 2) == defaultInput()); // the second one says that the file is kept
+    CHECK(loadedWith("\"directions\"", "\"pedals\"", 2) == defaultInput());
+    CHECK(loadedWith("\"steer\"", "\"fire\"", 2) == defaultInput()); // twice
+    InputMap changed = map;
+    changed[1].keys[1] = Key::None;
+    CHECK(loadedWith("\"Left\"", "\"Levt\"", 2) == changed); // the others keep their places
+    const std::string damaged = readText(file);
+    io::LoadedProject project = io::loadProject(dir.path());
+    io::saveProject(dir.path(), *project.world, "Keys", project.saved, storage);
+    CHECK(readText(dir.path() / "input.json.damaged") == damaged && io::loadProject(dir.path()).warnings.empty());
+    fs::remove(file);
+    CHECK(io::loadProject(dir.path()).world->input() == defaultInput());
+}
+
 VX_TEST("project.damage_never_deletes_other_groups") {
     const TempDir dir;
     io::Storage storage;
@@ -384,7 +434,7 @@ VX_TEST("project.damaged_loose_voxels") {
 
     storage.write(file, std::span(bytes).first(60)); // damaged: saving keeps it under another name
     auto damaged = app::Session::open(session->folder());
-    CHECK(damaged->warnings().size() == 1 && damaged->world().looseVoxels().chunks.empty());
+    CHECK(damaged->warnings().size() == 2 && damaged->warnings()[1].find("scenes/main.vxm.") != std::string::npos && damaged->world().looseVoxels().chunks.empty());
     CHECK(!fs::exists(kept));
     damaged->save(storage);
     CHECK(io::readFile(kept).size() == 60 && app::Session::open(session->folder())->warnings().empty());
@@ -396,6 +446,13 @@ VX_TEST("project.damaged_loose_voxels") {
     damaged->autosave(storage);
     app::Session::open(session->folder(), true)->save(storage);
     CHECK(fs::exists(kept) && io::readFile(kept).size() == 60 && app::Session::open(session->folder())->warnings().empty());
+
+    storage.write(file, std::span(bytes).first(70)); // damaged once more: the first one is not overwritten
+    app::Session::open(session->folder())->save(storage);
+    CHECK(io::readFile(kept).size() == 60 && io::readFile(fs::path(kept).concat(" 2")).size() == 70);
+    storage.write(file, std::span(bytes).first(70)); // the same again: it is there already
+    app::Session::open(session->folder())->save(storage);
+    CHECK(!fs::exists(fs::path(kept).concat(" 3")));
 
     fs::remove(file); // gone: start again without loose voxels
     damaged = app::Session::open(session->folder());
@@ -423,8 +480,49 @@ VX_TEST("project.groups_that_contain_themselves") { // design v2.5 8: loading ch
                           toString(generateUuid()), toString(a)));
     const io::LoadedProject project = io::loadProject(dir.path());
     CHECK(!project.warnings.empty() && project.warnings[0].find("copy of itself") != std::string::npos);
-    CHECK(project.warnings.size() <= 2); // depending on where the circle was cut, nothing uses one of them any more
+    CHECK(project.warnings.size() <= 3); // depending on where the circle was cut, nothing uses one of them any more
     CHECK(capture(*project.world).entities == capture(world).entities && project.world->assets().groups.count() == 3);
+}
+
+// Files that describe thousands of groups in each other ended 0.5.0: much of the program follows them recursively.
+VX_TEST("project.groups_that_are_very_deep_in_each_other") {
+    const TempDir dir;
+    World world;
+    app::buildNewProject(world, 0.1f);
+    io::SavedFiles saved;
+    io::Storage storage;
+    io::saveProject(dir.path(), world, "p", saved, storage);
+    constexpr int kDeep = 1200;
+    const auto id = [](int n) { return toString(Uuid{0x1111111111114111ull, 0x8000000000000000ull + uint64_t(n)}); };
+    const auto entity = [&](int n) {
+        return std::format(R"({{"id": "{}", "components": {{"Name": {{"value": "Level {}"}}, "Transform": {{"position": [1, 0, 0]}}, "GroupRef": {{"definition": "{}"}}}}}})", id(n + kDeep), n, id(n));
+    };
+    const std::vector<std::byte> voxels = *encodeVolume(solidBox({2, 2, 2}));
+    std::string list;
+    for (int i = 0; i < kDeep; ++i) {
+        writeText(dir.path() / "groups" / (id(i) + ".json"),
+                  std::format(R"({{"version": 4, "name": "Level {}", "children": [{}]}})", i, i + 1 < kDeep ? entity(i + 1) : ""));
+        storage.write(dir.path() / "groups" / (id(i) + ".vxm"), voxels);
+        list += std::format(R"({}{{"id": "{}", "name": "Level {}"}})", i ? ", " : "", id(i), i);
+    }
+    const std::string project = readText(dir.path() / "project.vxproj");
+    const std::size_t at = project.find("\"groups\": []");
+    CHECK(at != std::string::npos);
+    writeText(dir.path() / "project.vxproj", std::string(project).replace(at, 12, "\"groups\": [" + list + "]"));
+    replaceIn(dir.path() / "scenes/main.vxscene", "\"entities\": [", "\"entities\": [" + entity(0) + ", ");
+
+    io::LoadedProject loaded = io::loadProject(dir.path());
+    CHECK(!loaded.warnings.empty() && loaded.warnings[0].find("256 deep") != std::string::npos);
+    CHECK(loaded.world->assets().groups.count() == kDeep); // all are there, only not all in each other
+    uint32_t deepest = 0;
+    for (const SceneTree::Node& node : loaded.world->tree().nodes) deepest = std::max(deepest, node.depth + 1);
+    CHECK_MSG(deepest <= kMostLevels && deepest > 0, "{}", deepest);
+    const auto deep = io::readFile(dir.path() / "groups" / (id(255) + ".json"));
+    io::saveProject(dir.path(), *loaded.world, "p", loaded.saved, storage);
+    CHECK(io::loadProject(dir.path()).warnings.empty());
+    std::size_t kept = 0;
+    for (const auto& [name, bytes] : filesIn(dir.path() / "groups")) kept += name.ends_with(".json.damaged");
+    CHECK_MSG(kept >= kDeep / kMostLevels, "{}", kept);
 }
 
 VX_TEST("project.unknown_material_numbers") {
@@ -443,8 +541,214 @@ VX_TEST("project.unknown_material_numbers") {
 
     replaceIn(dir.path() / "materials.json", "\"number\": -1", "\"number\": 40000");
     const io::LoadedProject other = io::loadProject(dir.path());
-    CHECK(other.warnings.size() == 1 && other.warnings[0].find("unknown materials") != std::string::npos);
-    CHECK(cellAt(other.world->looseVoxels(), {0, 0, 0}) == kDefaultNumber);
+    CHECK(other.warnings.size() == 1 && other.warnings[0].find(std::format("material number {}", red)) != std::string::npos);
+    CHECK(cellAt(other.world->looseVoxels(), {0, 0, 0}) == red && other.world->assets().materials.count() == 4);
+}
+
+// In 0.5.0, voxels whose material was not in the list became Default for good with the next save, and an image that only
+// such a material had was deleted.
+VX_TEST("project.a_material_that_disappears_can_come_back") {
+    const TempDir dir;
+    World world;
+    const Uuid image = generateUuid();
+    mustApply(world, CreateImage{image, "bricks.jpg", io::imageFrom(jpegFile())});
+    MaterialAsset look;
+    look.albedo = {0.8f, 0.1f, 0.1f};
+    look.images.fill(image);
+    const MaterialNumber bricks = addMaterial(world, "Bricks", look), blue = addMaterial(world, "Blue");
+    setVoxels(world, {}, {runAt({0, 0, 0}, bricks, 10), runAt({0, 1, 0}, blue, 10)});
+    addGroup(world, addDefinition(world, solidBox({4, 4, 4}, bricks), "Wall"));
+    io::SavedFiles saved;
+    io::Storage storage;
+    io::saveProject(dir.path(), world, "p", saved, storage);
+    const WorldState whole = capture(world);
+    const std::string materials = readText(dir.path() / "materials.json"), project = readText(dir.path() / "project.vxproj");
+    const fs::path picture = dir.path() / "textures" / (toString(image) + ".jpg");
+    CHECK(fs::exists(picture));
+
+    writeText(dir.path() / "materials.json", withoutEntry(materials, "\"Bricks\""));
+    io::LoadedProject damaged = io::loadProject(dir.path());
+    const auto mentions = [&](const std::string& text) {
+        return std::count_if(damaged.warnings.begin(), damaged.warnings.end(), [&](const std::string& w) { return w.find(text) != std::string::npos; });
+    };
+    const std::string placeholder = std::format("Missing material {}", bricks);
+    CHECK(damaged.warnings.size() == 2 && mentions(placeholder) == 1 && mentions("bricks.jpg") == 1);
+    CHECK(cellAt(damaged.world->looseVoxels(), {0, 0, 0}) == bricks && cellAt(damaged.world->looseVoxels(), {0, 1, 0}) == blue);
+    CHECK(damaged.world->assets().materials.info(damaged.world->materialId(bricks))->name == placeholder);
+    for (int i = 0; i < 2; ++i) { // also after the project was opened without a problem in between
+        io::saveProject(dir.path(), *damaged.world, "p", damaged.saved, storage);
+        damaged = io::loadProject(dir.path());
+        CHECK(damaged.warnings.empty() && fs::exists(picture));
+    }
+
+    // With the file as it was, everything is: no matter whether the list of images comes back, too.
+    writeText(dir.path() / "materials.json", materials);
+    CHECK(capture(*io::loadProject(dir.path()).world).materials == whole.materials && capture(*io::loadProject(dir.path()).world).looseVoxels == whole.looseVoxels);
+    writeText(dir.path() / "project.vxproj", project);
+    const io::LoadedProject repaired = io::loadProject(dir.path());
+    CHECK(repaired.warnings.empty() && capture(*repaired.world) == whole);
+}
+
+// In 0.5.0 there was no warning, and the next save deleted the group's files.
+VX_TEST("project.a_group_that_is_not_listed_is_found") {
+    const TempDir dir;
+    io::Storage storage;
+    auto session = app::Session::create(dir.path(), "p", 0.1f, storage);
+    const fs::path folder = session->folder(), file = folder / "project.vxproj";
+    const Uuid wheel = addDefinition(session->world(), solidBox({2, 2, 2}), "Wheel"), cart = addDefinition(session->world(), solidBox({5, 2, 5}), "Cart");
+    addGroup(session->world(), wheel, {1, 0, 0}, cart);
+    mustApply(session->world(), SaveBlueprint{cart, true});
+    session->save(storage);
+    const auto files = filesIn(folder);
+    const WorldState whole = capture(session->world());
+    const auto forget = [&] { writeText(file, withoutEntry(withoutEntry(readText(file), "\"Cart\""), "\"Wheel\"")); };
+    forget();
+    session = app::Session::open(folder);
+    CHECK(session->warnings().size() == 1 && session->warnings()[0].find("Cart") != std::string::npos && capture(session->world()) == whole);
+    session->save(storage);
+    CHECK(filesIn(folder) == files && app::Session::open(folder)->warnings().empty());
+
+    // The user can still delete it.
+    forget();
+    session = app::Session::open(folder);
+    CHECK(session->history().perform(session->world(), {"Delete", {SaveBlueprint{cart, false}}, 0, true}).empty());
+    session->save(storage);
+    CHECK(filesIn(folder / "groups").empty() && app::Session::open(folder)->warnings().empty());
+
+    // What came into the folder while the project was open is not deleted either.
+    for (const auto& [name, bytes] : files)
+        if (name.starts_with("groups/")) storage.write(folder / name, bytes);
+    session->save(storage);
+    CHECK(filesIn(folder / "groups").size() == 4 && app::Session::open(folder)->world().assets().groups.get(cart));
+}
+
+// The list of scripts lost a line. In 0.5.1 opening it ended the program if a group had the script.
+VX_TEST("project.a_script_that_is_not_listed_is_kept") {
+    const TempDir dir;
+    io::Storage storage;
+    auto session = app::Session::create(dir.path(), "p", 0.1f, storage);
+    const fs::path folder = session->folder();
+    World& world = session->world();
+    const Uuid door = addDefinition(world, solidBox({2, 2, 2}), "Door"), script = generateUuid(), second = generateUuid();
+    addGroup(world, door, {1, 0, 0});
+    const Uuid lamp = addEntity(world, "Lamp", {Transform{}, PointLight{}});
+    mustApply(world, CreateScript{script, "door.lua"});
+    mustApply(world, CreateScript{second, "lamp.lua"});
+    mustApply(world, SetComponent{door, Scripts{{{script, {{"speed", 5.0}}}}}, door});
+    mustApply(world, SetComponent{lamp, Scripts{{{second, {}}}}});
+    session->save(storage);
+    writeText(folder / "project.vxproj", withoutEntry(withoutEntry(readText(folder / "project.vxproj"), "\"door.lua\""), "\"lamp.lua\""));
+    session = app::Session::open(folder);
+    CHECK(session->warnings().size() == 2);
+    CHECK(session->warnings()[0].find("\"Door\"") != std::string::npos && session->warnings()[1].find("\"Lamp\"") != std::string::npos);
+    const Scripts* const scripts = componentOf<Scripts>(session->world().assets().groups.get(door)->components);
+    CHECK(scripts && scripts->list.size() == 1 && scripts->list[0].script == script);
+    const std::vector<ScriptProperty>& properties = scripts->list[0].properties;
+    CHECK(properties.size() == 1 && properties[0].name == "speed" && properties[0].value == PropertyValue(5.0));
+    session->save(storage);
+    CHECK(app::Session::open(folder)->warnings().empty());
+}
+
+// Neither the project nor its automatic copy lists a group: the user has not deleted it, and does not know about it.
+VX_TEST("project.recovery_keeps_groups_that_are_not_listed") {
+    const TempDir dir;
+    io::Storage storage;
+    auto session = app::Session::create(dir.path(), "p", 0.1f, storage);
+    const fs::path folder = session->folder(), file = folder / "project.vxproj";
+    const std::string without = readText(file);
+    const Uuid wheel = addDefinition(session->world(), solidBox({2, 2, 2}), "Wheel"), cart = addDefinition(session->world(), solidBox({5, 2, 5}), "Cart");
+    const Uuid old = addDefinition(session->world(), solidBox({3, 3, 3}), "Old");
+    addGroup(session->world(), wheel, {1, 0, 0}, cart);
+    mustApply(session->world(), SaveBlueprint{cart, true});
+    mustApply(session->world(), SaveBlueprint{old, true});
+    session->save(storage);
+    const auto files = filesIn(folder / "groups");
+    // The copy of a session that did not know Cart and Wheel, and in which Old was deleted.
+    mustApply(session->world(), SaveBlueprint{cart, false});
+    mustApply(session->world(), SaveBlueprint{old, false});
+    session->autosave(storage);
+    writeText(file, withoutEntry(withoutEntry(readText(file), "\"Cart\""), "\"Wheel\""));
+
+    session = app::Session::open(folder, true);
+    CHECK(session->warnings().size() == 2);
+    for (const char* const name : {"\"Cart\"", "\"Wheel\""})
+        CHECK(std::any_of(session->warnings().begin(), session->warnings().end(), [&](const std::string& warning) { return warning.find(name) != std::string::npos; }));
+    session->save(storage);
+    const auto left = filesIn(folder / "groups");
+    CHECK(left.size() == 4);
+    for (const auto& [name, bytes] : left) CHECK(files.at(name) == bytes && !name.starts_with(toString(old)));
+    session = app::Session::open(folder);
+    CHECK(session->warnings().size() == 1 && session->warnings()[0].find("Cart") != std::string::npos);
+    CHECK(session->world().assets().groups.get(cart) && session->world().assets().groups.get(wheel));
+}
+
+// Groups and loose voxels that are too many only together: in 0.5.0 the file of the latter was overwritten, although
+// the program said that it would keep it.
+VX_TEST("project.too_many_voxels_together") {
+    const TempDir dir;
+    World world;
+    const Uuid group = addDefinition(world, solidBox({70, 3, 3}), "Beam"); // 3 chunks
+    addGroup(world, group);
+    setVoxels(world, {}, {runAt({0, 0, 0}, 1, 5), runAt({40, 0, 0}, 1, 5), runAt({80, 0, 0}, 1, 5)});
+    io::SavedFiles saved;
+    io::Storage storage;
+    io::saveProject(dir.path(), world, "p", saved, storage);
+    const fs::path file = dir.path() / "scenes/main.vxm";
+    const std::vector<std::byte> bytes = io::readFile(file);
+    CHECK(io::loadProject(dir.path(), 6).warnings.empty());
+    io::LoadedProject project = io::loadProject(dir.path(), 5);
+    CHECK(project.warnings.size() == 2 && project.world->looseVoxels().chunks.empty() && project.world->volume(group));
+    io::saveProject(dir.path(), *project.world, "p", project.saved, storage);
+    CHECK(io::readFile(fs::path(file).concat(".damaged")) == bytes && io::readFile(file) != bytes);
+}
+
+// What the program cannot use is still in a copy of the file, whatever it was.
+VX_TEST("project.what_is_left_out_is_kept_in_a_copy") {
+    const TempDir dir;
+    io::Storage storage;
+    auto session = app::Session::create(dir.path(), "p", 0.1f, storage);
+    const fs::path folder = session->folder();
+    const Uuid box = addDefinition(session->world(), solidBox({3, 3, 3}), "Box", {{generateUuid(), {Name{"Lamp"}, Transform{}, PointLight{}}}});
+    addGroup(session->world(), box);
+    session->save(storage);
+    const auto good = filesIn(folder);
+    const std::string group = "groups/" + toString(box) + ".json";
+    const std::vector<std::tuple<std::string, std::string, std::string>> damages{
+        {"scenes/main.vxscene", "\"SunLight\"", "\"FutureLight\""}, {group, "\"PointLight\"", "\"FutureLight\""},
+        {"materials.json", "\"roughness\": ", "\"roughness\": \"very\", \"was\": "}, {"project.vxproj", "\"gravity\": ", "\"gravity\": \"low\", \"was\": "}};
+    for (const auto& [file, from, to] : damages) {
+        replaceIn(folder / file, from, to);
+        const std::vector<std::byte> bytes = io::readFile(folder / file);
+        session = app::Session::open(folder);
+        CHECK_MSG(session->warnings().size() == 2 && session->warnings()[1].find(file) != std::string::npos, "{}", file);
+        for (int allowed = 0;; ++allowed) { // also if the disk is full, or the computer goes off
+            FailingStorage failing(allowed);
+            try {
+                session->save(failing);
+                break;
+            } catch (const std::runtime_error&) {
+                const auto now = filesIn(folder);
+                CHECK_MSG(now.at(file) == bytes || now.at(file + ".damaged") == bytes, "{} after {} steps", file, allowed);
+            }
+        }
+        CHECK(io::readFile(folder / (file + ".damaged")) == bytes && !fs::exists(folder / (file + ".damaged 2")));
+        CHECK(app::Session::open(folder)->warnings().empty());
+        fs::remove(folder / (file + ".damaged"));
+        for (const auto& [name, contents] : good) storage.write(folder / name, contents);
+    }
+
+    // A group that cannot be shown stays as it is until the user deletes it; its files are kept even then.
+    const fs::path json = folder / group, voxels = folder / ("groups/" + toString(box) + ".vxm");
+    storage.write(voxels, std::span(good.at("groups/" + toString(box) + ".vxm")).first(20));
+    session = app::Session::open(folder);
+    CHECK(session->warnings().size() == 1);
+    session->save(storage);
+    CHECK(io::readFile(voxels).size() == 20 && io::readFile(json) == good.at(group));
+    CHECK(session->history().perform(session->world(), {"Delete", {DestroyEntity{session->world().sceneEntities().back()}}, 0, true}).empty());
+    session->save(storage);
+    CHECK(!fs::exists(json) && !fs::exists(voxels));
+    CHECK(io::readFile(fs::path(json).concat(".damaged")) == good.at(group) && io::readFile(fs::path(voxels).concat(".damaged")).size() == 20);
+    CHECK(app::Session::open(folder)->warnings().empty()); // and it does not come back
 }
 
 VX_TEST("project.newer_and_foreign_folders_are_refused") {
@@ -525,11 +829,40 @@ void buildSampleProject(World& world, int version) { // what it is in memory, wh
                            {{id(24), {Name{"Box"}, Transform{}, GroupRef{id(10)}}},
                             {id(25), {Name{"Hidden"}, at({0, 20, 0}), Disabled{}, GroupRef{id(11)}}}}});
     if (version >= 3) apply(CreateDefinition{id(12), "Blueprint", encodeVolume(solidBox({3, 2, 1}, 4)), {}, true});
+    if (version >= 4) {
+        apply(CreateScript{id(30), "lamp.lua"});
+        apply(CreateScript{id(31), "doors/door \u00e4.lua"});
+        const std::vector<ScriptProperty> values{{"speed", 30.5}, {"open", true}, {"label", std::string("5a3b1e00-0000-4000-8000-00000000000a")}, {"at", glm::vec2(1, -2)}, {"axis", glm::vec3(0, 1, 0)}, {"other", id(26)}};
+        apply(SetComponent{id(10), Scripts{{{id(30), values}, {id(31), {}}}}, id(10)});
+        apply(SetComponent{id(10), SpotLight{.color = {1.0f, 0.9f, 0.8f}, .intensity = 40.0f, .range = 900.0f, .important = true}, id(10)});
+        apply(SetComponent{id(12), Collision{false}, id(12)});
+        apply(SetComponent{id(12), Character{.width = 3.0f, .height = 7.0f, .jumpHeight = 5.5f}, id(12)});
+        apply(SetGravity{1.625f});
+        apply(SetInputMap{{{"move", ActionType::TwoDirections, {Key::Up, Key::Left, Key::Down, Key::Right, Key::W, Key::None, Key::S, Key::None}, true},
+                           {"open \u00e4", ActionType::Button, {Key::MouseLeft, Key::Backslash}},
+                           {"nothing", ActionType::Button, {}}}});
+        apply(CreateImage{id(40), "stripes.jpg", io::imageFrom(jpegFile())});
+        MaterialAsset lamp = *world.material(4);
+        lamp.layout = TextureLayout::TopSidesBottom;
+        lamp.images[std::size_t(Side::South)] = id(40);
+        lamp.imageSize = 8.0f;
+        lamp.filter = TextureFilter::Smooth;
+        apply(SetMaterial{id(3), lamp});
+    }
     // The order in old projects: by a number, and then by id.
     apply(CreateEntity{id(20), {Name{"Settings"}, Environment{{0.2f, 0.4f, 0.8f}, {0.7f, 0.8f, 0.8f}, 0.7f}}});
     apply(CreateEntity{id(21), {Name{"Camera"}, Transform{{0, 40, 60}, {0.9659258f, -0.2588190f, 0, 0}}, Camera{0.9f, 500.0f}, ActiveCamera{}}});
     apply(CreateEntity{id(22), {Name{"Sun"}, Transform{{0, 50, 0}, {0.8660254f, -0.5f, 0, 0}}, SunLight{{1.0f, 0.95f, 0.9f}, 2.5f}}});
     apply(CreateEntity{id(26), {Name{"Lamp"}, at({10, 9, 5}), PointLight{{1.0f, 0.7f, 0.3f}, 5.0f, 45.0f}}});
+    if (version >= 4) apply(SetComponent{id(21), FollowCamera{.target = id(23), .distance = 25.0f, .turnSpeed = 1.0f}});
+    if (version >= 4) {
+        Water water{.width = 300, .length = 77, .depth = 12, .material = id(3)};
+        water.waves[0] = {2.5f, 90.0f, 11.0f, 0.5f};
+        water.waves[3] = {1.0f, 13.0f, 0.0f, -1.0f};
+        apply(CreateEntity{id(28), {Name{"Sea"}, at({-40, 2, 9}), water}});
+        const ParticleEmitter spray{.source = ParticleSource::Shore, .water = id(28), .rate = 1.5f, .burst = 7, .spread = 0.5f, .gravity = -0.25f, .startColor = {0.5f, 0.25f, 1.0f}, .contact = ParticleContact::Stop};
+        apply(CreateEntity{id(29), {Name{"Spray"}, Transform{}, spray}});
+    }
     if (version >= 2) {
         setVoxels(world, {}, {runAt({-100, -1, -70}, 4, 200), runAt({2000, 40, 3}, 1)});
         apply(CreateEntity{id(27), {Name{"Linked box"}, at({90, 0, 0}), GroupRef{id(10)}}});
@@ -634,6 +967,21 @@ VX_TEST("project.old_projects_become_groups") {
     CHECK(io::loadProject(backup).format == 2);
 }
 
+VX_TEST("project.the_first_save_keeps_the_files_of_version_3") {
+    const TempDir dir;
+    const fs::path folder = dir.path() / "p";
+    fs::copy(fs::path(VX_SOURCE_DIR) / "tests/projects/v3", folder, fs::copy_options::recursive);
+    const auto old = filesIn(folder);
+    io::Storage storage;
+    const auto session = app::Session::open(folder);
+    const WorldState state = capture(session->world());
+    session->save(storage);
+    const fs::path backup = folder / io::backupFolder(3);
+    CHECK(filesIn(backup) == old);
+    CHECK(io::loadProject(backup).format == 3 && capture(*io::loadProject(backup).world) == state);
+    CHECK(io::loadProject(folder).format == io::kProjectFormatVersion && capture(*io::loadProject(folder).world) == state);
+}
+
 VX_TEST("project.autosave_and_recovery") { // E13
     using Session = app::Session;
     const TempDir dir;
@@ -672,6 +1020,15 @@ VX_TEST("project.autosave_and_recovery") { // E13
     session->discardRecovery();
     CHECK(!fs::exists(copy) && !Session::newerRecovery(folder));
     CHECK(session->autosaveIfDue(later(std::chrono::hours(1)), storage)); // but the project stayed open after all
+
+    // The copy of a session that ended in a crash, but the user opened the project itself: nothing of it gets into the next.
+    const Uuid other = generateUuid();
+    edit(*session, CreateDefinition{other, "other", encodeVolume(solidBox({2, 1, 1})), {}, true});
+    session->autosave(storage);
+    session = Session::open(folder);
+    edit(*session, SetVoxelSize{0.6f});
+    session->autosave(storage);
+    CHECK(Session::open(folder, true)->warnings().empty() && !Session::open(folder, true)->world().assets().groups.get(other));
 
     fs::last_write_time(folder / "project.vxproj", fs::last_write_time(copy / "project.vxproj") + std::chrono::seconds(5));
     CHECK(!Session::newerRecovery(folder)); // older than the save: not offered

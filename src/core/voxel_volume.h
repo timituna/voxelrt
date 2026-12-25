@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <vector>
 
 #include <glm/glm.hpp>
@@ -43,8 +44,13 @@ struct Chunk {
     MaterialNumber at(uint32_t index) const { return cells.empty() ? uniform : cells[index]; }
 };
 
+// While something is built. makeVolume() turns it into a volume.
+using ChunkMap = std::map<ChunkCoord, Chunk>;
+
 struct VoxelVolume {
-    std::map<ChunkCoord, Chunk> chunks; // only those that contain something; in a fixed order, so that files are
+    // Only those that contain something; in a fixed order, so that files are. A chunk never changes: an edit puts a new
+    // one in its place. So a copy of a volume shares all of them until one of the two is edited (design v3 3.1).
+    std::map<ChunkCoord, std::shared_ptr<const Chunk>> chunks;
 
     // Derived from the cells:
     std::map<MaterialNumber, uint64_t> usage; // cells per material, without air
