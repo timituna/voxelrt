@@ -12,7 +12,9 @@ float attenuation(float distance, float range) {
     return window * window / (1.0 + 25.0 * x * x);
 }
 
-vec3 sunAndLights(Hit hit, Surface surface, vec3 v) {
+// `weight` is the part of the result that the pixel gets.
+vec3 sunAndLights(Hit hit, Surface surface, vec3 v, vec3 weight) {
+    const float darkest = TRANSPARENCY ? kUnseen / max(largest(weight), 1e-20) : 0.0;
     vec3 radiance = vec3(0.0);
     // The sun, then the lights. One loop, because the compiler makes a copy of all that a shadow ray needs for every
     // place that has one.
@@ -30,35 +32,37 @@ vec3 sunAndLights(Hit hit, Surface surface, vec3 v) {
             intensity = lamp.intensity * attenuation(distance, lamp.range) * cone * cone; // 0 beside the beam of a spotlight
         }
         if (intensity <= 0.0 || dot(hit.normal, l) <= 0.0) continue;
-        const vec3 light = lightThrough(hit, l, distance);
-        if (light != vec3(0.0)) radiance += light * evaluateBrdf(surface, hit.normal, v, l) * color * intensity;
+        const vec3 light = evaluateBrdf(surface, hit.normal, v, l) * color * intensity;
+        if (largest(light) > darkest) radiance += lightThrough(hit, l, distance, light, darkest);
     }
     return radiance;
 }
 
 // 1 = open sky, 0 = something right in front of the surface. Transparent voxels do not darken anything.
-float ambientOcclusion(Hit hit, inout uint rng) {
-    const vec3 dir = sampleCosineHemisphere(hit.normal, nextSample2D(rng));
+float ambientOcclusion(Hit hit, vec3 dir) {
     Hit blocker;
     if (!traceScene(Ray(hit.rayOrigin, dir), kAoRadius, TRANSPARENCY ? kIgnoreTransparent : kAir, blocker)) return 1.0;
     return blocker.t / kAoRadius;
 }
 
-vec3 directLighting(Hit hit, Surface surface, vec3 v, inout uint rng) {
-    vec3 radiance = sunAndLights(hit, surface, v);
+vec3 directLighting(Hit hit, Surface surface, vec3 v, vec3 weight, inout uint rng) {
+    const vec3 radiance = sunAndLights(hit, surface, v, weight);
 
-    const float open = ambientOcclusion(hit, rng);
     vec3 ambient = surface.diffuse * skyGradient(hit.normal);
     if (!REFLECTIONS) {   // without reflection rays, the sky stands in for the environment
         const vec3 fresnel = fresnelSchlick(surface.f0, max(dot(hit.normal, v), 0.0));
         ambient += fresnel * (1.0 - surface.alpha) * skyGradient(reflect(-v, hit.normal));
     }
-    return radiance + ambient * scene.ambient * open;
+    ambient *= scene.ambient;
+    const vec3 dir = sampleCosineHemisphere(hit.normal, nextSample2D(rng));
+    if (TRANSPARENCY && largest(ambient * weight) <= kUnseen) return radiance;
+    return radiance + ambient * ambientOcclusion(hit, dir);
 }
 
 // --reflections: one glossy ray. What it hits is lit without further secondary effects, and glass is opaque
-// to it. `distance` is how far the ray has travelled up to here.
-vec3 reflection(Hit hit, Surface surface, vec3 v, float distance, inout uint rng) {
+// to it. `distance` is how far the ray has travelled up to here, and
+// `throughput` is the part of the result that the pixel gets.
+vec3 reflection(Hit hit, Surface surface, vec3 v, float distance, vec3 throughput, inout uint rng) {
     const vec3 h = sampleVisibleNormal(hit.normal, v, surface.alpha, nextSample2D(rng));
     const vec3 dir = reflect(-v, h);
     const float cosine = dot(dir, hit.normal);
@@ -68,7 +72,7 @@ vec3 reflection(Hit hit, Surface surface, vec3 v, float distance, inout uint rng
     Hit other;
     if (!traceScene(Ray(hit.rayOrigin, dir), frame.maxDistance, hit.medium, other)) return weight * skyGradient(dir);
     const Surface otherSurface = surfaceOf(seenMaterial(other, dir, distance + other.t));
-    return weight * (otherSurface.emission + sunAndLights(other, otherSurface, -dir) +
+    return weight * (otherSurface.emission + sunAndLights(other, otherSurface, -dir, throughput * weight) +
                      otherSurface.diffuse * skyGradient(other.normal) * scene.ambient);
 }
 
@@ -84,7 +88,7 @@ vec3 sampleRadiance(Ray ray, inout uint rng, out bool found, out Hit first) {
         Hit hit;
         isFromCamera = scene.hides != 0u;
         seesParticles = true;
-        const bool isHit = TRANSPARENCY ? nextSurface(path, throughput, hit) : traceScene(path.ray, path.distance, kAir, hit);
+        const bool isHit = TRANSPARENCY ? nextSurface(path, throughput, 0.0, hit) : traceScene(path.ray, path.distance, kAir, hit);
         isFromCamera = false;
         seesParticles = false;
         if (i == 0u) {
@@ -101,8 +105,8 @@ vec3 sampleRadiance(Ray ray, inout uint rng, out bool found, out Hit first) {
         const float distance = frame.maxDistance - path.distance + hit.t;
         Surface surface = surfaceOf(seenMaterial(hit, path.ray.dir, distance));
         surface.diffuse *= 1.0 - transmission; // what passes through a transparent surface does not light it
-        radiance += throughput * (surface.emission + directLighting(hit, surface, v, rng));
-        if (REFLECTIONS) radiance += throughput * reflection(hit, surface, v, distance, rng);
+        radiance += throughput * (surface.emission + directLighting(hit, surface, v, throughput, rng));
+        if (REFLECTIONS) radiance += throughput * reflection(hit, surface, v, distance, throughput, rng);
         if (transmission == 0.0) break;   // later: throughput *= brdfSample(hit, rng, ray);
         throughput *= transmission * (1.0 - fresnelSchlick(surface.f0, max(dot(hit.normal, v), 0.0)));
         enter(path, hit);

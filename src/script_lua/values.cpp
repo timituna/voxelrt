@@ -142,7 +142,12 @@ template <class V> void addType(lua_State* L) {
 
 constexpr int kDeepest = 8;
 
-ScriptValue tableToValue(lua_State* L, int index, int depth) {
+void take(lua_State* L, std::size_t& room, std::size_t bytes) {
+    if (bytes > room) luaL_error(L, "that is too much for the engine at once: at most %d MiB", int(State::of(L).limits().values >> 20));
+    room -= bytes;
+}
+
+ScriptValue tableToValue(lua_State* L, int index, std::size_t& room, int depth) {
     if (depth >= kDeepest) luaL_error(L, "tables for the engine can only be %d levels deep", kDeepest);
     luaL_checkstack(L, 4, "too many tables in each other");
     index = lua_absindex(L, index);
@@ -151,13 +156,15 @@ ScriptValue tableToValue(lua_State* L, int index, int depth) {
     const lua_Unsigned length = lua_rawlen(L, index);
     for (lua_Unsigned i = 1; i <= length; ++i) {
         lua_rawgeti(L, index, lua_Integer(i));
-        list.push_back(toValue(L, -1, depth + 1));
+        list.push_back(toValue(L, -1, room, depth + 1));
         lua_pop(L, 1);
     }
     lua_pushnil(L);
     while (lua_next(L, index) != 0) {
-        if (lua_type(L, -2) == LUA_TSTRING) named.emplace(lua_tostring(L, -2), toValue(L, -1, depth + 1));
-        else if (!lua_isinteger(L, -2) || lua_Unsigned(lua_tointeger(L, -2)) - 1 >= length) luaL_error(L, "a table for the engine must be a list, or have only names");
+        if (lua_type(L, -2) == LUA_TSTRING) {
+            take(L, room, sizeof(std::string) + lua_rawlen(L, -2));
+            named.emplace(lua_tostring(L, -2), toValue(L, -1, room, depth + 1));
+        } else if (!lua_isinteger(L, -2) || lua_Unsigned(lua_tointeger(L, -2)) - 1 >= length) luaL_error(L, "a table for the engine must be a list, or have only names");
         lua_pop(L, 1);
         if (!list.empty() && !named.empty()) luaL_error(L, "a table for the engine must be a list, or have only names");
     }
@@ -213,7 +220,13 @@ void pushValue(lua_State* L, const ScriptValue& value) {
     lua_pushnil(L);
 }
 
-ScriptValue toValue(lua_State* L, int index, int depth) {
+ScriptValue toValue(lua_State* L, int index) {
+    std::size_t room = State::of(L).limits().values;
+    return toValue(L, index, room);
+}
+
+ScriptValue toValue(lua_State* L, int index, std::size_t& room, int depth) {
+    take(L, room, sizeof(ScriptValue));
     switch (lua_type(L, index)) {
     case LUA_TNONE:
     case LUA_TNIL: return {};
@@ -222,9 +235,10 @@ ScriptValue toValue(lua_State* L, int index, int depth) {
     case LUA_TSTRING: {
         std::size_t size = 0;
         const char* const text = lua_tolstring(L, index, &size);
+        take(L, room, size);
         return std::string(text, size);
     }
-    case LUA_TTABLE: return tableToValue(L, index, depth);
+    case LUA_TTABLE: return tableToValue(L, index, room, depth);
     default: break;
     }
     if (const glm::vec2* v = toVec2(L, index)) return *v;

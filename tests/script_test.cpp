@@ -452,6 +452,7 @@ VX_TEST("script.errors_stop_only_the_script_that_made_them") {
         {"function update(self) self.object:turn() end", "the value \"degrees\" is missing", 1},
         {"function update(self) self.object:turn(1, vec3(0, 0, 0)) end", "the axis must not be zero", 1},
         {"function update(self) self.object:turn(0/0) end", "finite", 1},
+        {"function start(self) timer.start(('x'):rep(2000), 1) end", "at most 1000 characters", 1},
         {"function update(self) self.object.turn(5) end", "has to be called with ':'", 1},
         {"function update(self) self.object:show(5) end", "takes no values", 1},
         {"function update(self) self.object:fly() end", "objects have no \"fly\"", 1},
@@ -475,6 +476,9 @@ VX_TEST("script.errors_stop_only_the_script_that_made_them") {
         {"function start(self) setmetatable({}, { __gc = print }) end", "__gc is not available", 1},
         {"update = 5", "update must be a function", 0},
         {"properties = { object = 5 }", "cannot be named \"object\"", 0},
+        {"properties = { speed = property.number(5) }\nproperties.speed.kind = nil", "the kind of the property \"speed\" was changed", 0},
+        {"properties = { speed = property.number(5) }\nproperties.speed.kind = {}", "the kind of the property \"speed\" was changed", 0},
+        {"properties = { speed = property.number(5) }\nproperties.speed.kind = 'text'", "the kind of the property \"speed\" was changed", 0},
         {"this is not lua", "syntax error", 1},
         {"\x1bLua\x54", "attempt to load a binary chunk", 0}, // precompiled code
     };
@@ -550,6 +554,44 @@ VX_TEST("script.endless_loops_and_huge_memory_are_stopped") {
     };
     CHECK(messageOf("function update(self)\n\n  while true do end\nend", {.seconds = 0.03}).starts_with("3: it took longer than 30 ms"));
     CHECK(messageOf("function update(self)\n  local t = {}\n  for i = 1, 1e7 do t[i] = {} end\nend", {.seconds = 10.0, .memory = std::size_t(8) << 20}).find("more than 8 MiB") != std::string::npos);
+}
+
+// What a script gives to the engine is not in the memory of Lua, and one call is only a few of Lua's instructions.
+VX_TEST("script.the_engine_does_not_take_too_much_either") {
+    const auto errorOf = [](const std::string& body, script::ScriptLimits limits) {
+        PlayStage stage;
+        stage.limits = limits;
+        vxtest::addMaterial(stage.world, "Stone");
+        stage.run("bad", "function start(self)\n" + body + "\nend");
+        stage.run("good", kCounter);
+        stage.start();
+        stage.step(4);
+        const std::vector<std::string> errors = stage.lines(ConsoleLine::Kind::Error);
+        CHECK_MSG(errors.size() == 1 && stage.printed() == "alive", "{}: {} errors", body, errors.size());
+        return errors[0];
+    };
+    const auto contains = [](const std::string& text, const char* part) { return text.find(part) != std::string::npos; };
+    const script::ScriptLimits patient{.seconds = 60.0, .values = std::size_t(1) << 20};
+    // Messages: many large ones, one text many times in one, and many small ones.
+    CHECK(contains(errorOf("local s = ('x'):rep(300000); for i = 1, 10 do self.object:send('x', s) end", patient), "all messages of one frame together"));
+    CHECK(contains(errorOf("local s = ('x'):rep(300000); self.object:send('x', { s, s, s, s, s })", patient), "too much for the engine at once"));
+    CHECK(contains(errorOf("local s = ('x'):rep(300000); self.object:send('x', { a = { s, s }, b = { s, s } })", patient), "too much for the engine at once"));
+    CHECK(contains(errorOf("local s = ('x'):rep(300000); self.object:send(s, s, s, s)", patient), "too much for the engine at once"));
+    CHECK(contains(errorOf("for i = 1, 100000 do self.object:send('x') end", patient), "all messages of one frame together"));
+    // Layers of voxels, each of which touches many chunks: 3 GiB would be used before the end of the frame.
+    CHECK(contains(errorOf("for y = 0, 1000 do voxels.fill(vec3(0, y * 32, 0), vec3(1023, y * 32, 1023), 'Stone') end", {.seconds = 0.05}), "took longer than"));
+
+    // What was sent in one frame does not count in the next.
+    PlayStage stage;
+    stage.limits = patient;
+    stage.run("fine", R"(
+        function start(self) self.n = 0; self.s = ("x"):rep(600000) end
+        function update(self) self.object:send("x", self.s) end
+        function on_message(self, name, value) self.n = self.n + #value; if self.n == 3000000 then print("all") end end)");
+    stage.start();
+    stage.step(6);
+    stage.checkNoErrors();
+    CHECK(stage.printed() == "all");
 }
 
 VX_TEST("script.nothing_leads_out_of_the_sandbox") {
@@ -820,4 +862,59 @@ VX_TEST("script.voxels") { // design v3 5.3
     CHECK(countVoxels(played.looseVoxels()) == 64 * 64 * 64);
     // The project itself is as it was.
     CHECK(capture(stage.world).looseVoxels == before.looseVoxels && capture(stage.world).definitions == before.definitions);
+}
+
+// The chunks that are changed in a frame count before they are finished, or one frame could use any amount of memory.
+VX_TEST("script.voxels_of_one_frame_are_limited") {
+    PlayStage stage;
+    vxtest::addMaterial(stage.world, "Stone");
+    updateDerived(stage.world);
+    play::PlayWorld play(stage.world);
+    const Entity loose = play.find(kLooseVoxels);
+    const std::size_t before = play.mixedChunks();
+    const auto fill = [&](glm::ivec3 lo, glm::ivec3 hi, MaterialNumber material) { play.setVoxels(loose, {lo, hi}, material); };
+    fill({0, 0, 0}, {64, 1, 32}, 1); // a part of two chunks
+    CHECK(play.mixedChunks() == before + 2 && play.world().mixedChunks() == before);
+    fill({0, 5, 0}, {64, 6, 32}, 1); // the same ones
+    CHECK(play.mixedChunks() == before + 2);
+    fill({0, 0, 0}, {32, 32, 32}, 1); // all of one: this takes no memory
+    CHECK(play.mixedChunks() == before + 1);
+    fill({0, 0, 0}, {32, 3, 32}, kAir);
+    CHECK(play.mixedChunks() == before + 2);
+    play.finishEdits();
+    CHECK(play.mixedChunks() == before + 2 && play.world().mixedChunks() == before + 2);
+    fill({0, 9, 0}, {1, 10, 1}, kAir); // now one that exists already is open: until the end there are two of it
+    CHECK(play.mixedChunks() == before + 3);
+    play.finishEdits();
+    CHECK(play.mixedChunks() == before + 2);
+}
+
+// Its length as a float is infinite. The object then had no position, and a character on it never stopped falling.
+VX_TEST("script.very_long_directions") {
+    PlayStage stage;
+    const Uuid ground = addDefinition(stage.world, solidBox({20, 1, 20}));
+    const Uuid floor = addEntity(stage.world, "Floor", {Transform{}, GroupRef{ground}});
+    const Uuid body = addDefinition(stage.world, solidBox({2, 4, 2}), "Body");
+    mustApply(stage.world, SetComponent{body, Character{}, body});
+    const Uuid walker = addGroup(stage.world, body, {8, 1, 8});
+    stage.run("test", R"(
+        local function near(a, b) return a:distance(b) < 0.001 end
+        function start(self)
+            self.floor = scene.find("Floor")
+            self.floor:turn(90, vec3(0, 1e30, 0))
+            assert(near(self.floor.forward, vec3(-1, 0, 0)) and near(self.floor.position, vec3(0, 0, 0)))
+            self.floor:rotate_around(vec3(0, 0, 0), -90, vec3(0, 3e38, 0))
+            assert(near(self.floor.forward, vec3(0, 0, -1)) and near(self.floor.position, vec3(0, 0, 0)))
+            local hit = scene.raycast(vec3(1.5, 50, 1.5), vec3(0, -1e30, 0))
+            assert(hit and hit.object == self.floor and math.abs(hit.distance - 49) < 0.01)
+            assert(not pcall(self.floor.rotate_around, self.floor, vec3(3e38, 0, 0), 180))
+            print("done")
+        end)");
+    stage.start();
+    stage.step(10);
+    stage.checkNoErrors();
+    CHECK(stage.printed() == "done");
+    const glm::vec3 at = stage.play->registry().get<Transform>(stage.play->find(walker)).position;
+    CHECK_MSG(glm::distance(at, glm::vec3(8, 1, 8)) < 0.01f, "{} {} {}", at.x, at.y, at.z);
+    CHECK(stage.play->registry().get<Transform>(stage.play->find(floor)).position == glm::vec3(0.0f));
 }

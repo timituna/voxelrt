@@ -88,10 +88,11 @@ VX_TEST("water.heights_follow_the_waves") {
         updateDerived(world);
         const WaterSurface& surface = surfaceOf(world, sea);
         const WavePhases phases = round > 0 ? world.registry().get<WaterMotion>(world.find(sea)).phases : WavePhases{};
-        int highest = 0, wrong = 0;
+        int lowest = surface.heights[0], highest = 0, wrong = 0;
         for (int z = 0; z < surface.size.y; ++z)
             for (int x = 0; x < surface.size.x; ++x) {
                 const int height = surface.heights[std::size_t(x + surface.size.x * z)];
+                lowest = std::min(lowest, height);
                 highest = std::max(highest, height);
                 const float expected = place.y + waveHeight(water, phases, {float(surface.corner.x + x) + 0.5f, float(surface.corner.z + z) + 0.5f}) + 0.5f - float(surface.corner.y);
                 const float difference = float(height) - std::max(0.0f, std::floor(expected));
@@ -99,7 +100,7 @@ VX_TEST("water.heights_follow_the_waves") {
                 const uint32_t block = surface.blocks[std::size_t(x / 8 + (surface.size.x + 7) / 8 * (z / 8))];
                 CHECK(int(block & 0xFFFFu) <= height && int(block >> 16) >= height);
             }
-        CHECK_MSG(highest == surface.highest && wrong == 0, "{} wrong", wrong);
+        CHECK_MSG(lowest == surface.lowest && highest == surface.highest && wrong == 0, "{} wrong", wrong);
     }
 }
 

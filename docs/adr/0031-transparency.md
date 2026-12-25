@@ -14,6 +14,8 @@ noisier.
 - At most `maxTransparentSurfaces` per ray (a setting, 8). The next one is drawn as opaque.
 - Scenes without transparent materials do not pay for it: the code is in a second variant of the pipeline,
   which is made and used only while a visible model contains such a material.
+- Light that would add less than `kUnseen` to a pixel is not looked for (since 0.5.2). What counts is the light that would
+  arrive, not the share that is left: a very bright lamp still shines through very dark glass.
 - Ambient occlusion ignores transparent voxels, and reflection rays see them as opaque.
 - Where groups overlap, a cell belongs to one of them (design v2.5 3.3). Rays inside of glass follow this, too: what the
   glass covers is not there, in the image, in shadows and in reflections. Until 0.5.0, a solid voxel in the same cells

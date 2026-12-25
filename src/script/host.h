@@ -35,6 +35,7 @@ public:
 
     // Something for all scripts on an object; they get it in the next step().
     void post(play::ObjectId object, Event event, std::vector<ScriptValue> arguments);
+    void send(play::ObjectId object, const std::string& name, ScriptValue value); // on_message; ScriptError if too much is waiting
     void report(const std::vector<play::Touch>& touches); // to both sides: on_touch
     void report(const std::vector<play::ShoreContact>& contacts); // to the water: on_shore, all at once
 
@@ -98,6 +99,7 @@ private:
     std::unordered_multimap<play::ObjectId, Instance*> byObject_;
     std::unordered_set<play::ObjectId> seen_; // objects whose scripts were started, or could not be
     std::vector<Waiting> waiting_;
+    std::size_t messageBytes_ = 0; // of the messages in it
     Instance* running_ = nullptr;
     std::deque<ConsoleLine> console_;
     uint64_t linesWritten_ = 0, structure_ = ~uint64_t{0};

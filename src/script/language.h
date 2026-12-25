@@ -28,6 +28,7 @@ const EventInfo& eventInfo(Event event);
 struct ScriptLimits { // design v3 4.6
     double seconds = 0.1;                       // for one call; it is ended with an error
     std::size_t memory = std::size_t(256) << 20; // of all scripts together
+    std::size_t values = std::size_t(64) << 20;  // given to the engine in one call; also all messages that wait for the next frame
 };
 
 // The text of a file below scripts/; nullopt: there is no such file.

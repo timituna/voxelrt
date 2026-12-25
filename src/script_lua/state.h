@@ -48,9 +48,11 @@ public:
     void runFile(lua_State* L, const std::string& path, const std::string& text);
     int require(lua_State* L); // the Lua function
 
+    static constexpr std::size_t kOften = 1000; // so much work, and it looks at the clock
     bool isOvertime(std::size_t work); // `work`: roughly how many instructions it was since the last time
     bool mustStop() const { return mustStop_; }
     void checkTime(lua_State* L, std::size_t work);
+    const ScriptLimits& limits() const { return limits_; }
 
 private:
     void enter(lua_CFunction function, void* body);
@@ -77,7 +79,10 @@ private:
 
 // ---- values.cpp -----------------------------------------------------------------------------------
 void pushValue(lua_State* L, const ScriptValue& value);
-ScriptValue toValue(lua_State* L, int index, int depth = 0); // an error for what the engine cannot use
+// An error for what the engine cannot use, and if it needs more than `room` bytes, which then has less. One text can be
+// in a table many times, so what is small in Lua can be very large outside of it.
+ScriptValue toValue(lua_State* L, int index, std::size_t& room, int depth = 0);
+ScriptValue toValue(lua_State* L, int index); // with as much room as one call has
 void pushVec2(lua_State* L, glm::vec2 v);
 void pushVec3(lua_State* L, glm::vec3 v);
 const glm::vec2* toVec2(lua_State* L, int index); // nullptr: it is something else

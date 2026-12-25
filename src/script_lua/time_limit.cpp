@@ -21,7 +21,6 @@ struct Entered {
 // The system may give the processor to another program for a while, and that is not the fault of the script. So a
 // long pause between two looks at the clock counts only as a part of the limit.
 bool State::isOvertime(std::size_t work) {
-    constexpr std::size_t kOften = 1000;
     if (mustStop_ || (work_ += work) < kOften) return mustStop_;
     work_ = 0;
     const auto now = std::chrono::steady_clock::now();
@@ -36,7 +35,7 @@ void State::checkTime(lua_State* L, std::size_t work) {
 }
 
 void State::onCount(lua_State* L, lua_Debug*) {
-    of(L).checkTime(L, 1000);
+    of(L).checkTime(L, kOften);
 }
 
 void* State::allocate(void* self, void* block, std::size_t before, std::size_t after) {

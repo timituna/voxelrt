@@ -204,6 +204,7 @@ private:
     std::array<std::optional<PendingPick>, gpu::kFramesInFlight> picks_;
     std::vector<Uuid> drawnEntities_; // by instance index
     std::vector<Box> boxes_;          // likewise: what the tree was made from
+    std::size_t watersInTree_ = 0;    // the last ones of boxes_
     bool hasTransparency_ = false;    // some visible voxel or water is transparent
     bool hasWater_ = false;
     bool mayHaveParticles_ = false;

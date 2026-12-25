@@ -222,3 +222,31 @@ VX_TEST("undo.edits_that_do_not_fit_on_the_gpu_are_refused") { // design v2.5 7.
     f.perform({"Erase", {speck({}, 0, 0)}, 0, true});
     f.perform({"Draw", {speck({}, 3)}, 0, true});
 }
+
+// What copies of a group have is brought up to date later, so for a moment they still had the script.
+VX_TEST("undo.adding_a_new_script_to_a_group") {
+    World world;
+    UndoStack history;
+    const Uuid door = addDefinition(world, solidBox({2, 2, 2}), "Door"), script = generateUuid();
+    const Uuid lamp = addEntity(world, "lamp", {Transform{}, PointLight{}}, door);
+    addGroup(world, door);
+    updateDerived(world);
+    const Edit toGroup{"Add script", {CreateScript{script, "door.lua"}, SetComponent{door, Scripts{{{script, {}}}}, door}}, 0, true};
+    const Edit toLamp{"Add script", {CreateScript{script, "door.lua"}, SetComponent{lamp, Scripts{{{script, {}}}}, door}}, 0, true};
+    const WorldState before = capture(world);
+    for (const Edit& edit : {toGroup, toLamp}) {
+        CHECK(history.perform(world, edit).empty());
+        updateDerived(world); // the frames in between
+        const WorldState after = capture(world);
+        for (int i = 0; i < 2; ++i) {
+            history.undo(world);
+            CHECK(capture(world) == before && !world.assets().scripts.find(script).isValid());
+            updateDerived(world);
+            history.redo(world);
+            CHECK(capture(world) == after && world.assets().scripts.find(script).isValid());
+            updateDerived(world);
+        }
+        history.undo(world);
+        updateDerived(world);
+    }
+}

@@ -2,7 +2,7 @@
 
 How [design v3](design-v3.md) is built: where the program differs from it, what was chosen where it leaves room, and what
 was checked. The decisions are in the records [0038 to 0045](adr/README.md). It is version 0.5.0; what
-[0.5.1](#corrections-in-051) corrects is at the end.
+[0.5.1](#corrections-in-051) and [0.5.2](#corrections-in-052) correct is at the end.
 
 ## Differences from the design
 
@@ -120,3 +120,33 @@ These problems were found in 0.4.1 and were still there in 0.5.0:
 
 Two more were found on the way. The images of a missing material were deleted, too. And very rarely, a ray passed exactly
 between two voxels that touch at an edge: `render.how_voxels_are_divided_does_not_change_the_image`.
+
+## Corrections in 0.5.2
+
+These problems were found in 0.5.1:
+
+| Problem | Now | Test |
+|---|---|---|
+| Opening a project ended the program if a group had a script that `project.vxproj` did not list, for example after a merge | The script is kept, with a warning. Whatever else goes wrong while a project is opened is a message | `project.a_script_that_is_not_listed_is_kept` |
+| A script that changed the `kind` of a `property.number()` ended the program, also when the project was opened | It is an error of the script | `script.errors_stop_only_the_script_that_made_them` |
+| Many `voxels.fill` or large messages in one frame used up all memory | Chunks count while they are being changed, messages and values have a limit, and the time is checked after every function of the engine | `script.the_engine_does_not_take_too_much_either`, `script.voxels_of_one_frame_are_limited` |
+| A very long axis for `turn` or `rotate_around` gave an object no position, and a character on it froze the program | The length of a direction does not matter | `script.very_long_directions` |
+| Play with more than 200,000 objects ended the program, and so did `scene.create` with a very large blueprint | Both are refused, with the reason | `play.too_many_objects_are_refused` |
+| Continuing from the automatic copy and saving deleted groups that neither the copy nor the project listed | Their files stay, with a warning | `project.recovery_keeps_groups_that_are_not_listed` |
+| Undoing *Add script* on a group left a new script in the list of the project | It is gone, too | `undo.adding_a_new_script_to_a_group` |
+
+A script that did a lot with few calls could go on for seconds before. Now it ends with the message about the 0.1 seconds
+that the [guide](scripting.md#when-something-goes-wrong) names. Spread such work over several frames.
+
+**Views across the sea** took two to three times as long as other views of the lighthouse. On the CPU renderer they take
+14 to 49 % less time now ([measurements](perf.md#version-052-views-across-the-sea)):
+
+- A ray in water or glass looks for other things only up to the place where it leaves the material, not beyond it. Water is
+  looked at before everything else, so this place is known early (`traceScene` in `dda.glsl`, `buildTree` in `bvh.cpp`).
+- A ray deep in the water does not look for the surface below the lowest wave (`traceWater` in `water.glsl`).
+- While something transparent is in the scene, light that would add less than 0.00002 to a pixel is not looked for
+  (`kUnseen` in `common.glsl`). The tone mapping shows everything below 0.00018 as black.
+
+The first two change nothing in the picture. The third one changes up to 0.15 % of the pixels by 1 of 255. Tests:
+`render.water_and_blocks_of_the_same_material_are_one`, `render.touching_glass` and
+`render.glass_colours_the_light_behind_it`.

@@ -6,6 +6,20 @@
 
 namespace vx::script {
 
+namespace {
+std::size_t bytesOf(const ScriptValue& value) { // roughly, with everything in it
+    std::size_t bytes = sizeof(ScriptValue);
+    if (const std::string* text = value.as<std::string>()) bytes += text->size();
+    if (const ScriptList* list = value.as<ScriptList>())
+        for (const ScriptValue& one : *list) bytes += bytesOf(one);
+    if (const ScriptRecord* record = value.as<ScriptRecord>()) {
+        for (const std::string& name : record->names) bytes += sizeof(name) + name.size();
+        for (const ScriptValue& one : record->values) bytes += bytesOf(one);
+    }
+    return bytes;
+}
+} // namespace
+
 const EventInfo& eventInfo(Event event) {
     static const std::vector<EventInfo> kEvents{
         {"start", {}, "Once, before the first update."},
@@ -161,6 +175,7 @@ void ScriptHost::step(float seconds) {
 
     // What is sent from here on arrives in the next frame, so that two scripts cannot keep each other busy forever.
     const std::vector<Waiting> waiting = std::exchange(waiting_, {});
+    messageBytes_ = 0;
     for (const Waiting& one : waiting) {
         std::vector<Instance*> receivers; // in the order of the inspector
         const auto [first, last] = byObject_.equal_range(one.object);
@@ -214,6 +229,18 @@ void ScriptHost::stop() {
 
 void ScriptHost::post(play::ObjectId object, Event event, std::vector<ScriptValue> arguments) {
     if (byObject_.contains(object)) waiting_.push_back({object, event, std::move(arguments)});
+}
+
+void ScriptHost::send(play::ObjectId object, const std::string& name, ScriptValue value) {
+    if (!byObject_.contains(object)) return;
+    const std::size_t bytes = sizeof(Waiting) + sizeof(ScriptValue) + name.size() + bytesOf(value);
+    if (bytes > desc_.limits.values - std::min(messageBytes_, desc_.limits.values))
+        throw ScriptError(std::format("object:send: all messages of one frame together can take at most {} MiB", desc_.limits.values >> 20));
+    messageBytes_ += bytes;
+    std::vector<ScriptValue> arguments;
+    arguments.emplace_back(name);
+    arguments.push_back(std::move(value));
+    post(object, Event::Message, std::move(arguments));
 }
 
 void ScriptHost::report(const std::vector<play::Touch>& touches) {
@@ -307,6 +334,8 @@ void ScriptHost::print(ConsoleLine::Kind kind, const std::string& text) {
 
 void ScriptHost::startTimer(const std::string& name, double seconds) {
     constexpr std::size_t kMostTimers = 1000;
+    constexpr std::size_t kLongestName = 1000;
+    if (name.size() > kLongestName) throw ScriptError(std::format("the name of a timer can have at most {} characters", kLongestName));
     stopTimer(name);
     if (running_->timers.size() >= kMostTimers) throw ScriptError(std::format("a script can have at most {} timers", kMostTimers));
     running_->timers.push_back({name, time_ + seconds});

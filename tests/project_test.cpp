@@ -622,6 +622,66 @@ VX_TEST("project.a_group_that_is_not_listed_is_found") {
     CHECK(filesIn(folder / "groups").size() == 4 && app::Session::open(folder)->world().assets().groups.get(cart));
 }
 
+// The list of scripts lost a line. In 0.5.1 opening it ended the program if a group had the script.
+VX_TEST("project.a_script_that_is_not_listed_is_kept") {
+    const TempDir dir;
+    io::Storage storage;
+    auto session = app::Session::create(dir.path(), "p", 0.1f, storage);
+    const fs::path folder = session->folder();
+    World& world = session->world();
+    const Uuid door = addDefinition(world, solidBox({2, 2, 2}), "Door"), script = generateUuid(), second = generateUuid();
+    addGroup(world, door, {1, 0, 0});
+    const Uuid lamp = addEntity(world, "Lamp", {Transform{}, PointLight{}});
+    mustApply(world, CreateScript{script, "door.lua"});
+    mustApply(world, CreateScript{second, "lamp.lua"});
+    mustApply(world, SetComponent{door, Scripts{{{script, {{"speed", 5.0}}}}}, door});
+    mustApply(world, SetComponent{lamp, Scripts{{{second, {}}}}});
+    session->save(storage);
+    writeText(folder / "project.vxproj", withoutEntry(withoutEntry(readText(folder / "project.vxproj"), "\"door.lua\""), "\"lamp.lua\""));
+    session = app::Session::open(folder);
+    CHECK(session->warnings().size() == 2);
+    CHECK(session->warnings()[0].find("\"Door\"") != std::string::npos && session->warnings()[1].find("\"Lamp\"") != std::string::npos);
+    const Scripts* const scripts = componentOf<Scripts>(session->world().assets().groups.get(door)->components);
+    CHECK(scripts && scripts->list.size() == 1 && scripts->list[0].script == script);
+    const std::vector<ScriptProperty>& properties = scripts->list[0].properties;
+    CHECK(properties.size() == 1 && properties[0].name == "speed" && properties[0].value == PropertyValue(5.0));
+    session->save(storage);
+    CHECK(app::Session::open(folder)->warnings().empty());
+}
+
+// Neither the project nor its automatic copy lists a group: the user has not deleted it, and does not know about it.
+VX_TEST("project.recovery_keeps_groups_that_are_not_listed") {
+    const TempDir dir;
+    io::Storage storage;
+    auto session = app::Session::create(dir.path(), "p", 0.1f, storage);
+    const fs::path folder = session->folder(), file = folder / "project.vxproj";
+    const std::string without = readText(file);
+    const Uuid wheel = addDefinition(session->world(), solidBox({2, 2, 2}), "Wheel"), cart = addDefinition(session->world(), solidBox({5, 2, 5}), "Cart");
+    const Uuid old = addDefinition(session->world(), solidBox({3, 3, 3}), "Old");
+    addGroup(session->world(), wheel, {1, 0, 0}, cart);
+    mustApply(session->world(), SaveBlueprint{cart, true});
+    mustApply(session->world(), SaveBlueprint{old, true});
+    session->save(storage);
+    const auto files = filesIn(folder / "groups");
+    // The copy of a session that did not know Cart and Wheel, and in which Old was deleted.
+    mustApply(session->world(), SaveBlueprint{cart, false});
+    mustApply(session->world(), SaveBlueprint{old, false});
+    session->autosave(storage);
+    writeText(file, withoutEntry(withoutEntry(readText(file), "\"Cart\""), "\"Wheel\""));
+
+    session = app::Session::open(folder, true);
+    CHECK(session->warnings().size() == 2);
+    for (const char* const name : {"\"Cart\"", "\"Wheel\""})
+        CHECK(std::any_of(session->warnings().begin(), session->warnings().end(), [&](const std::string& warning) { return warning.find(name) != std::string::npos; }));
+    session->save(storage);
+    const auto left = filesIn(folder / "groups");
+    CHECK(left.size() == 4);
+    for (const auto& [name, bytes] : left) CHECK(files.at(name) == bytes && !name.starts_with(toString(old)));
+    session = app::Session::open(folder);
+    CHECK(session->warnings().size() == 1 && session->warnings()[0].find("Cart") != std::string::npos);
+    CHECK(session->world().assets().groups.get(cart) && session->world().assets().groups.get(wheel));
+}
+
 // Groups and loose voxels that are too many only together: in 0.5.0 the file of the latter was overwritten, although
 // the program said that it would keep it.
 VX_TEST("project.too_many_voxels_together") {

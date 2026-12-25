@@ -50,13 +50,14 @@ struct Builder {
 
 } // namespace
 
-std::vector<gpu::Node> buildTree(std::span<const Box> boxes) {
-    if (boxes.empty()) return {};
+std::vector<gpu::Node> buildTree(std::span<const Box> boxes, std::size_t waters) {
     std::vector<Member> members(boxes.size());
     for (std::size_t i = 0; i < boxes.size(); ++i) members[i] = {boxes[i].lo + boxes[i].hi, uint32_t(i)};
     Builder builder{boxes, {}};
     builder.nodes.reserve(boxes.size() * 2);
-    builder.add(members);
+    const std::span<Member> all(members);
+    if (waters > 0) builder.add(all.last(waters));
+    if (waters < all.size()) builder.add(all.first(all.size() - waters));
     return std::move(builder.nodes);
 }
 
