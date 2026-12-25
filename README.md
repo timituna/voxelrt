@@ -20,6 +20,7 @@ objects, give them materials such as metal, light or glass, and bring them to li
 - [Using it](#using-it): [example](#the-example), [first steps](#first-steps), [tools](#tools-in-the-viewport), [play and scripts](#play-and-scripts), [projects](#projects), [command line](#command-line)
 - [Developing](#developing)
 - [Troubleshooting](#troubleshooting)
+- [License](#license)
 
 ## Install and build
 
@@ -479,3 +480,16 @@ says where. For the keyboard and the mouse, click the image first.
 file manager, or open the file yourself: it is in the folder `scripts` of the project.
 
 **`no display available`.** There is no desktop session, for example over SSH. Use `--headless`.
+
+## License
+
+voxel-app has the [MIT license](LICENSE). CMake downloads these libraries, which keep their own licenses:
+
+| Library | License |
+|---|---|
+| GLM, EnTT, vk-bootstrap, Vulkan Memory Allocator, Lua, nlohmann/json, Dear ImGui, ImGuizmo, ogt_vox | MIT |
+| stb | MIT or public domain |
+| Vulkan-Headers | Apache 2.0, some files also MIT |
+| SDL3 | zlib, with some parts under similar licenses such as MIT and BSD |
+
+The tone mapping in `shaders/include/tonemap.glsl` is based on code by Benjamin Wrensch, also under the MIT license.
