@@ -57,9 +57,18 @@ vec2 sampleFor(uvec2 pixel, uint use) {
     return vec2(toUnitFloat(owenScramble(point.x, other) + noiseAt(pixel, other >> 16)),
                 toUnitFloat(owenScramble(point.y, pcgHash(other)) + noiseAt(pixel, other)));
 }
+#ifdef NUMBERED_SAMPLES
+// For passes that do not work on pixels: seedRng() has set the number of the point, and which sequence it belongs to.
+vec2 nextSample2D() {
+    const uint seed = pcgHash(rngPixel.y + pcgHash(rngUse++)), other = pcgHash(seed);
+    const uvec2 point = sobol(owenScramble(rngPixel.x, seed));
+    return vec2(toUnitFloat(owenScramble(point.x, other)), toUnitFloat(owenScramble(point.y, pcgHash(other))));
+}
+#else
 // The next point of the pixel that seedRng() has set.
 vec2 nextSample2D() {
     return sampleFor(rngPixel, rngUse++);
 }
+#endif
 
 #endif

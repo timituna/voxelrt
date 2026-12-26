@@ -16,6 +16,7 @@ struct LightRay {
     float distance;
     vec3 diffuse;      // what arrives if nothing is in the way, for each kind of reflection, see evaluateLobes()
     vec3 specular;
+    bool isMain;       // it comes from a main light
 };
 
 // Roughly how much of the light of this entry the place reflects.
@@ -167,6 +168,7 @@ bool chooseLight(vec3 origin, uint medium, vec3 normal, vec3 v, Surface surface,
         }
     }
     if (chosen == kNone) return false;
+    ray.isMain = (chosen & kMain) != 0u;
 
     vec3 light;
     float glow = 0.0;

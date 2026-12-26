@@ -11,12 +11,12 @@ Ray rayThrough(vec2 place) {
     return Ray(frame.camera.position, normalize(frame.camera.forward + offset.x * frame.camera.right + offset.y * frame.camera.up));
 }
 
-// Through the middle of this pixel of the part that is rendered now. With a lens, from another place on it for each sample:
+// Through this pixel of the part that is rendered now, `shift` away from its middle. With a lens, from another place on it for each sample:
 // all of these rays meet at the distance that is sharp. All passes get the same one.
-Ray cameraRay(vec2 pixel) {
-    Ray ray = rayThrough((pixel + vec2(frame.origin) + 0.5) / vec2(frame.pictureSize));
+Ray cameraRay(uvec2 pixel, vec2 shift) {
+    Ray ray = rayThrough((vec2(pixel + frame.origin) + (0.5 + shift)) / vec2(frame.pictureSize));   // bit by bit the same for every part
     if ((frame.options & kHasLens) != 0u) {
-        const vec2 random = sampleFor(gl_GlobalInvocationID.xy + frame.origin, 500u);
+        const vec2 random = sampleFor(pixel + frame.origin, 500u);
         const float r = frame.lensRadius * sqrt(random.x), phi = 2.0 * PI * random.y;
         const vec3 sharp = ray.dir * (frame.focus / dot(ray.dir, frame.camera.forward)), offset = r * (cos(phi) * frame.camera.right + sin(phi) * frame.camera.up);
         ray = Ray(ray.origin + offset, normalize(sharp - offset));

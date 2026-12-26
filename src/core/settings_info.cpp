@@ -47,6 +47,9 @@ constexpr SettingInfo kInfos[]{
     {"waterShadows", "Glass and water", "Surface shadows", "Shadows of highlights on the surface of glass and water. Light that falls through them has shadows in any case.", "first surfaces", true},
     {"caustics", "Glass and water", "Caustics", "Ripples gather the light of the sun and of main lamps into bright patterns on what is under water.", "caustics", true},
     {"causticSize", "Glass and water", "Caustics detail", "How sharp these patterns can be.", "caustics"},
+    {"glassCaustics", "Glass and water", "Caustics of glass and metal", "Experimental: glass and shiny metal throw bright patterns, too. Clear lines need a bump image on the material. It can be grainy while something moves.", "photons", true},
+    {"photons", "Glass and water", "Photons", "How many bits of light are sent to glass and metal in every frame. More means less grain.", "photons"},
+    {"photonDistance", "Glass and water", "Distance of these caustics", "How far away from the camera glass and metal still throw patterns, in voxels. Nearby ones get clearer if it is small.", "photons"},
     {"maxTransparentSurfaces", "Glass and water", "Surfaces per ray", "How many transparent surfaces a ray passes through. Behind that, glass is drawn as opaque.", "first surfaces"},
     {"reflections", "Reflections", "Reflections", "Surfaces show what is around them. Without it, they reflect only the colour of the sky.", "reflections", true},
     {"blurryReflections", "Reflections", "Blurry", "Rough surfaces reflect in many directions. It looks grainy while something moves.", "reflections", true},
@@ -146,10 +149,11 @@ std::string whyUnused(const RenderSettings& s, std::string_view field) {
     if (isOneOf({"ambientOcclusion", "aoDistance", "aoStrength"}) && s.bounces > 0) return "Bounced light does this already.";
     if (field == "filterLight" && !s.ambientOcclusion && !usesPaths) return "There is nothing to smooth without \"Ambient occlusion\".";
     if (field == "filterStrength" && (!s.filterLight || (!s.ambientOcclusion && !usesPaths))) return "Needs \"Filter light\".";
-    if (isOneOf({"filterReflections", "filterShadows", "historyFrames", "extraPaths", "limitDots", "lightSamples", "glassWays", "bending", "frosting", "ripples", "caustics"}) && !usesPaths)
+    if (isOneOf({"filterReflections", "filterShadows", "historyFrames", "extraPaths", "limitDots", "lightSamples", "glassWays", "bending", "frosting", "ripples", "caustics", "glassCaustics"}) && !usesPaths)
         return "Needs \"Bounces\", \"Glowing voxels\" or lights that are chosen at random.";
     if (field == "caustics" && (!s.bending || !s.ripples)) return "Needs \"Bending\" and \"Ripples\".";
     if (field == "causticSize" && !s.caustics) return "Needs \"Caustics\".";
+    if (isOneOf({"photons", "photonDistance"}) && !s.glassCaustics) return "Needs \"Caustics of glass and metal\".";
     if (field == "beams" && !s.haze) return "Needs \"Haze\".";
     if (isOneOf({"hazeGrid", "hazeFrames"}) && (!s.haze || !s.beams)) return "Needs \"Haze\" and \"Beams\".";
     if (field == "fixedExposure" && s.automaticExposure) return "The exposure is automatic.";

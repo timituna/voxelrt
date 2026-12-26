@@ -18,7 +18,7 @@ bool isFrosted(uint material) {
 // `stored`: the pixel of the front image. There has to be such a surface.
 Front frontAt(ivec2 pixel, uvec4 stored) {
     Front front;
-    const Ray ray = cameraRay(vec2(pixel) + step_.jitter);
+    const Ray ray = cameraRay(uvec2(pixel), step_.jitter);
     const float distance = uintBitsToFloat(stored.x);
     front.dir = ray.dir;
     front.hit = unpackHit(ray.origin + ray.dir * distance, distance, stored.y, stored.z, stored.w);

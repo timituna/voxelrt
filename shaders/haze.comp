@@ -23,7 +23,7 @@ float partOf(uint i, vec2 uv, vec3 place, float distance, vec3 l, float toLight)
         Hit air;
         air.rayOrigin = place;
         air.medium = kAir;
-        return largest(lightThrough(air, l, toLight, vec3(1.0), 1e-3));
+        return largest(lightThrough(air, l, toLight, vec3(1.0), 1e-3, false));
     }
     if (distance >= frame.hazeFar) return 1.0;
     // One of the cells around the place, the nearer the more often.
@@ -40,7 +40,7 @@ void main() {
     const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(pixel, ivec2(frame.renderSize)))) return;
     seedRng(uvec2(pixel) + frame.origin, 400u);
-    const Ray ray = cameraRay(vec2(pixel) + step_.jitter);
+    const Ray ray = cameraRay(uvec2(pixel), step_.jitter);
     const uvec4 seen = imageLoad(surfaceImage, pixel);
     const float distance = imageLoad(positionImage, pixel).w;
     float whole = distance < 0.0 ? frame.camera.maxDistance : distance;
@@ -51,7 +51,7 @@ void main() {
     const float left = exp(-hazeAlong(ray.origin, ray.dir, whole));
     vec3 light = hazeGlow() * (1.0 - left);
     if (BEAMS) {
-        const vec2 uv = (vec2(pixel) + vec2(frame.origin) + 0.5 + step_.jitter) / vec2(frame.pictureSize);
+        const vec2 uv = (vec2(uvec2(pixel) + frame.origin) + (0.5 + step_.jitter)) / vec2(frame.pictureSize);
         const float shift = nextSample2D().x, count = float(SAMPLES);
         for (uint i = 0u; i <= frame.mainLamps; ++i) {
             float from = 0.0, to = clear, part = 1.0, near = 0.0, away = 1.0, begin = 0.0, end = 0.0;

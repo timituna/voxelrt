@@ -121,6 +121,14 @@ struct VolumeInstance {                // 252 B
     uint  id;                                   // the same in every frame, 1 to 65535; 0 = water
 };
 
+// Something that bends or mirrors light, and a main light whose photons are sent there, see photons.comp.
+struct PhotonTarget {                  // 48 B
+    ivec3 lo;          uint  instance;          // the box around it, in the cells of the instance
+    ivec3 hi;          uint  light;             // 0 is the sun, then come the lamps
+    uint  first;       uint  count;             // of its photons
+    uint  isCone;      uint  _r;                // the light shines on a part of the box only
+};
+
 // The instances' boxes as a tree in depth-first order. `next` is the node after everything below this one.
 struct Node {
     vec3 lo; uint next;
@@ -144,6 +152,8 @@ VX_CONST uint kRippleTile     = 64u;   // voxels after which the ripples of wate
 VX_CONST float kRipplePeriod  = 256.0f; // and seconds
 VX_CONST uint kCausticMaps    = 6u;    // depths, see caustics.glsl
 VX_CONST uint kCausticWaters  = 4u;    // so many waters can have caustics at once
+VX_CONST uint kPhotonsPerRow  = 1024u; // of the area that photons.comp works on
+VX_CONST float kRoughestMirror = 0.3f; // rougher metal spreads light too far to show a pattern
 
 // Around the camera, each region has some of the lights, those that matter there more often (ADR-0049).
 VX_CONST uint kGridCell       = 32u;   // edge of a region, in voxels
@@ -192,6 +202,8 @@ struct Frame {                         // uniform buffer, one per frame in fligh
     float glow;        float glowSize;          // how much of the picture is spread light, and how far it goes
     float lensRadius;  float focus;             // in voxels: of the hole that light comes through, and what distance is sharp
     uvec4 hazeGrid;                             // its cells; in w, in how many frames each of them looks again
+    float photonReach; uint  photonTargets;     // photons come to what is so near to the camera; 0: there are none
+    uint  photonCells; uint  photonFrames;      // places for the squares that count them, a power of two; so many frames are one mean
 };
 VX_CONST uint kUseColourImages = 1u;
 VX_CONST uint kBendLight      = 2u;
@@ -208,12 +220,14 @@ VX_CONST uint kFirstSample    = 1u;    // of the frame: earlier images are those
 VX_CONST uint kForgetHistory  = 2u;    // there are none, or they show something else
 VX_CONST uint kStill          = 4u;    // nothing has changed since the last sample
 VX_CONST uint kForgetShadows  = 8u;    // the main lights are other ones now
+VX_CONST uint kSecondPhotons  = 16u;   // which of the two tables of photons.glsl is in use
 
 struct Step {                          // push constants, 48 B: what differs between the samples of a frame and between passes
     uint sampleIndex; uint flags;               // sampleIndex: goes on in every frame and never starts again (design v4 5.1)
     vec2 jitter;                                // of this sample, in pixels
     uint stillSamples;                          // since anything has changed, with this one
-    uint pass; uint groupIndex; uint _r;
+    uint pass; uint groupIndex;
+    uint photonSquares;                         // along the edge of a voxel, see photons.glsl
     vec4 values;                                // of the pass
 };
 
@@ -221,7 +235,7 @@ struct Step {                          // push constants, 48 B: what differs bet
   static_assert(sizeof(Material) == 128 && sizeof(Light) == 68 && sizeof(GlowBrick) == 96 && sizeof(LightEntry) == 16);
   static_assert(sizeof(Scene) == 176);
   static_assert(sizeof(VolumeInstance) == 252 && sizeof(Node) == 32 && sizeof(PickResult) == 24);
-  static_assert(sizeof(View) == 64 && sizeof(Step) == 48 && sizeof(ChunkBricks) == 256);
+  static_assert(sizeof(View) == 64 && sizeof(Step) == 48 && sizeof(ChunkBricks) == 256 && sizeof(PhotonTarget) == 48);
   static_assert(kChunk == 32 && kBrick == 8 && kRegion == 8); // the shader shifts by their logarithms
   }  // namespace vx::gpu
 #endif

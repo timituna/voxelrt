@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <utility>
 
@@ -25,6 +26,8 @@ inline constexpr VkFormat kHalf = VK_FORMAT_R16G16B16A16_SFLOAT, kFloat = VK_FOR
 inline constexpr float kLightCutoffs[] = {2e-5f, 1e-3f, 4e-3f};
 // Light that has bounced is cut off there. White paper in the sun is about 1.
 inline constexpr float kBrightestDot = 16.0f;
+inline constexpr uint32_t kPhotonFrames = 16, kPhotonFramesMoving = 3; // that are one mean
+constexpr uint32_t photonCellsFor(uint32_t photons) { return std::bit_ceil(std::min(photons * 4, 1u << 21)); }
 // What the bounces that are not traced add is taken to be this part of the light of the last one, times its colour, and so on.
 inline constexpr float kRestOfBounces = 0.6f;
 

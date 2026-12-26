@@ -64,6 +64,15 @@ public:
     uint32_t mainLamps() const { return mainLampCount_; } // that have a part in the main lights: the first ones in the list
     uint32_t directLamps() const { return directLamps_; } // that come after them and get a ray each
     uint32_t entryCount() const { return static_cast<uint32_t>(entries_.contents.size()); } // of all other lights
+    // Photons for glass and metal: how many there are, how far from the camera they go, and whether what they show is another pattern now.
+    uint32_t photonTargets() const { return photons_ > 0 ? static_cast<uint32_t>(photonTargets_.contents.size()) : 0; }
+    uint32_t photons() const { return photons_; }
+    float photonReach() const { return photonReach_; }
+    uint32_t photonSquares() const { return photonSquares_; } // along the edge of a voxel
+    bool photonsMoved() const { return photonsMoved_; }
+    bool photonsAreOthers() const { return photonsAreOthers_; } // nothing of the earlier ones is right
+    uint32_t photonCells() const { return photonCellCount_; }
+    void makeRoomForPhotons(uint32_t cells, uint32_t tables); // what was in it is lost
     uint32_t causticWaters() const { return causticWaters_; } // that have maps of caustics
     bool isHazy() const { return scene_.contents[0].hazeDensity > 0.0f || scene_.contents[0].fogDensity > 0.0f; }
     const gpu::Scene& scene() const { return scene_.contents[0]; }
@@ -74,6 +83,8 @@ public:
     VkDeviceSize voxelMemory() const { return cells_.size() + bricks_.size(); }
     uint64_t chunksUploaded() const { return chunksUploaded_; } // since the start
     uint32_t maxChunks() const; // how many can be stored, not counting those of a single material
+
+    static constexpr VkDeviceSize kPhotonCellBytes = 28; // of one table, see photons.glsl
 
 private:
     // An array on the GPU and what it contains, so that only changes are uploaded. It grows when needed.
@@ -108,6 +119,12 @@ private:
             std::vector<gpu::GlowBrick> bricks; // relative to it
         };
         std::map<ChunkCoord, Glow> glow; // of the chunks with something that glows
+        struct Caster {
+            std::shared_ptr<const Chunk> chunk;
+            std::optional<CellBox> box; // relative to it
+        };
+        std::map<ChunkCoord, Caster> casters; // see photon_targets.h
+        uint64_t castersRevision = 0, castersMaterials = 0; // for which they were found
         uint32_t firstGlow = 0, glowCount = 0; // in glowBricks_
         uint32_t directory = 0;   // where it begins in tables_, see gpu_shared.h
         glm::ivec3 regionLo{0};
@@ -147,6 +164,7 @@ private:
     std::vector<gpu::Material> withMeanGlow(std::vector<gpu::Material> materials) const;
     void updateGlow(const SceneView& view, const LightOptions& options);
     void updateLights(const SceneView& view, const LightOptions& options, gpu::Scene& scene);
+    void updatePhotons(const SceneView& view, const LightOptions& options, const gpu::Scene& scene);
     void updateWater(const SceneView& view);
     void updateParticles(const SceneView& view, gpu::Scene& scene);
     void uploadNow();
@@ -171,6 +189,7 @@ private:
     Mirror<gpu::Light> lights_;
     Mirror<gpu::GlowBrick> glowBricks_;
     Mirror<gpu::LightEntry> entries_;
+    Mirror<gpu::PhotonTarget> photonTargets_;
     Mirror<gpu::VolumeInstance> instances_;
     Mirror<uint32_t> tables_;
     Mirror<gpu::Material> materials_;
@@ -183,6 +202,14 @@ private:
     gpu::Buffer water_;
     gpu::Buffer lightGrid_, caustics_, sky_; // written by passes
     uint32_t causticWaters_ = 0;
+    gpu::Buffer photonCells_;       // written by a pass, too
+    uint32_t photonCellCount_ = 0, photonTables_ = 0;
+    uint32_t photons_ = 0;
+    float photonReach_ = 0.0f;
+    uint32_t photonSquares_ = 8;
+    bool photonsMoved_ = true, photonsAreOthers_ = true;
+    std::size_t photonPlaces_ = 0, photonThings_ = 0; // hashes of where everything is, and of what there is
+    glm::vec3 photonSun_{0.0f};
     std::vector<uint32_t> waterWords_;     // what is in it, see gpu::kWater
     std::vector<WaterPlace> waterPlaces_;  // of each one in SceneView::waters
     std::vector<uint64_t> waterRevisions_; // likewise

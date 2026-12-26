@@ -60,7 +60,7 @@ void main() {
         Hit air;
         air.rayOrigin = place;
         air.medium = kAir;
-        const float now = largest(lightThrough(air, l, distance, vec3(1.0), 1e-3));
+        const float now = largest(lightThrough(air, l, distance, vec3(1.0), 1e-3, false));
         setLight(known, i, before < 0.0 ? now : mix(before, now, 0.4), nextSample2D().x);
     }
     hazeCells[hazeCell(cell)] = known;

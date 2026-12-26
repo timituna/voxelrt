@@ -30,7 +30,9 @@ One page per decision that changes or adds to the design. 0001 to 0024 are liste
 | [0047](0047-two-modes.md) | Two real-time modes, and Capture as the reference |
 | [0048](0048-pass-list.md) | A list of passes with automatic barriers |
 | [0052](0052-resolution-and-upscaler.md) | Automatic resolution, and an upscaler of our own |
+| [0055](0055-caustics.md) | Caustics: a map that repeats for water, photons for glass and metal |
 | [0056](0056-water.md) | Water is cheaper: coarser levels, and light on its surface |
+| [0057](0057-empty-distances.md) | Empty blocks know how far the space around them is empty |
 | [0058](0058-settings-for-every-pass.md) | Settings for every pass, described once |
 
 Design v3 lists its records as 0037 to 0044. Number 0037 was taken already, so they are 0038 to 0045 here.

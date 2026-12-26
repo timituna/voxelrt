@@ -52,7 +52,7 @@ vec3 sunAndLights(Hit hit, Surface surface, vec3 v, vec3 weight, uint shadows) {
             distance = distanceToChosen;
         }
         if (frame.shadows == kShadowsSoft) softenShadow(shadows == kOneShadow ? chosenLight : i, hit.rayOrigin, l, distance);
-        radiance += lightThrough(hit, l, distance, light, darkest);
+        radiance += lightThrough(hit, l, distance, light, darkest, false);
     }
     return radiance;
 }

@@ -105,7 +105,7 @@ public:
 private:
     // Which passes run, and with which pipelines. It follows from the settings and from what is in the scene.
     struct Plan {
-        Variant pick, sky, primary, light, reflect, filter, combine, grid, caustics, shadows, reuse, paths, frontPaths, history, frontHistory, lightFilter, frontFilter, shadowHistory, shadowFilter, resolve, hazeGrid, haze, upscale, blur, glow, meter, finish;
+        Variant pick, sky, primary, light, reflect, filter, combine, grid, caustics, photons, shadows, reuse, paths, frontPaths, history, frontHistory, lightFilter, frontFilter, shadowHistory, shadowFilter, resolve, hazeGrid, haze, upscale, blur, glow, meter, finish;
         glm::uvec3 hazeCells{0}; // of the grid
         bool hasReflections = false;
         bool keepsRaw = false; // the picture that is shown is not the one that the traced light alone would give
@@ -164,6 +164,7 @@ private:
     float exposureFor(const RenderSettings& settings) const;
     void recordFast(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer, const Target& target);
     void recordPaths(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer, const Target& target);
+    void makeRoomForPhotons();
     LightOptions lightOptions(const RenderSettings& settings, bool followsPaths, float seconds) const;
     std::vector<ComputePass*> passes();
     void recordSample(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer);
@@ -180,7 +181,7 @@ private:
     Plan plan_;
     bool isReady_ = false, isCompiling_ = false; // is there a plan with pipelines? is there going to be a new one?
 
-    ComputePass pick_, sky_, primary_, light_, reflect_, filter_, combine_, grid_, caustics_, shadows_, reuse_, paths_, frontPaths_, lightHistory_, lightFilter_, frontHistory_, frontFilter_, shadowHistory_, shadowFilter_, resolve_, hazeGrid_, haze_, upscale_, blur_, glow_, meter_, finish_, captureAdd_, captureShow_, captureSave_;
+    ComputePass pick_, sky_, primary_, light_, reflect_, filter_, combine_, grid_, caustics_, photons_, shadows_, reuse_, paths_, frontPaths_, lightHistory_, lightFilter_, frontHistory_, frontFilter_, shadowHistory_, shadowFilter_, resolve_, hazeGrid_, haze_, upscale_, blur_, glow_, meter_, finish_, captureAdd_, captureShow_, captureSave_;
     std::unique_ptr<Capture> capture_; // while a large picture is made
     std::chrono::steady_clock::time_point nextShaderCheck_{};
 
@@ -208,6 +209,11 @@ private:
     std::vector<Uuid> lastMainLamps_;
     bool hasChanged_ = true, forgetHistory_ = true, forgetShadows_ = true;
     bool causticsAreOld_ = true;
+    bool photonsAreOld_ = true;    // nothing of them can be used again
+    bool usesSecondPhotons_ = false; // of the two tables
+    bool photonsMoved_ = false;    // the patterns did, in the last frame
+    uint32_t photonFrames_ = 0;    // that are in their mean
+    std::optional<uint32_t> photonSample_; // of a captured picture: which one they were sent for
     glm::vec2 skyIsFor_{-1.0f};    // how high the sun was and how dusty the air when the tables of the realistic sky were made
     bool skyIsOld_ = true;         // something else of it has changed
     uint32_t stillSamples_ = 0; // since anything has changed

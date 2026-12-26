@@ -21,7 +21,8 @@ Variant showVariant(bool withGlow) {
 } // namespace
 
 uint64_t Renderer::captureMemory(glm::uvec2 size) {
-    return uint64_t(size.x) * size.y * 4 * sizeof(float) + uint64_t(kLargestTile) * kLargestTile * 128 + uint64_t(size.x) * kRowsAtOnce * 4;
+    return uint64_t(size.x) * size.y * 4 * sizeof(float) + uint64_t(kLargestTile) * kLargestTile * 128 + uint64_t(size.x) * kRowsAtOnce * 4 +
+           uint64_t(photonCellsFor(captureSettings().photons)) * GpuScene::kPhotonCellBytes;
 }
 
 void Renderer::startCapture(const CaptureDesc& desc) {
@@ -33,6 +34,7 @@ void Renderer::startCapture(const CaptureDesc& desc) {
     dropImages();
     capture_ = std::make_unique<Capture>();
     causticsAreOld_ = skyIsOld_ = true;
+    photonSample_.reset();
     capture_->desc = desc;
     // Every sample is one of its own, and all of them count the same.
     RenderSettings& settings = capture_->desc.settings;
@@ -57,7 +59,7 @@ void Renderer::stopCapture() {
     context_.waitIdle();
     dropImages();
     capture_.reset();
-    hasChanged_ = causticsAreOld_ = skyIsOld_ = true;
+    hasChanged_ = causticsAreOld_ = skyIsOld_ = photonsAreOld_ = true;
 }
 
 std::optional<Renderer::CaptureProgress> Renderer::captureProgress() const {
@@ -82,6 +84,7 @@ void Renderer::prepareCapture(const SceneView& view) {
     // Main lamps have their full part at once: nothing fades in a still picture.
     if (scene_.prepare(view, lightOptions(c.desc.settings, true, 1e3f))) {
         causticsAreOld_ = skyIsOld_ = true;
+        photonSample_.reset();
         c.restart();
     }
     const Plan plan = planFor(c.desc.settings, true, true);
@@ -104,6 +107,9 @@ void Renderer::prepareCapture(const SceneView& view) {
         createGlow(c.glow, c.plan, c.desc.size);
     }
     makeRoomForShadows(c.images, c.plan, c.tile);
+    const bool hasPhotons = !c.plan.photons.empty() && scene_.photonTargets() > 0;
+    scene_.makeRoomForPhotons(hasPhotons ? photonCellsFor(c.desc.settings.photons) : 0, hasPhotons ? 1 : 0);
+    photonFrames_ = 1; // every sample has its own
 }
 
 void Renderer::addCaptureTimes(std::span<const gpu::PassTime> passes) {

@@ -33,7 +33,7 @@ void main() {
             const vec3 light = lightFrom(i, hit.rayOrigin, l, distance);
             if (frame.shadows == kShadowsSoft) softenShadow(i, hit.rayOrigin, l, distance);
             if (frame.shadows != kShadowsOff && largest(light) > 0.0 && largest(light * evaluateBrdf(surface, hit.normal, v, l)) > darkest)
-                arrived = lightThrough(hit, l, distance, vec3(1.0), 1e-3);
+                arrived = lightThrough(hit, l, distance, vec3(1.0), 1e-3, takesPhotons(surface, hit));
         }
         shadows[shadowPlace(pixel, i)] = packShadow(arrived, 1.0);
     }

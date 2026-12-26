@@ -588,6 +588,9 @@ The settings of the Graphics tab. Changes are gone when play stops.
 | `water_shadows` | text | "none" | Shadows of highlights on the surface of glass and water. Light that falls through them has shadows in any case.; "none", "one light", "all lights" |
 | `caustics` | true/false | false | Ripples gather the light of the sun and of main lamps into bright patterns on what is under water. |
 | `caustic_size` | number | 256 | How sharp these patterns can be.; 128, 256 or 512 |
+| `glass_caustics` | true/false | false | Experimental: glass and shiny metal throw bright patterns, too. Clear lines need a bump image on the material. It can be grainy while something moves. |
+| `photons` | number | 2.5e+05 | How many bits of light are sent to glass and metal in every frame. More means less grain.; 50000, 100000, 250000, 500000 or 1000000 |
+| `photon_distance` | number | 128 | How far away from the camera glass and metal still throw patterns, in voxels. Nearby ones get clearer if it is small.; 16 to 1024 |
 | `max_transparent_surfaces` | number | 8 | How many transparent surfaces a ray passes through. Behind that, glass is drawn as opaque.; 1 to 32 |
 | `reflections` | true/false | false | Surfaces show what is around them. Without it, they reflect only the colour of the sky. |
 | `blurry_reflections` | true/false | false | Rough surfaces reflect in many directions. It looks grainy while something moves. |

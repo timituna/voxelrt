@@ -107,6 +107,8 @@ constexpr Binding kBindings[]{
     {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, // 18 some of these lights for each region
     {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, // 19 maps of caustics
     {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, // 20 the sky, see sky.glsl
+    {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, // 21 where photons are sent
+    {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, // 22 where they fall, see photons.glsl
 };
 
 template <class T> bool sameBytes(const T& a, const T& b) {
@@ -133,6 +135,9 @@ GpuScene::GpuScene(gpu::Context& context, ImageDecoder decodeImage)
     mirror(glowBricks_, "glowing bricks", 16);
     mirror(entries_, "light entries", 16);
     entries_.contents.clear();
+    mirror(photonTargets_, "photon targets", 16);
+    photonTargets_.contents.clear();
+    photonCells_ = gpu::Buffer(context_, {.size = 64, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, .memory = gpu::Memory::Device, .name = "photons"});
     caustics_ = gpu::Buffer(context_, {.size = 1024, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, .memory = gpu::Memory::Device, .name = "caustics"});
     constexpr uint32_t kSkyPlaces = 6 + gpu::kLostSize.x * gpu::kLostSize.y + gpu::kSpreadSize.x * gpu::kSpreadSize.y + gpu::kSkySize.x * gpu::kSkySize.y;
     sky_ = gpu::Buffer(context_, {.size = kSkyPlaces * sizeof(glm::vec4), .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, .memory = gpu::Memory::Device, .name = "sky"});
@@ -222,7 +227,7 @@ void GpuScene::writeDescriptors() {
     images.push_back({smooth_.get(), VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED});
     std::vector<VkDescriptorBufferInfo> buffers{{frames_.handle(), 0, sizeof(gpu::Frame)}};
     for (const gpu::Buffer* buffer : {&scene_.buffer, &cells_, &bricks_, &blueNoise_.buffer, &lights_.buffer, &instances_.buffer, &materials_.buffer,
-                                      &pickBuffer_, &tables_.buffer, &nodes_.buffer, &water_, &particles_.buffer, &glowBricks_.buffer, &entries_.buffer, &lightGrid_, &caustics_, &sky_})
+                                      &pickBuffer_, &tables_.buffer, &nodes_.buffer, &water_, &particles_.buffer, &glowBricks_.buffer, &entries_.buffer, &lightGrid_, &caustics_, &sky_, &photonTargets_.buffer, &photonCells_})
         buffers.push_back({buffer->handle(), 0, VK_WHOLE_SIZE});
 
     std::vector<VkWriteDescriptorSet> writes;
@@ -665,7 +670,7 @@ void GpuScene::updateInstances(const SceneView& view, uint32_t causticSize, gpu:
             boxes.push_back(enclosing(box, instance.worldFromLocal));
         }
         drawnEntities_.push_back(instance.entity);
-        instanceVolumes_.push_back(volume.glowCount > 0 ? view.volumes[instance.volume].volume->identity : 0);
+        instanceVolumes_.push_back(view.volumes[instance.volume].volume->identity);
         hasTransparency_ |= volume.transparent;
     }
     for (std::size_t i = 0; i < view.waters.size(); ++i) {
@@ -814,6 +819,73 @@ void GpuScene::updateLights(const SceneView& view, const LightOptions& options, 
     update(entries_, std::move(entries));
 }
 
+void GpuScene::makeRoomForPhotons(uint32_t cells, uint32_t tables) {
+    if (cells == photonCellCount_ && tables == photonTables_) return;
+    photonCellCount_ = cells;
+    photonTables_ = tables;
+    waitBeforeChange();
+    photonCells_ = {};
+    photonCells_ = gpu::Buffer(context_, {.size = std::max<VkDeviceSize>(cells * tables * kPhotonCellBytes, 64), .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, .memory = gpu::Memory::Device, .name = "photons"});
+    writeDescriptors();
+    buffersReplaced_ = false;
+}
+
+void GpuScene::updatePhotons(const SceneView& view, const LightOptions& options, const gpu::Scene& scene) {
+    photons_ = 0;
+    photonReach_ = 0.0f;
+    photonsMoved_ = photonsAreOthers_ = true;
+    if (options.photons.count == 0) return;
+    const auto casts = [&](const auto& used) { return used.first < view.materials.size() && (isLens(view.materials[used.first]) || isMirror(view.materials[used.first])); };
+    for (const VolumeView& v : view.volumes) {
+        GpuVolume& known = volumes_.at(v.volume->identity);
+        if (known.castersRevision == v.volume->revision && known.castersMaterials == view.materialsRevision) continue;
+        const std::map<ChunkCoord, GpuVolume::Caster> before = std::move(known.casters);
+        known.casters.clear();
+        const bool sameMaterials = known.castersMaterials == view.materialsRevision;
+        known.castersRevision = v.volume->revision;
+        known.castersMaterials = view.materialsRevision;
+        if (std::ranges::none_of(v.volume->usage, casts)) continue;
+        for (const auto& [coord, chunk] : v.volume->chunks) {
+            const auto old = before.find(coord);
+            known.casters.emplace(coord, GpuVolume::Caster{chunk, sameMaterials && old != before.end() && old->second.chunk == chunk ? old->second.box : casterIn(*chunk, view.materials)});
+        }
+    }
+    std::vector<Caster> casters;
+    std::size_t places = 0, things = view.materialsRevision;
+    const auto mix = [](std::size_t& hash, const auto& value) {
+        hash = std::hash<std::string_view>{}({reinterpret_cast<const char*>(&value), sizeof(value)}) + 0x9E3779B97F4A7C15ull * (hash ^ (hash >> 29));
+    };
+    for (uint32_t i = 0; i < scene.firstWater; ++i) {
+        const GpuVolume& volume = volumes_.at(instanceVolumes_[i]);
+        bool isUsed = false;
+        for (const auto& [coord, caster] : volume.casters) {
+            if (!caster.box) continue;
+            casters.push_back({i, caster.box->movedBy(glm::ivec3(coord.x, coord.y, coord.z) * int(gpu::kChunk))});
+            isUsed = true;
+        }
+        if (!isUsed) continue;
+        mix(places, instances_.contents[i].worldFromLocal);
+        mix(things, instances_.contents[i].id);
+        mix(things, volume.revision);
+    }
+    const std::span<const gpu::Light> lamps = std::span(lights_.contents).first(mainLampCount_);
+    for (const gpu::Light& lamp : lamps) mix(places, lamp);
+    mix(things, mainLampCount_);
+    PhotonPlan plan = planPhotons(casters, instances_.contents, scene, lamps, view.camera.position, options.photons);
+    if (plan.targets.empty()) return;
+    photons_ = plan.targets.back().first + plan.targets.back().count;
+    photonReach_ = plan.reach;
+    // The sun may move on a little, as it does all day long.
+    constexpr float kStill = 0.9999994f; // cosine of 0.06 degrees
+    mix(things, plan.squares);
+    photonSquares_ = plan.squares;
+    photonsAreOthers_ = std::exchange(photonThings_, things) != things;
+    const std::size_t placesBefore = std::exchange(photonPlaces_, places);
+    const glm::vec3 sunBefore = std::exchange(photonSun_, scene.sunDirection);
+    photonsMoved_ = placesBefore != places || glm::dot(sunBefore, scene.sunDirection) < kStill;
+    update(photonTargets_, std::move(plan.targets));
+}
+
 bool GpuScene::prepare(const SceneView& view, const LightOptions& options) {
     assert(writes_.empty()); // record() or skip() came after the last call
     updateTextures(view);
@@ -825,6 +897,7 @@ bool GpuScene::prepare(const SceneView& view, const LightOptions& options) {
     updateInstances(view, options.causticSize, scene);
     updateParticles(view, scene);
     updateLights(view, options, scene);
+    updatePhotons(view, options, scene);
     update(scene_, {scene});
     update(materials_, materialsOf(view));
     const auto damaged = std::count_if(textures_.begin(), textures_.end(), [](const Texture& t) { return t.isDamaged; });

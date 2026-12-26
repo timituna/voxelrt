@@ -14,11 +14,11 @@ namespace {
 
 constexpr uint32_t kBlurParts = 4, kBlurPart = 16; // steps of the pass; edge of the squares that know how far blur reaches there
 Variant blurPart(Variant blur, uint32_t part) {
-    blur.back() = part;
+    if (!blur.empty()) blur.back() = part;
     return blur;
 }
 Variant backUp(Variant glow) { // the other half of the pass
-    glow.back() = true;
+    if (!glow.empty()) glow.back() = true;
     return glow;
 }
 
@@ -39,6 +39,7 @@ Renderer::Renderer(gpu::Context& context, const RendererDesc& desc)
                {As::Read, As::Read, As::Read, As::Read, As::Read, As::Write, As::Write}, false),
       grid_(context, scene_.setLayout(), desc.shaderDir, "light grid", {}, false, "light_grid"),
       caustics_(context, scene_.setLayout(), desc.shaderDir, "caustics", {}, true),
+      photons_(context, scene_.setLayout(), desc.shaderDir, "photons", {}, true),
       shadows_(context, scene_.setLayout(), desc.shaderDir, "shadows", {As::Read, As::Read, As::Read, As::BufferWrite}, true),
       reuse_(context, scene_.setLayout(), desc.shaderDir, "history", {As::Read, As::Read, As::Read, As::Read, As::Read, As::Write, As::Write}, false, "reuse"),
       paths_(context, scene_.setLayout(), desc.shaderDir, "paths", {As::Read, As::Read, As::Read, As::Write, As::Write, As::Read, As::Read}, true),
@@ -102,6 +103,7 @@ Renderer::Plan Renderer::planFor(const RenderSettings& s, bool followsPaths, boo
     if (plan.followsPaths) {
         plan.grid = with({});
         if (scene_.causticWaters() > 0) plan.caustics = with({Transparency, Water});
+        if (scene_.photonTargets() > 0) plan.photons = with({Transparency, Water});
         plan.shadows = with({Transparency, Water, Particles});
         plan.paths = with({Transparency, Water, Particles, Reflections, BlurryReflections}, {s.bounces > 0, s.ambientOcclusion, false});
         const bool filtersLight = s.filterLight, filtersMirrored = s.filterReflections && plan.paths[std::size_t(BlurryReflections)] != 0;
@@ -138,7 +140,7 @@ Renderer::Plan Renderer::planFor(const RenderSettings& s, bool followsPaths, boo
 }
 
 std::vector<ComputePass*> Renderer::passes() {
-    return {&pick_, &sky_, &primary_, &light_, &reflect_, &filter_, &combine_, &grid_, &caustics_, &shadows_, &reuse_, &paths_, &frontPaths_, &lightHistory_, &frontHistory_, &lightFilter_, &frontFilter_, &shadowHistory_, &shadowFilter_, &resolve_, &hazeGrid_, &haze_, &upscale_, &blur_, &glow_, &meter_, &finish_, &captureAdd_, &captureShow_, &captureSave_};
+    return {&pick_, &sky_, &primary_, &light_, &reflect_, &filter_, &combine_, &grid_, &caustics_, &photons_, &shadows_, &reuse_, &paths_, &frontPaths_, &lightHistory_, &frontHistory_, &lightFilter_, &frontFilter_, &shadowHistory_, &shadowFilter_, &resolve_, &hazeGrid_, &haze_, &upscale_, &blur_, &glow_, &meter_, &finish_, &captureAdd_, &captureShow_, &captureSave_};
 }
 
 bool Renderer::request(const Plan& plan) {
@@ -156,6 +158,7 @@ bool Renderer::request(const Plan& plan) {
         ask(combine_, plan.combine);
         ask(grid_, plan.grid);
         ask(caustics_, plan.caustics);
+        ask(photons_, plan.photons);
         ask(sky_, plan.sky);
         ask(shadows_, plan.shadows);
         ask(reuse_, plan.reuse);
@@ -290,6 +293,20 @@ bool Renderer::makeRoomForShadows(Images& images, const Plan& plan, VkExtent2D e
     return true;
 }
 
+void Renderer::makeRoomForPhotons() {
+    if (!plan_.photons.empty() && scene_.photonTargets() > 0) {
+        const uint32_t cells = photonCellsFor(settings_.photons);
+        photonsAreOld_ |= cells != scene_.photonCells() || scene_.photonsAreOthers();
+        scene_.makeRoomForPhotons(cells, 2);
+        // After a jump, nothing of it is where it was. While something goes on moving, a few frames hide the grain.
+        const bool moves = scene_.photonsMoved(), moved = std::exchange(photonsMoved_, moves);
+        photonFrames_ = photonsAreOld_ || (moves && !moved) ? 1 : std::min(photonFrames_ + 1, moves ? kPhotonFramesMoving : kPhotonFrames);
+    } else {
+        scene_.makeRoomForPhotons(0, 0);
+        photonsAreOld_ = true;
+    }
+}
+
 LightOptions Renderer::lightOptions(const RenderSettings& s, bool followsPaths, float seconds) const {
     LightOptions options{.mainLamps = s.mainLamps, .seconds = seconds};
     if (!followsPaths) {
@@ -300,6 +317,7 @@ LightOptions Renderer::lightOptions(const RenderSettings& s, bool followsPaths, 
     options.choosesAtRandom = s.otherLights == OtherLights::Random;
     options.directLamps = options.choosesAtRandom ? 0 : s.maxLights - std::min(s.maxLights, s.mainLamps);
     options.usesGlow = s.glowLights;
+    if (s.glassCaustics) options.photons = {s.photons, static_cast<float>(s.photonDistance)};
     options.causticSize = s.caustics && s.ripples && s.bending ? s.causticSize : 0;
     return options;
 }
@@ -341,7 +359,7 @@ void Renderer::addGpuTimes(std::span<const gpu::PassTime> passes, float refreshR
 }
 
 void Renderer::restartSequence() {
-    hasChanged_ = forgetHistory_ = true;
+    hasChanged_ = forgetHistory_ = photonsAreOld_ = true;
     sampleIndex_ = frameIndex_ = 0;
 }
 
@@ -350,6 +368,7 @@ void Renderer::prepare(const SceneView& view) {
     prepareScene(view);
     if (!isReady_) return;
     forgetShadows_ |= makeRoomForShadows(images_, plan_, extent_);
+    makeRoomForPhotons();
     const std::span<const Uuid> lamps = scene_.lamps().chosen();
     if (!std::ranges::equal(lamps, lastMainLamps_)) {
         lastMainLamps_.assign(lamps.begin(), lamps.end());
@@ -434,6 +453,12 @@ gpu::Frame Renderer::frameFor(const SceneView& view, uint32_t frameSlot, const R
     frame.brightestDot = s.limitDots ? kBrightestDot : 1e20f;
     frame.restOfBounces = s.guessBounces ? kRestOfBounces : 0.0f;
     frame.causticSize = followsPaths && scene_.causticWaters() > 0 ? s.causticSize : 0;
+    if (followsPaths && scene_.photonTargets() > 0 && scene_.photonCells() > 0) {
+        frame.photonReach = scene_.photonReach();
+        frame.photonTargets = scene_.photonTargets();
+        frame.photonCells = scene_.photonCells();
+        frame.photonFrames = photonFrames_;
+    }
     frame.historyFrames = s.historyFrames;
     frame.extraPaths = s.historyFrames > 0 ? s.extraPaths : 0;
     return frame;
@@ -468,6 +493,29 @@ void Renderer::recordPaths(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTime
         gpu::memoryBarrier(cmd, kComputeWrite, {kComputeWrite.stage, VK_ACCESS_2_SHADER_STORAGE_READ_BIT});
         step_.pass = step_.groupIndex = 0;
         timer.endPass(cmd, frameSlot, caustics_.name());
+    }
+    // In a captured picture, the squares get smaller, so that the pattern gets sharp, but slower than the grain goes away.
+    step_.photonSquares = capture_ ? static_cast<uint32_t>(8.0f * std::min(std::pow(1.0f + 0.25f * float(step_.sampleIndex), 0.25f), 6.0f)) : scene_.photonSquares();
+    // Its pieces share the photons of a sample.
+    const bool hasPhotons = capture_ && std::exchange(photonSample_, step_.sampleIndex) == step_.sampleIndex;
+    if (!plan.photons.empty() && scene_.photonTargets() > 0 && !hasPhotons) {
+        const bool keeps = !capture_ && !std::exchange(photonsAreOld_, false);
+        usesSecondPhotons_ = !capture_ && !usesSecondPhotons_;
+        const auto step = [&](uint32_t pass, uint32_t count) {
+            constexpr gpu::Access kChange{kComputeWrite.stage, kComputeWrite.access | VK_ACCESS_2_SHADER_STORAGE_READ_BIT};
+            gpu::memoryBarrier(cmd, kChange, kChange);
+            step_.pass = pass; // see photons.comp
+            step_.groupIndex = count;
+            run(cmd, photons_, plan.photons, {}, {gpu::kPhotonsPerRow, (count + gpu::kPhotonsPerRow - 1) / gpu::kPhotonsPerRow});
+        };
+        step_.flags |= usesSecondPhotons_ ? gpu::kSecondPhotons : 0u;
+        step(0, scene_.photonCells());
+        if (keeps) step(1, scene_.photonCells());
+        step(2, scene_.photons());
+        step(3, scene_.photonCells());
+        gpu::memoryBarrier(cmd, kComputeWrite, {kComputeWrite.stage, VK_ACCESS_2_SHADER_STORAGE_READ_BIT});
+        step_.pass = step_.groupIndex = 0;
+        timer.endPass(cmd, frameSlot, photons_.name());
     }
     run(cmd, shadows_, plan.shadows, {{i.throughput, As::Read}, {i.position, As::Read}, {i.surface, As::Read}, {i.shadows[Images::kTraced], As::BufferWrite}}, size);
     timer.endPass(cmd, frameSlot, shadows_.name());

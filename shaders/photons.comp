@@ -1,0 +1,212 @@
+// Follows light from the main lights through what bends or mirrors it, and adds it up where it falls (see photons.glsl).
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#define PHOTONS_ARE_WRITTEN
+#define NUMBERED_SAMPLES
+#include "include/trace.glsl"
+
+layout(set = 0, binding = 21, scalar) readonly buffer TargetBlock { PhotonTarget photonTargets[]; };
+
+const uint kForget = 0u, kKeep = 1u, kSend = 2u, kSettle = 3u;   // step_.pass
+const uint kMostSurfaces = 24u;                                  // on the way of a photon
+
+// The place of a square in the table, which is a new one if there is none yet. kNone: the table is full.
+uint placeFor(uint key) {
+    const uint table = photonTable(), first = firstPlaceOf(key);
+    for (uint i = 0u; i < kPhotonTries; ++i) {
+        const uint place = (first + i) & (frame.photonCells - 1u), before = atomicCompSwap(photonCells[table + place], 0u, key);
+        if (before == 0u || before == key) return place;
+    }
+    return kNone;
+}
+
+void add(Hit hit, vec3 light) {
+    const PhotonSquare square = squareAt(hit);
+    const vec3 amount = min(light * float(step_.photonSquares * step_.photonSquares) * frame.exposure * kPhotonsOne, vec3(1e8));
+    const uint place = placeFor(photonKey(square.plane, ivec2(floor(square.at))));
+    if (place == kNone) return;
+    for (uint c = 0u; c < 3u; ++c) atomicAdd(photonCells[freshPhotons(photonTable(), place) + c], uint(amount[c] + 0.5));
+}
+
+struct Photon {
+    Ray ray;
+    vec3 light;       // for the sun: what it brings. For a lamp: divided by falloffOf() and the square of the distance
+};
+
+// Through a random place on the box of the target, as seen from the light.
+bool sendTo(PhotonTarget target, out Photon photon) {
+    const mat4 worldFromLocal = instances[target.instance].worldFromLocal;
+    const vec2 choice = nextSample2D(), where = nextSample2D();
+    const uint i = target.light;
+    if (target.isCone != 0u) {   // it lights only a part of the box
+        const Light lamp = lights[i - 1u];
+        const float edge = clamp(-lamp.coneOffset / lamp.coneScale, -1.0, 1.0), cosine = 1.0 - choice.x * (1.0 - edge), sine = sqrt(max(1.0 - cosine * cosine, 0.0));
+        const vec3 l = basisAround(lamp.direction) * vec3(sine * cos(2.0 * PI * choice.y), sine * sin(2.0 * PI * choice.y), cosine);
+        const float part = clamp(cosine * lamp.coneScale + lamp.coneOffset, 0.0, 1.0);
+        const vec2 disc = sqrt(where.x) * lamp.size * vec2(cos(2.0 * PI * where.y), sin(2.0 * PI * where.y));
+        photon.ray = Ray(lamp.position + (frame.shadows == kShadowsSoft ? basisAround(l) * vec3(disc, 0.0) : vec3(0.0)), l);
+        photon.light = lamp.color * (lamp.intensity * lamp.exact * part * part * 2.0 * PI * (1.0 - edge) / float(target.count));
+        return true;
+    }
+    // One of its sides, by how large they look. From inside, all of them are seen.
+    const vec3 lo = vec3(target.lo), size = vec3(target.hi) - lo;
+    const vec3 sun = scene.sunDirection * mat3(worldFromLocal);
+    const vec3 from = i == 0u ? vec3(0.0) : (instances[target.instance].localFromWorld * vec4(lights[i - 1u].position, 1.0)).xyz;
+    const bool isInside = i != 0u && all(greaterThan(from, lo)) && all(lessThan(from, lo + size));
+    float weights[6], total = 0.0;
+    for (uint s = 0u; s < 6u; ++s) {
+        const uint axis = s >> 1;
+        const float outwards = (s & 1u) == 0u ? -1.0 : 1.0, area = size[(axis + 1u) % 3u] * size[(axis + 2u) % 3u];
+        float seen;
+        if (i == 0u) {
+            seen = -outwards * sun[axis];
+        } else {
+            vec3 middle = lo + 0.5 * size;
+            middle[axis] = (s & 1u) == 0u ? lo[axis] : lo[axis] + size[axis];
+            const vec3 to = middle - from;
+            const float across = isInside ? abs(to[axis]) : -outwards * to[axis], far2 = max(dot(to, to), 1.0);
+            seen = across <= 0.0 ? 0.0 : (across + 0.1) / (far2 * sqrt(far2));
+        }
+        weights[s] = max(seen, 0.0) * area;
+        total += weights[s];
+    }
+    if (total <= 0.0) return false;
+    float u = choice.x * total;
+    uint chosen = 6u;
+    for (uint s = 0u; s < 6u; ++s) {
+        if (weights[s] <= 0.0) continue;
+        chosen = s;
+        if (u < weights[s]) break;
+        u -= weights[s];
+    }
+    const uint axis = chosen >> 1, one = (axis + 1u) % 3u, two = (axis + 2u) % 3u;
+    vec3 place, normal = vec3(0.0);
+    place[axis] = (chosen & 1u) == 0u ? lo[axis] : lo[axis] + size[axis];
+    place[one] = lo[one] + where.x * size[one];
+    place[two] = lo[two] + where.y * size[two];
+    normal[axis] = (chosen & 1u) == 0u ? -1.0 : 1.0;
+    place = (worldFromLocal * vec4(place, 1.0)).xyz;
+    normal = mat3(worldFromLocal) * normal;
+
+    vec3 l;
+    float distance;
+    vec3 light = lightFrom(i, place, l, distance);
+    if (i > 0u) {
+        if (distance < 1e-3) return false;
+        light = lights[i - 1u].color * lights[i - 1u].intensity * lights[i - 1u].exact;
+        const float cone = clamp(dot(-l, lights[i - 1u].direction) * lights[i - 1u].coneScale + lights[i - 1u].coneOffset, 0.0, 1.0);
+        light *= cone * cone / (distance * distance);
+    }
+    if (frame.shadows == kShadowsSoft) softenShadow(i, place, l, distance);
+    const float cosine = isInside ? abs(dot(l, normal)) : dot(l, normal);
+    if (cosine <= 0.0 || largest(light) <= 0.0) return false;
+    photon.light = light * (cosine * size[one] * size[two] * total / (weights[chosen] * float(target.count)));
+    float back = distance;
+    if (i == 0u) {   // from outside of everything
+        const vec3 inv = 1.0 / mix(l, vec3(1e-20), lessThan(abs(l), vec3(1e-20)));
+        const vec3 out_ = max((nodes[0].lo - place) * inv, (nodes[0].hi - place) * inv);
+        back = max(min(out_.x, min(out_.y, out_.z)), 0.0) + 1.0;
+    }
+    photon.ray = Ray(place + l * back, -l);
+    return true;
+}
+
+void follow(PhotonTarget target, Photon photon) {
+    const float farthest = target.light == 0u || lights[target.light - 1u].isPhysical != 0u ? frame.camera.maxDistance : lights[target.light - 1u].range;
+    const Material none = materials[0];
+    Path path = Path(photon.ray, kAir, farthest);
+    vec3 light = photon.light;
+    const float brightest = largest(light);
+    bool isTurned = false, isInside = false;   // it has met one of the materials, and is in one of them now
+    for (uint i = 0u; i < kMostSurfaces; ++i) {
+        Hit hit;
+        ranOut = false;
+        if (!nextSurface(path, light, brightest * 1e-4, isInside, hit) || ranOut) return;
+        const float travelled = farthest - path.distance + hit.t;
+        if (hit.material == kAir) {
+            Surface nothing = surfaceOf(none);
+            const vec3 facing = facingOf(hit, path.ray.dir, travelled, nothing);
+            nothing.alpha = 0.0;
+            passSurface(path, light, hit, facing, nothing, 1.0, true, vec3(nextSample2D().x, 0.0, 0.0));
+            isInside = path.medium != kAir;
+            continue;
+        }
+        const bool isWater = WATER && (instances[hit.instance].flags & kWater) != 0u;
+        const bool isGlass = !isWater && isLens(hit.material), isMetal = !isWater && isMirror(hit.material);
+        const Material material = seenMaterial(hit, path.ray.dir, 1.0);   // the finest of its images
+        const float transmission = transmissionOf(material);
+        const Surface surface = surfaceOf(material);
+        if (isTurned) {
+            if (transmission == 0.0 && largest(surface.diffuse) > 0.0) {
+                const float distance = max(travelled, 1e-3);
+                const vec3 arrived = target.light == 0u ? light : light * (distance * distance * falloffOf(lights[target.light - 1u], distance));
+                add(hit, arrived);
+            }
+        } else if (isGlass || isMetal) {
+            // Others send their own photons there.
+            const vec3 local = (instances[hit.instance].localFromWorld * vec4(hit.position, 1.0)).xyz - 0.5 * hit.localNormal;
+            if (hit.instance != target.instance || any(lessThan(local, vec3(target.lo))) || any(greaterThanEqual(local, vec3(target.hi)))) return;
+            light *= photonPart(hit.position);
+            if (largest(light) <= 0.0) return;
+            isTurned = true;
+        }
+        if (isMetal) {
+            const vec3 v = -path.ray.dir, side = sideOf(hit);
+            const vec3 facing = dot(hit.normal, v) > 0.0 ? hit.normal : side;
+            const vec3 h = sampleVisibleNormal(facing, v, surface.alpha, nextSample2D()), dir = reflect(-v, h);
+            const float nl = dot(dir, facing);
+            if (nl <= 0.0 || dot(dir, side) <= 1e-3) return;
+            light *= fresnelSchlick(surface.f0, max(dot(v, h), 0.0)) * mirrorShadowing(max(dot(facing, v), 1e-4), nl, surface.alpha);
+            path.ray = Ray(hit.rayOrigin, dir);
+            path.distance -= hit.t;
+        } else if (transmission <= 0.0) {
+            return;
+        } else if (isGlass) {
+            Surface glass = surface;
+            glass.diffuse *= 1.0 - transmission;
+            if (passSurface(path, light, hit, hit.normal, glass, transmission, true, vec3(nextSample2D().x, nextSample2D())) == kScattered) return;
+            isInside = path.medium == hit.material;
+        } else {   // the light goes straight on, as that of shadow rays
+            light *= transmission;
+            enter(path, hit);
+            isInside = false;
+        }
+    }
+}
+
+void main() {
+    const uint index = gl_GlobalInvocationID.y * kPhotonsPerRow + gl_GlobalInvocationID.x;
+    if (step_.pass != kSend) {
+        if (index >= frame.photonCells) return;
+        const uint table = photonTable(), fresh = freshPhotons(table, index), mean = meanPhotons(table, index);
+        if (step_.pass == kForget) {
+            photonCells[table + index] = 0u;
+            for (uint c = 0u; c < 3u; ++c) photonCells[fresh + c] = photonCells[mean + c] = 0u;
+        } else if (step_.pass == kKeep) {   // from the other table, unless it has become dark
+            const uint other = 7u * frame.photonCells - table, key = photonCells[other + index], from = meanPhotons(other, index);
+            const uvec3 light = uvec3(photonCells[from], photonCells[from + 1u], photonCells[from + 2u]);
+            if (key == 0u || largest(uintBitsToFloat(light)) * frame.exposure < 1e-3) return;
+            const uint place = placeFor(key);
+            if (place == kNone) return;
+            for (uint c = 0u; c < 3u; ++c) photonCells[meanPhotons(table, place) + c] = light[c];
+        } else if (photonCells[table + index] != 0u) {
+            const vec3 now = vec3(photonCells[fresh], photonCells[fresh + 1u], photonCells[fresh + 2u]) / (kPhotonsOne * frame.exposure);
+            const vec3 before = uintBitsToFloat(uvec3(photonCells[mean], photonCells[mean + 1u], photonCells[mean + 2u]));
+            // A new square counts as if it had been dark until now: it only exists because something has just fallen there.
+            const uvec3 all = floatBitsToUint(mix(before, now, 1.0 / float(max(frame.photonFrames, 1u))));
+            for (uint c = 0u; c < 3u; ++c) photonCells[mean + c] = all[c];
+        }
+        return;
+    }
+    if (index >= step_.groupIndex) return;
+    uint first = 0u, last = frame.photonTargets - 1u;   // whose photon is it?
+    while (first < last) {
+        const uint middle = (first + last + 1u) >> 1;
+        if (photonTargets[middle].first <= index) first = middle;
+        else last = middle - 1u;
+    }
+    const PhotonTarget target = photonTargets[first];
+    seedRng(uvec2(index - target.first, pcgHash(first + pcgHash(step_.sampleIndex))), 0u);
+    Photon photon;
+    if (sendTo(target, photon)) follow(target, photon);
+}

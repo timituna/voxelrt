@@ -54,6 +54,11 @@ void main() {
             light += reflected * unpackShadow(shadows[shadowPlace(pixel, i)]).rgb;
             if (KEEP_RAW) rawLight += reflected * unpackShadow(rawShadows[shadowPlace(pixel, i)]).rgb;
         }
+        if (takesPhotons(surface, hit)) {
+            const vec3 patterns = reflectedPhotons(surface, hit.normal, v) * photonLight(hit);
+            light += patterns;
+            rawLight += patterns;
+        }
         color += throughput * light;
         raw += throughput * rawLight;
     }

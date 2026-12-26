@@ -4,6 +4,7 @@
 #include "core/gpu_shared.h"
 #include "core/uuid.h"
 #include "core/voxel_volume.h"
+#include "render/photon_targets.h"
 
 #include <cstdint>
 #include <span>
@@ -18,6 +19,7 @@ struct LightOptions {          // what the settings say about lights
     bool choosesAtRandom = false; // from the list, with the lamps after the direct ones
     bool usesGlow = false;     // the list has what glows
     uint32_t causticSize = 0;  // of the maps of caustics; 0: there are none
+    PhotonOptions photons;     // sent to glass and metal
     float seconds = 1.0f / 60.0f; // since the last frame
     bool operator==(const LightOptions&) const = default;
 };

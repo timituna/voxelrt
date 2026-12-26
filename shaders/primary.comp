@@ -34,7 +34,7 @@ void main() {
     if (any(greaterThanEqual(pixel, ivec2(frame.renderSize)))) return;
     seedRng(uvec2(pixel) + frame.origin, 0u);
 
-    const Ray ray = cameraRay(vec2(pixel) + step_.jitter);
+    const Ray ray = cameraRay(uvec2(pixel), step_.jitter);
     vec3 radiance = vec3(0.0), throughput = vec3(1.0), ambientOfFront = vec3(0.0), ambientOfSeen = vec3(0.0);
     vec4 position = vec4(ray.dir, -1.0);
     uvec4 seen = uvec4(0u), front = uvec4(0u);

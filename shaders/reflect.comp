@@ -38,7 +38,7 @@ void main() {
             if (i == 0u) {
                 const uvec4 front = imageLoad(frontImage, pixel);
                 const float distance = uintBitsToFloat(front.x);
-                const Ray ray = cameraRay(vec2(pixel) + step_.jitter);
+                const Ray ray = cameraRay(uvec2(pixel), step_.jitter);
                 hit = unpackHit(ray.origin + ray.dir * distance, distance, front.y, front.z, front.w);
                 dir = ray.dir;
                 if (WATER && scene.cameraMedium != kAir) throughput = tint(scene.cameraMedium, distance);

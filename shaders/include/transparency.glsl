@@ -47,6 +47,8 @@ float bendingOf(uint medium) {
     return bends(medium) ? materials[medium].bending : 1.0;
 }
 
+#include "photons.glsl"
+
 // Follows the ray to the next surface: a change of material, seen from the air or from inside a material.
 // Leaving a material into the air is not one. Tints `light` on the way. False: there is none, or `light` has become
 // less than `darkest`.
@@ -177,16 +179,18 @@ uint passSurface(inout Path path, inout vec3 light, Hit hit, vec3 normal, Surfac
 }
 
 // What arrives of `light`: nothing behind an opaque voxel, a tinted part behind glass, and nothing if that is less than
-// `darkest`.
-vec3 lightThrough(Hit hit, vec3 direction, float distance, vec3 light, float darkest) {
+// `darkest`. With `leavesToPhotons`, light that photons bring to the surface is left out.
+vec3 lightThrough(Hit hit, vec3 direction, float distance, vec3 light, float darkest, bool leavesToPhotons) {
     if (!TRANSPARENCY) return isOccluded(Ray(hit.rayOrigin, direction), distance) ? vec3(0.0) : light;
     Path path = Path(Ray(hit.rayOrigin, direction), hit.medium, distance);
+    float straight = leavesToPhotons ? straightPart(hit.medium, hit.position) : 1.0;   // the one nearest to the light decides
     for (uint surfaces = 0u; surfaces <= frame.maxTransparentSurfaces; ++surfaces) {
         Hit blocker;
-        if (!nextSurface(path, light, darkest, false, blocker)) return largest(light) < darkest ? vec3(0.0) : light;
+        if (!nextSurface(path, light, darkest, false, blocker)) return largest(light) < darkest ? vec3(0.0) : light * straight;
         const float transmission = transmissionOf(materialOf(blocker));
         if (transmission == 0.0) break;
         light *= transmission;
+        if (leavesToPhotons && straightPart(blocker) < 1.0) straight = straightPart(blocker);
         enter(path, blocker);
     }
     return vec3(0.0);

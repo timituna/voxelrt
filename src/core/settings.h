@@ -38,6 +38,7 @@ enum class HazeGrid : uint32_t { Coarse, Medium, Fine };
 inline constexpr const char* kHazeGridNames[] = {"Coarse", "Medium", "Fine"};
 inline constexpr uint32_t kHazeFrames[] = {1, 2, 4, 8, 16};
 inline constexpr uint32_t kCausticSizes[] = {128, 256, 512};
+inline constexpr uint32_t kPhotonCounts[] = {50000, 100000, 250000, 500000, 1000000};
 
 // Everything that costs time or changes the picture can be adjusted (design v4 3.1). What each field means for the user, its
 // group and what it needs is in settings_info.h. The initial values are those of Fast mode with the preset "Medium".
@@ -80,6 +81,9 @@ struct RenderSettings {
     WaterShadows waterShadows = WaterShadows::None; // of light on the surface of glass and water
     bool caustics = false;       // of water with ripples
     uint32_t causticSize = 256;  // edge of a map of them
+    bool glassCaustics = false;  // of glass and metal, by photons
+    uint32_t photons = 250000;   // in each frame
+    uint32_t photonDistance = 128; // voxels from the camera, of what gets some
     uint32_t maxTransparentSurfaces = 8; // per ray; the next one is drawn as opaque
 
     bool reflections = false;
@@ -138,6 +142,9 @@ constexpr RenderSettings captureSettings() {
     s.waterShadows = WaterShadows::All;
     s.caustics = true;
     s.causticSize = 512;
+    s.glassCaustics = true;
+    s.photons = 1000000;
+    s.photonDistance = 1024;
     s.maxTransparentSurfaces = 32;
     s.maxSteps = 4096;
     return s;
@@ -210,6 +217,9 @@ template <class V> void visit(RenderSettings& s, V& v) {
     v("waterShadows", s.waterShadows, Choices{kWaterShadowsNames});
     v("caustics", s.caustics);
     v("causticSize", s.causticSize, OneOf{kCausticSizes});
+    v("glassCaustics", s.glassCaustics);
+    v("photons", s.photons, OneOf{kPhotonCounts});
+    v("photonDistance", s.photonDistance, Range{16.0f, 1024.0f});
     v("maxTransparentSurfaces", s.maxTransparentSurfaces, Range{1.0f, 32.0f});
     v("reflections", s.reflections);
     v("blurryReflections", s.blurryReflections);

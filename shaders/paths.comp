@@ -74,6 +74,8 @@ void main() {
     vec3 light = vec3(0.0);     // of a shadow ray: what it brings. Of a path: the part of the light found there that counts
     bool isShadow = false;
     vec3 shadowDiffuse = vec3(0.0), shadowSpecular = vec3(0.0);
+    bool leavesToPhotons = false;   // a surface that photons light: they bring what comes through some kinds of glass
+    float straight = 1.0;           // the part that they do not bring
     // The path that goes on after a shadow ray from glass or water on its way: the highlight there.
     Path waiting;
     vec3 waitingLight = vec3(0.0);
@@ -84,6 +86,7 @@ void main() {
     vec3 v = startV, throughput = vec3(1.0);
     float showsMirrored = 0.0;  // how much the last bounce was like that of a mirror
     float likely = 0.0;         // how likely the last bounce was, for each unit of solid angle
+    bool isCounted = false;     // photons go this way from here, too: only mirrors are between here and a surface that takes them
     const uint bounces = FRONT ? min(frame.bounces, 2u) : frame.bounces;
     uint bounce = 0u, lobe = 0u, samples = 0u, transparent = 0u, done = 0u;
     float travelled = 0.0;
@@ -117,6 +120,7 @@ void main() {
             if (samples < lights) {
                 const uint n = samples++;
                 LightRay ray;
+                ray.isMain = false;
                 bool isUseful = false;
                 if (isFirst && n < frame.directLamps) {   // each of these has its own ray
                     const uint lamp = frame.mainLamps + 1u + n;
@@ -136,6 +140,9 @@ void main() {
                     }
                 }
                 if (!isUseful) continue;
+                leavesToPhotons = ray.isMain && takesPhotons(surface, hit) && !(FRONT && isFirst);
+                straight = leavesToPhotons ? straightPart(hit.medium, hit.position) : 1.0;
+                if (ray.isMain && isCounted && isMirror(hit.material)) ray.specular *= 1.0 - photonPart(hit.position);
                 shadowDiffuse = ray.diffuse;
                 shadowSpecular = ray.specular;
                 light = vec3(1.0);
@@ -187,6 +194,8 @@ void main() {
                     likely = (1.0 - mirrorShare - throughShare) * nl / PI;
                 }
                 if (!ends) {
+                    isCounted = (isCounted && isMirrored && isMirror(hit.material)) ||
+                                (takesPhotons(surface, hit) && !goesThrough && !(FRONT && isFirst) && (!isMirrored || mirrorsPhotons(surface)));
                     if (isFirst) {
                         lobe = isMirrored ? 1u : goesThrough ? 2u : 0u;
                         travelled = 0.0;
@@ -230,6 +239,7 @@ void main() {
                 const float transmission = transmissionOf(materialOf(next));
                 if (transmission > 0.0 && transparent++ < frame.maxTransparentSurfaces) {
                     light *= transmission;
+                    if (leavesToPhotons && straightPart(next) < 1.0) straight = straightPart(next);
                     enter(path, next);
                     continue;
                 }
@@ -244,6 +254,7 @@ void main() {
             }
             isUnderway = false;
             if (isHit || ranOut) continue;
+            light *= straight;
             if (bounce == 0u) {
                 gathered[0] += light * shadowDiffuse;
                 gathered[1] += light * shadowSpecular;
@@ -329,6 +340,7 @@ void main() {
             hazeDistance = travelled;
         }
         throughput *= light;
+        if (transmission == 0.0 && takesPhotons(reached, next)) found += throughput * reflectedPhotons(reached, next.normal, -path.ray.dir) * photonLight(next, nextSample2D());
         travelled = 0.0;
         v = -path.ray.dir;
         hit = next;
