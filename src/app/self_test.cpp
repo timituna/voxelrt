@@ -50,7 +50,7 @@ int runSelfTest(const Options& options, const std::filesystem::path& baseDir) {
     World world;
     buildScene(world, SceneKind::Test);
     const HeadlessResult result = renderHeadless(
-        context, world, {.shaderDir = baseDir / "shaders", .extent = kGoldenExtent, .samples = kGoldenSamples});
+        context, world, {.shaderDir = baseDir / "shaders", .extent = kGoldenExtent, .samples = kGoldenSamples, .settings = plainSettings()});
     const io::ImageDifference difference =
         io::compare(result.image, io::readPng(baseDir / "golden" / "test_scene.png"));
     const bool matches = io::isWithinGoldenTolerance(difference);

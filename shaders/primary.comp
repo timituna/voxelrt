@@ -1,0 +1,112 @@
+// The first pass (design v4 7): what each pixel shows. It follows the ray of the camera through glass and water, adds the light
+// on their surfaces, and writes down the first surface that lets nothing through, for the passes that light it.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#ifdef VX_DEBUG_PRINTF
+#extension GL_EXT_debug_printf : require
+#endif
+#include "include/trace.glsl"
+
+layout(set = 1, binding = 0, rgba16f) uniform writeonly image2D radianceImage;     // all light that is known by now
+layout(set = 1, binding = 1, rgba16f) uniform writeonly image2D ambientImage;      // the light of the sky, still without occlusion
+layout(set = 1, binding = 2, rgba16f) uniform writeonly image2D throughputImage;   // the part of the light of the seen surface that arrives
+layout(set = 1, binding = 3, rgba32f) uniform writeonly image2D positionImage;
+layout(set = 1, binding = 4, rgba32ui) uniform writeonly uimage2D surfaceImage;    // see surface.glsl
+layout(set = 1, binding = 5, rgba32ui) uniform writeonly uimage2D frontImage;
+layout(set = 1, binding = 6, rgba16f) uniform writeonly image2D motionImage;       // to its place in the last frame; distance; how
+                                                                                   // little earlier frames say about it
+
+// Selected voxels shine through in orange, with a line around each while they are large enough on screen.
+float highlight(Hit hit, float pixel) {
+    const vec3 inCell = fract(hit.position);
+    const vec3 border = min(inCell, 1.0 - inCell) + abs(hit.normal);
+    const float line = hit.t * pixel * 1.2;
+    const bool onLine = min(border.x, min(border.y, border.z)) < line;
+    return onLine ? mix(0.9, 0.42, smoothstep(0.06, 0.2, line)) : 0.42; // fades out with the distance
+}
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, ivec2(frame.renderSize)))) return;
+    seedRng(uvec2(pixel), 0u);
+
+    const Ray ray = cameraRay(vec2(pixel) + step_.jitter, vec2(frame.renderSize));
+    vec3 radiance = vec3(0.0), throughput = vec3(1.0), ambientOfFront = vec3(0.0), ambientOfSeen = vec3(0.0);
+    vec4 position = vec4(ray.dir, -1.0);
+    uvec4 seen = uvec4(0u), front = uvec4(0u);
+    vec3 offset = ray.dir, offsetBefore = ray.dir;   // from the camera to what is seen, now and in the last frame
+    float distance = frame.camera.maxDistance, unsteady = 0.0;
+
+    Path path = Path(ray, WATER && TRANSPARENCY ? scene.cameraMedium : kAir, frame.camera.maxDistance); // it may be under water
+    const uint surfaces = TRANSPARENCY ? frame.maxTransparentSurfaces : 0u;
+    for (uint i = 0u; i <= surfaces; ++i) {
+        Hit hit;
+        isFromCamera = scene.hides != 0u;
+        seesParticles = true;
+        const bool isHit = TRANSPARENCY ? nextSurface(path, throughput, 0.0, hit) : traceScene(path.ray, path.distance, kAir, hit);
+        isFromCamera = false;
+        seesParticles = false;
+        if (!isHit) {
+            radiance += throughput * sky(path.ray.dir);
+            if (i == 0u && scene.dimSky != 0u) seen.x |= kShownDimmed;
+            break;
+        }
+        const bool isParticle = PARTICLES && hit.material == kParticle;
+        const uint flags = isParticle ? 0u : instances[hit.instance].flags;
+        if (i == 0u) {   // the user sees what the ray itself hits as selected or dimmed
+            if ((flags & kDimmed) != 0u) seen.x |= kShownDimmed;
+            if ((flags & kHighlighted) != 0u)
+                seen.x |= uint(highlight(hit, 2.0 * frame.camera.tanHalfFovY / float(frame.renderSize.y)) * 255.0 + 0.5) << kHighlightShift;
+        }
+        const vec3 v = -path.ray.dir;
+        // The last one that is allowed is drawn as opaque, so that every ray ends (design v2 7.1).
+        const float transmission = TRANSPARENCY && i < surfaces ? transmissionOf(materialOf(hit)) : 0.0;
+        const float travelled = frame.camera.maxDistance - path.distance + hit.t;
+        Surface surface = surfaceOf(seenMaterial(hit, path.ray.dir, travelled));
+        surface.diffuse *= 1.0 - transmission; // what passes through a transparent surface does not light it
+        radiance += throughput * surface.emission;
+        if (transmission == 0.0) {
+            ambientOfSeen = throughput * ambientLight(hit, surface, v, true);
+            position = vec4(hit.position, travelled);
+            seen.x |= kSeen | (isParticle ? kSeenParticle : hit.instance) | (faceOf(hit.localNormal) << 12);
+            seen.y = isParticle ? hit.instance : packPlane(hit);
+            seen.z = isParticle ? hit.instance : packMaterial(hit);
+            seen.w = packDirection(path.ray.dir);
+            offset = hit.position - frame.camera.position;
+            offsetBefore = (isParticle ? hit.position : previousPlace(hit.instance, hit.position)) - frame.previous.position;
+            distance = travelled;
+            if (isParticle) unsteady = 1.0;
+            break;
+        }
+        const bool isFirst = (seen.x & kHasFront) == 0u;
+        ambientOfFront += throughput * ambientLight(hit, surface, v, isFirst);
+        radiance += throughput * sunAndLights(hit, surface, v, throughput, SURFACE_SHADOWS);
+        if (isFirst) {
+            seen.x |= kHasFront;
+            front = uvec4(floatBitsToUint(travelled), hit.instance | (faceOf(hit.localNormal) << 12), packPlane(hit), packMaterial(hit));
+            if (WATER && (flags & kWater) != 0u) unsteady = 0.5;
+        }
+        throughput *= transmission * (1.0 - fresnelSchlick(surface.f0, max(dot(hit.normal, v), 0.0)));
+        enter(path, hit);
+    }
+
+    // One ray looks how closed in the place is: at the surface that needs it more, or else at the other one.
+    const float needOfFront = largest(ambientOfFront), needOfSeen = largest(ambientOfSeen);
+    if (needOfFront > 0.0 && nextSample2D().x * (needOfFront + needOfSeen) < needOfFront) seen.x |= kAoOfFront;
+
+    imageStore(radianceImage, pixel, vec4(radiance, 0.0));
+    imageStore(ambientImage, pixel, vec4(ambientOfFront + ambientOfSeen, 0.0));
+    imageStore(throughputImage, pixel, vec4(throughput, 0.0));
+    imageStore(positionImage, pixel, position);
+    imageStore(surfaceImage, pixel, seen);
+    imageStore(frontImage, pixel, front);
+    const vec2 motion = (step_.flags & kFirstSample) != 0u ? onPicture(frame.previous, offsetBefore) - onPicture(frame.camera, offset) : vec2(0.0);
+    imageStore(motionImage, pixel, vec4(clamp(motion, -100.0, 100.0), min(distance, 60000.0), unsteady));
+
+#ifdef VX_DEBUG_PRINTF
+    // --debug-printf: extend as needed while debugging; this variant is never used otherwise.
+    if (pixel == ivec2(frame.renderSize) / 2 && step_.stillSamples == 1u) {
+        debugPrintfEXT("frame %u centre pixel: surface %v4x t %f radiance %v3f", frame.frameIndex, seen, position.w, radiance);
+    }
+#endif
+}

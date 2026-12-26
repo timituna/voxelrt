@@ -2,6 +2,33 @@
 
 GPU timestamps, release build, default camera of a built-in scene.
 
+## Version 0.6.0: the eight views
+
+Since 0.6, every version is measured from eight places: how the example starts, out to sea, low over the sea, straight down,
+inside of the tower, the example by night, the `village` and the landscape. Nothing is judged by these numbers. They show what
+became slower. This renders all of them, 600 frames each, and prints the GPU time of a whole frame:
+
+```bash
+SIZE=1080p FRAMES=600 scripts/measure-views.sh views
+```
+
+**Not measured on a real GPU yet.** On lavapipe with 4 cores, 640 × 360, 24 frames, 2026-12-26, median in ms:
+
+| View | 0.5.2 | 0.6.0, all pixels | 0.6.0, *Low* with scale 67 % |
+|---|---|---|---|
+| Default | 172 | 243 | 125 |
+| Out to sea | | 281 | 135 |
+| Low over the sea | | 367 | 160 |
+| Straight down | | 345 | 158 |
+| Inside of the tower | | 398 | 188 |
+| Night | | 209 | 105 |
+| `village` | 196 | 282 | 166 |
+| Landscape | 140 | 197 | 118 |
+
+0.5.2 could not look from another place, so its other views are missing. With all pixels, 0.6.0 takes about 1.4 times as long on
+the CPU: the filter and the temporal upscaler are new work, and the images between the passes have to be written and read.
+What they give for it is a picture without grain, which 0.5.2 only reached with several samples per pixel.
+
 ## Version 0.5: the lighthouse
 
 The targets of [design v3](design-v3.md) 12.1 are for the RTX 4080 laptop with the example project at 1080p. All three are
@@ -213,6 +240,6 @@ If a later change misses the target, in this order:
 
 1. Render at 720p, or with *Match viewport*.
 2. Lower *Max steps* in the **Settings** panel. It is the longest walk of a ray through the grid.
-3. Try other workgroup sizes in `trace.comp` (8 × 8 now).
+3. Look at the time of each pass in the **Settings** or **Stats** panel, and switch off what is not worth it.
 
 `upload` is at most 0.025 ms on the RTX 4080 while nothing changes. An edit of more than 8 MiB waits for the GPU once.

@@ -1,8 +1,12 @@
-// Whitted-style direct lighting: sun and point lights with hard shadows, ambient sky with one AO ray.
+// Direct lighting: the sun and lamps, and the sky as a light from everywhere that is weaker where a place is closed in.
 #ifndef VX_INTEGRATOR_GLSL
 #define VX_INTEGRATOR_GLSL
 
-const float kAoRadius = 48.0;   // voxels
+layout(constant_id = 3) const bool REFLECTIONS = false;        // rays look for what surfaces reflect
+layout(constant_id = 4) const bool BLURRY_REFLECTIONS = false; // rough surfaces send them in random directions
+layout(constant_id = 5) const uint SURFACE_SHADOWS = 0u;       // of light on glass and water: 0 = none, 1 = of one light, 2 = of all
+
+const uint kNoShadows = 0u, kOneShadow = 1u, kAllShadows = 2u;
 
 // Inverse-square-like falloff that is normalized to the light's range, so `intensity` means the same
 // for a small lamp and a large one, and that reaches exactly zero at the range.
@@ -12,106 +16,81 @@ float attenuation(float distance, float range) {
     return window * window / (1.0 + 25.0 * x * x);
 }
 
-// `weight` is the part of the result that the pixel gets.
-vec3 sunAndLights(Hit hit, Surface surface, vec3 v, vec3 weight) {
-    const float darkest = TRANSPARENCY ? kUnseen / max(largest(weight), 1e-20) : 0.0;
-    vec3 radiance = vec3(0.0);
-    // The sun, then the lights. One loop, because the compiler makes a copy of all that a shadow ray needs for every
-    // place that has one.
-    for (uint i = 0u; i <= scene.lightCount; ++i) {
-        vec3 l = -scene.sunDirection, color = scene.sunColor;
-        float distance = kFar, intensity = scene.sunIntensity;
-        if (i > 0u) {
-            const Light lamp = lights[i - 1u];
-            const vec3 offset = lamp.position - hit.rayOrigin;
-            distance = length(offset);
-            if (distance >= lamp.range) continue;
-            l = offset / max(distance, 1e-6);
-            const float cone = clamp(dot(-l, lamp.direction) * lamp.coneScale + lamp.coneOffset, 0.0, 1.0);
-            color = lamp.color;
-            intensity = lamp.intensity * attenuation(distance, lamp.range) * cone * cone; // 0 beside the beam of a spotlight
+// Read here, because Mesa 25 crashes on the CPU when it is read in the loop below after a ray has been traced.
+uint lightCount = min(scene.lightCount, frame.maxLights);
+
+// The light that would arrive from light `i` if nothing were in the way. 0 is the sun, then come the lamps.
+vec3 lightFrom(uint i, vec3 origin, out vec3 l, out float distance) {
+    l = -scene.sunDirection;
+    distance = kFar;
+    if (i == 0u) return scene.sunColor * max(scene.sunIntensity, 0.0);
+    const Light lamp = lights[i - 1u];
+    const vec3 offset = lamp.position - origin;
+    distance = length(offset);
+    if (distance >= lamp.range) return vec3(0.0);
+    l = offset / max(distance, 1e-6);
+    const float cone = clamp(dot(-l, lamp.direction) * lamp.coneScale + lamp.coneOffset, 0.0, 1.0);
+    return lamp.color * max(lamp.intensity * attenuation(distance, lamp.range) * cone * cone, 0.0); // 0 beside the beam of a spotlight
+}
+
+// Light on a surface. `weight` is the part of the result that the pixel gets.
+vec3 sunAndLights(Hit hit, Surface surface, vec3 v, vec3 weight, uint shadows) {
+    const float darkest = TRANSPARENCY ? frame.unseen / max(largest(weight), 1e-20) : 0.0;
+    if (frame.shadows == kShadowsOff) shadows = kNoShadows;
+    const float choice = shadows == kOneShadow ? nextSample2D().x : 0.0;
+    vec3 radiance = vec3(0.0), chosen = vec3(0.0), direction = vec3(0.0);
+    float total = 0.0, distanceToChosen = 0.0, u = choice;
+    // One loop with one place that traces a ray, because the compiler makes a copy of all that a ray needs for each of them.
+    for (uint i = 0u; i <= lightCount + 1u; ++i) {
+        vec3 l = vec3(0.0), light = vec3(0.0);
+        float distance = 0.0;
+        if (i <= lightCount) {
+            light = lightFrom(i, hit.rayOrigin, l, distance);
+            if (largest(light) <= 0.0 || dot(hit.normal, l) <= 0.0) continue;
+            light *= evaluateBrdf(surface, hit.normal, v, l);
+            if (largest(light) <= darkest) continue;
+            if (shadows == kNoShadows) {
+                radiance += light;
+                continue;
+            }
+            if (shadows == kOneShadow) {   // the stronger, the more often. The others wait for the last turn
+                const float strength = largest(light);
+                total += strength;
+                if (u * total < strength) {
+                    u = u * total / strength;
+                    chosen = light / strength;
+                    direction = l;
+                    distanceToChosen = distance;
+                } else {
+                    u = (u * total - strength) / (total - strength);
+                }
+                continue;
+            }
+        } else {
+            if (shadows != kOneShadow || total == 0.0) break;
+            light = chosen * total;
+            l = direction;
+            distance = distanceToChosen;
         }
-        if (intensity <= 0.0 || dot(hit.normal, l) <= 0.0) continue;
-        const vec3 light = evaluateBrdf(surface, hit.normal, v, l) * color * intensity;
-        if (largest(light) > darkest) radiance += lightThrough(hit, l, distance, light, darkest);
+        radiance += lightThrough(hit, l, distance, light, darkest);
     }
     return radiance;
 }
 
-// 1 = open sky, 0 = something right in front of the surface. Transparent voxels do not darken anything.
-float ambientOcclusion(Hit hit, vec3 dir) {
-    Hit blocker;
-    if (!traceScene(Ray(hit.rayOrigin, dir), kAoRadius, TRANSPARENCY ? kIgnoreTransparent : kAir, blocker)) return 1.0;
-    return blocker.t / kAoRadius;
+// The share of its reflection that a surface gets from a ray. The rest is the colour of the sky.
+float reflectedShare(Surface surface) {
+    if (!REFLECTIONS) return 0.0;
+    const float roughness = sqrt(surface.alpha);
+    if (BLURRY_REFLECTIONS) return roughness <= frame.reflectionRoughness ? 1.0 : 0.0;
+    return clamp(1.0 - roughness / max(frame.reflectionRoughness, 1e-3), 0.0, 1.0);
 }
 
-vec3 directLighting(Hit hit, Surface surface, vec3 v, vec3 weight, inout uint rng) {
-    const vec3 radiance = sunAndLights(hit, surface, v, weight);
-
-    vec3 ambient = surface.diffuse * skyGradient(hit.normal);
-    if (!REFLECTIONS) {   // without reflection rays, the sky stands in for the environment
-        const vec3 fresnel = fresnelSchlick(surface.f0, max(dot(hit.normal, v), 0.0));
-        ambient += fresnel * (1.0 - surface.alpha) * skyGradient(reflect(-v, hit.normal));
-    }
-    ambient *= scene.ambient;
-    const vec3 dir = sampleCosineHemisphere(hit.normal, nextSample2D(rng));
-    if (TRANSPARENCY && largest(ambient * weight) <= kUnseen) return radiance;
-    return radiance + ambient * ambientOcclusion(hit, dir);
-}
-
-// --reflections: one glossy ray. What it hits is lit without further secondary effects, and glass is opaque
-// to it. `distance` is how far the ray has travelled up to here, and
-// `throughput` is the part of the result that the pixel gets.
-vec3 reflection(Hit hit, Surface surface, vec3 v, float distance, vec3 throughput, inout uint rng) {
-    const vec3 h = sampleVisibleNormal(hit.normal, v, surface.alpha, nextSample2D(rng));
-    const vec3 dir = reflect(-v, h);
-    const float cosine = dot(dir, hit.normal);
-    if (cosine <= 0.0) return vec3(0.0);
-    const vec3 weight = fresnelSchlick(surface.f0, dot(v, h)) * smithG1(cosine, surface.alpha);
-
-    Hit other;
-    if (!traceScene(Ray(hit.rayOrigin, dir), frame.maxDistance, hit.medium, other)) return weight * skyGradient(dir);
-    const Surface otherSurface = surfaceOf(seenMaterial(other, dir, distance + other.t));
-    return weight * (otherSurface.emission + sunAndLights(other, otherSurface, -dir, throughput * weight) +
-                     otherSurface.diffuse * skyGradient(other.normal) * scene.ambient);
-}
-
-// Loop-shaped on purpose (GLSL has no recursion): path tracing later raises MAX_BOUNCES and fills in
-// the bounce at the end of the loop. `first` tells what the ray itself saw, for picking.
-vec3 sampleRadiance(Ray ray, inout uint rng, out bool found, out Hit first) {
-    vec3 radiance = vec3(0.0);
-    vec3 throughput = vec3(1.0);
-    found = false;
-    Path path = Path(ray, WATER && TRANSPARENCY ? scene.cameraMedium : kAir, frame.maxDistance); // it may be under water
-    const uint surfaces = TRANSPARENCY ? scene.maxTransparentSurfaces : 0u;
-    for (uint i = 0u; i <= MAX_BOUNCES + surfaces; ++i) {
-        Hit hit;
-        isFromCamera = scene.hides != 0u;
-        seesParticles = true;
-        const bool isHit = TRANSPARENCY ? nextSurface(path, throughput, 0.0, hit) : traceScene(path.ray, path.distance, kAir, hit);
-        isFromCamera = false;
-        seesParticles = false;
-        if (i == 0u) {
-            found = isHit;
-            first = hit;
-        }
-        if (!isHit) {
-            radiance += throughput * sky(path.ray.dir);
-            break;
-        }
-        const vec3 v = -path.ray.dir;
-        // The last one that is allowed is drawn as opaque, so that every ray ends (design v2 7.1).
-        const float transmission = TRANSPARENCY && i < surfaces ? transmissionOf(materialOf(hit)) : 0.0;
-        const float distance = frame.maxDistance - path.distance + hit.t;
-        Surface surface = surfaceOf(seenMaterial(hit, path.ray.dir, distance));
-        surface.diffuse *= 1.0 - transmission; // what passes through a transparent surface does not light it
-        radiance += throughput * (surface.emission + directLighting(hit, surface, v, throughput, rng));
-        if (REFLECTIONS) radiance += throughput * reflection(hit, surface, v, distance, throughput, rng);
-        if (transmission == 0.0) break;   // later: throughput *= brdfSample(hit, rng, ray);
-        throughput *= transmission * (1.0 - fresnelSchlick(surface.f0, max(dot(hit.normal, v), 0.0)));
-        enter(path, hit);
-    }
-    return radiance;
+// The light of the sky on a surface that nothing is near to. `hasRay`: another pass looks for its reflection.
+vec3 ambientLight(Hit hit, Surface surface, vec3 v, bool hasRay) {
+    const vec3 fresnel = fresnelSchlick(surface.f0, max(dot(hit.normal, v), 0.0));
+    const float share = hasRay ? reflectedShare(surface) : 0.0;
+    return (surface.diffuse * skyGradient(hit.normal) +
+            fresnel * (1.0 - surface.alpha) * (1.0 - share) * skyGradient(reflect(-v, hit.normal))) * scene.ambient;
 }
 
 #endif

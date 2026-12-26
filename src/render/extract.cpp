@@ -20,7 +20,7 @@ const glm::mat4& worldMatrix(const entt::registry& registry, Entity entity) {
     return registry.get<WorldTransform>(entity).worldFromLocal;
 }
 
-void extractCamera(const entt::registry& registry, SceneView& view) {
+void extractCamera(const entt::registry& registry, const ViewOptions& options, SceneView& view) {
     for (const auto [entity, camera, transform] :
          registry.view<const Camera, const WorldTransform, const ActiveCamera>(entt::exclude<Disabled>).each()) {
         const glm::mat4& m = transform.worldFromLocal;
@@ -31,6 +31,15 @@ void extractCamera(const entt::registry& registry, SceneView& view) {
                        .forward = -glm::normalize(glm::vec3(m[2])),
                        .fovY = camera.fovY,
                        .maxDistance = camera.maxDistance};
+    }
+    if (options.camera) {
+        const glm::mat3 axes = glm::mat3_cast(options.camera->rotation);
+        view.hasCamera = true;
+        view.camera.position = options.camera->position;
+        view.camera.right = axes[0];
+        view.camera.up = axes[1];
+        view.camera.forward = -axes[2];
+        if (options.camera->fovY) view.camera.fovY = *options.camera->fovY;
     }
 }
 
@@ -163,7 +172,7 @@ void extractVolumes(World& world, const ViewOptions& options, SceneView& view) {
 
 SceneView extract(World& world, const ViewOptions& options) {
     SceneView view;
-    extractCamera(world.registry(), view);
+    extractCamera(world.registry(), options, view);
     extractEnvironment(world, view.scene);
     extractLights(world.registry(), view);
     extractMaterials(world, view);

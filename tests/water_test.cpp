@@ -99,6 +99,15 @@ VX_TEST("water.heights_follow_the_waves") {
                 wrong += difference != 0.0f && std::abs(expected - std::round(expected)) > 2e-3f;
                 const uint32_t block = surface.blocks[std::size_t(x / 8 + (surface.size.x + 7) / 8 * (z / 8))];
                 CHECK(int(block & 0xFFFFu) <= height && int(block >> 16) >= height);
+                std::size_t begin = 0; // the same for the larger blocks
+                glm::ivec2 blocks = (surface.size + 7) / 8;
+                for (int level = 1; level < kWaterLevels; ++level) {
+                    begin += std::size_t(blocks.x * blocks.y);
+                    blocks = (blocks + 3) / 4;
+                    const int edge = 8 << (2 * level);
+                    const uint32_t larger = surface.blocks[begin + std::size_t(x / edge + blocks.x * (z / edge))];
+                    CHECK((larger & 0xFFFFu) <= (block & 0xFFFFu) && larger >> 16 >= block >> 16);
+                }
             }
         CHECK_MSG(lowest == surface.lowest && highest == surface.highest && wrong == 0, "{} wrong", wrong);
     }

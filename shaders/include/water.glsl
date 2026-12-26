@@ -25,7 +25,11 @@ bool traceWater(Node node, GridRay ray, float tMax, uint medium, out GridHit hit
     if (t >= tExit || t > tMax || (inside && tBox > 0.0)) return false;
 
     const uint columns = instances[node.instance].directory, blocks = uint(instances[node.instance].regionMin.x);
-    const int width = boxHi.x - boxLo.x, blocksPerRow = (width + 7) >> 3;
+    const int width = boxHi.x - boxLo.x, length = boxHi.z - boxLo.z;
+    // The levels of blocks, from 8 x 8 columns to 512 x 512: how many blocks a row has, and where the first one is.
+    const ivec4 perRow = (width + ivec4(7, 31, 127, 511)) >> ivec4(3, 5, 7, 9), rows = (length + ivec4(7, 31, 127, 511)) >> ivec4(3, 5, 7, 9);
+    const ivec3 counts = perRow.xyz * rows.xyz;
+    const ivec4 starts = ivec4(0, counts.x, counts.x + counts.y, counts.x + counts.y + counts.z);
     const ivec3 stepDir = ray.forward * 2 - 1;
     const bool up = ray.forward.y == 1;
     vec3 axis = tBox > 0.0 ? minAxis(-near) : minAxis(-abs(ray.dir));
@@ -46,15 +50,19 @@ bool traceWater(Node node, GridRay ray, float tMax, uint medium, out GridHit hit
             cell = clamp(ivec3(floor(ray.origin + ray.dir * min(t, tExit))), boxLo, boxHi - 1);
         }
     }
-    int size = 8;   // columns that are looked at together
-    for (uint i = 0u; i < scene.maxSteps && t < tEnd && t <= tMax; ++i) {
+    int level = tBox > 0.0 ? 3 : 0;   // -1: single columns
+    for (uint i = 0u; i < frame.maxSteps && t < tEnd && t <= tMax; ++i) {
         const ivec2 local = cell.xz - boxLo.xz;
-        const uint both = waterHeights[blocks + uint((local.x >> 3) + blocksPerRow * (local.y >> 3))];
-        if ((both & 0xFFFFu) == both >> 16) size = 8;   // all the same, as in a pool
-        int height = int(inside ? both & 0xFFFFu : both >> 16);
-        if (size == 1) {
+        const int shift = level < 0 ? 0 : 3 + 2 * level, size = 1 << shift;   // columns that are looked at together
+        int height;
+        bool isFlat = true;
+        if (level < 0) {
             const uint at = uint(local.x + width * local.y);
             height = int((waterHeights[columns + (at >> 1)] >> ((at & 1u) * 16u)) & 0xFFFFu);
+        } else {
+            const uint both = waterHeights[blocks + uint(starts[level] + (local.x >> shift) + perRow[level] * (local.y >> shift))];
+            height = int(inside ? both & 0xFFFFu : both >> 16);
+            isFlat = (both & 0xFFFFu) == both >> 16;   // all the same, as in a pool
         }
         const ivec2 base = boxLo.xz + (local & ~(size - 1));
         const float tx = (float(base.x + ray.forward.x * size) - ray.origin.x) * ray.inv.x;
@@ -64,8 +72,8 @@ bool traceWater(Node node, GridRay ray, float tMax, uint medium, out GridHit hit
         const bool below = up ? t < tTop : t >= tTop;                              // at the beginning of this block
         const bool crosses = up == below && tTop < tOut;                           // and then on the other side
         if (below != inside || crosses) {
-            if (size == 8 && (both & 0xFFFFu) != both >> 16) {   // look at each column
-                size = 1;
+            if (!isFlat) {   // look at smaller blocks
+                --level;
                 continue;
             }
             if (inside) {
@@ -87,7 +95,7 @@ bool traceWater(Node node, GridRay ray, float tMax, uint medium, out GridHit hit
         cell.xz = tx < tz ? ivec2(beyond.x, beside.y) : ivec2(beside.x, beyond.y);
         if (any(lessThan(cell.xz, boxLo.xz)) || any(greaterThanEqual(cell.xz, boxHi.xz))) break;
         const ivec2 next = cell.xz - boxLo.xz;
-        if (((next ^ local) >> 3) != ivec2(0)) size = 8;
+        if (level < 3 && ((next ^ local) >> (5 + 2 * level)) != ivec2(0)) ++level;   // into another one of the next larger blocks
     }
     if (inside) leave = Leave(min(tExit, tMax), minAxis(far) * vec3(stepDir));
     return false;

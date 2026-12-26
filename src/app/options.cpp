@@ -1,8 +1,11 @@
 #include "app/options.h"
 
 #include "core/log.h"
+#include "core/settings_info.h"
 
+#include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <format>
 #include <stdexcept>
 #include <string_view>
@@ -24,10 +27,12 @@ void parseSize(Options& options, std::string_view text) {
     if (text == "viewport") return;
     if (text == "720p") options.size = glm::uvec2(1280, 720);
     else if (text == "1080p") options.size = glm::uvec2(1920, 1080);
+    else if (text == "1440p") options.size = glm::uvec2(2560, 1440);
+    else if (text == "4K" || text == "4k") options.size = glm::uvec2(3840, 2160);
     else {
         const std::size_t x = text.find('x');
         if (x == std::string_view::npos)
-            throw std::invalid_argument(std::format("--size: '{}' is not 720p, 1080p, viewport or WxH", text));
+            throw std::invalid_argument(std::format("--size: '{}' is not 720p, 1080p, 1440p, 4K, viewport or WxH", text));
         options.size = glm::uvec2(parseNumber("--size", text.substr(0, x), 16, 8192),
                                   parseNumber("--size", text.substr(x + 1), 16, 8192));
     }
@@ -39,6 +44,43 @@ gpu::Validation parseValidation(std::string_view text) {
     if (text == "sync") return gpu::Validation::Sync;
     if (text == "gpu") return gpu::Validation::GpuAssisted;
     throw std::invalid_argument(std::format("--validation: '{}' is not off, core, sync or gpu", text));
+}
+
+CameraPose parseCamera(std::string_view text) {
+    std::vector<float> numbers;
+    for (std::size_t begin = 0; begin <= text.size();) {
+        const std::size_t end = std::min(text.find(',', begin), text.size());
+        float value = 0.0f;
+        const auto [stop, error] = std::from_chars(text.data() + begin, text.data() + end, value);
+        if (error != std::errc{} || stop != text.data() + end) break;
+        numbers.push_back(value);
+        begin = end + 1;
+    }
+    const auto commas = static_cast<std::size_t>(std::count(text.begin(), text.end(), ','));
+    if (numbers.size() != commas + 1 || numbers.size() < 5 || numbers.size() > 6)
+        throw std::invalid_argument(std::format("--camera: '{}' is not X,Y,Z,YAW,PITCH or X,Y,Z,YAW,PITCH,FOV", text));
+    CameraPose pose{{numbers[0], numbers[1], numbers[2]}, numbers[3], numbers[4], {}};
+    if (numbers.size() == 6) pose.fov = numbers[5];
+    if (std::abs(pose.pitch) > 90.0f || (pose.fov && (*pose.fov < 1.0f || *pose.fov > 170.0f)))
+        throw std::invalid_argument(std::format("--camera: '{}' has a pitch beyond 90 degrees or an impossible field of view", text));
+    return pose;
+}
+
+std::pair<std::string, std::string> parseSetting(std::string_view text) {
+    const std::size_t equals = text.find('=');
+    if (equals == std::string_view::npos) throw std::invalid_argument(std::format("--set: '{}' is not NAME=VALUE", text));
+    const std::pair<std::string, std::string> result{text.substr(0, equals), text.substr(equals + 1)};
+    RenderSettings trial;
+    std::string problem;
+    if (!setByText(trial, result.first, result.second, problem)) throw std::invalid_argument(std::format("--set {}: {}", text, problem));
+    return result;
+}
+
+template <class E> E parseName(std::string_view flag, std::string_view text, std::span<const char* const> names) {
+    if (const std::optional<E> value = choiceByName<E>(names, text)) return *value;
+    std::string all;
+    for (const char* name : names) all += std::format("{}{}", all.empty() ? "" : ", ", name);
+    throw std::invalid_argument(std::format("{}: '{}' is not one of {}", flag, text, all));
 }
 
 } // namespace
@@ -84,6 +126,10 @@ Options parseOptions(int argc, const char* const* argv) {
                 throw std::invalid_argument(std::format("--vsync: '{}' is not on or off", state));
             options.vsync = state == "on";
         } else if (flag == "--reflections") options.reflections = true;
+        else if (flag == "--mode") options.renderMode = parseName<RenderMode>(flag, value(), kRenderModeNames);
+        else if (flag == "--preset") options.preset = parseName<Preset>(flag, value(), kPresetNames);
+        else if (flag == "--set") options.settings.push_back(parseSetting(value()));
+        else if (flag == "--camera") options.camera = parseCamera(value());
         else if (flag == "--validation") options.validation = parseValidation(value());
         else if (flag == "--debug-printf") options.debugPrintf = true;
         else if (flag == "--preferences") options.preferences = value();
@@ -93,6 +139,7 @@ Options parseOptions(int argc, const char* const* argv) {
     if (options.guiTest) options.scene = SceneKind::Test; // the script knows its size
     if (options.scene && !options.project.empty()) throw std::invalid_argument("--scene and --project exclude each other");
     if (options.playFrames > 0 && options.mode != Mode::Headless) throw std::invalid_argument("--play needs --headless");
+    if (options.camera && options.mode != Mode::Headless) throw std::invalid_argument("--camera needs --headless");
     if (options.mode == Mode::Headless && options.matchViewport)
         throw std::invalid_argument("--size viewport needs a window");
     return options;
@@ -114,11 +161,17 @@ std::string usage() {
            "  --version, --help\n"
            "\n"
            "Rendering. In a window, these override the saved settings for this run.\n"
-           "  --size SIZE           render resolution: 720p, 1080p, WxH, or viewport (window only)\n"
+           "  --size SIZE           size of the picture: 720p, 1080p, 1440p, 4K, WxH, or viewport (window only)\n"
+           "  --mode NAME           rendering mode, as in the Settings panel\n"
+           "  --preset NAME         low, medium, high or ultra\n"
+           "  --set NAME=VALUE      any graphics setting by its name in scripts, such as shadows=off. Repeatable.\n"
+           "                        Headless starts from the defaults with a fixed render scale of 100 %\n"
+           "  --camera X,Y,Z,YAW,PITCH[,FOV]\n"
+           "                        headless: look from there instead, in voxels and degrees\n"
            "  --samples N           headless: frames to accumulate (default 16)\n"
            "  --play N              headless: play the project for N frames of 1/60 s first; prints what the\n"
            "                        scripts write. A script error makes the run fail\n"
-           "  --reflections         one glossy reflection ray per pixel (slower)\n"
+           "  --reflections         the same as --set reflections=on\n"
            "  --vsync on|off        window only\n"
            "\n"
            "Device and debugging\n"

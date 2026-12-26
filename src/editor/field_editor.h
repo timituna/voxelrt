@@ -40,6 +40,9 @@ public:
     bool changed = false; // the visited copy differs from the original
     const Unavailable* unavailable = nullptr;
     const std::map<std::string, std::string, std::less<>>* help = nullptr; // tooltips by field name
+    const char* label = nullptr;  // instead of the name of the field
+    std::optional<ImVec4> labelColor;
+    float roomRight = 0.0f;       // of the widget, for something behind it
     std::string choicePreview;    // non-empty: shown instead of the current choice
     bool choicePicked = false;    // a drop-down entry was clicked, even the current one
     HeldValue* held = nullptr;    // during play

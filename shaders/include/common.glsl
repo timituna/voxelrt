@@ -1,29 +1,26 @@
-// Bindings (design 6.7) and the types every other include uses.
+// Bindings of set 0 (design 6.7, v4 12.1) and the types every other include uses. The images of a pass are in set 1.
 #ifndef VX_COMMON_GLSL
 #define VX_COMMON_GLSL
 
 #include "gpu_shared.h"
 
-layout(set = 0, binding = 0, rgba8) uniform writeonly image2D sceneImage;
-layout(set = 0, binding = 1, rgba32f) uniform image2D accumImage;
+layout(set = 0, binding = 0, scalar) uniform FrameBlock { Frame frame; };
+layout(set = 0, binding = 1, scalar) uniform SceneBlock { Scene scene; };
 layout(set = 0, binding = 2, scalar) readonly buffer CellBlock { uint chunkCells[]; };    // brick by brick, 2 cells per word
 layout(set = 0, binding = 3, scalar) readonly buffer BrickBlock { ChunkBricks chunkBricks[]; };
-layout(set = 0, binding = 4, scalar) uniform SceneBlock { Scene scene; };
+layout(set = 0, binding = 4, scalar) readonly buffer NoiseBlock { uint blueNoise[]; };
 layout(set = 0, binding = 5, scalar) readonly buffer LightBlock { Light lights[]; };
 layout(set = 0, binding = 6, scalar) readonly buffer InstanceBlock { VolumeInstance instances[]; };
 layout(set = 0, binding = 7, scalar) readonly buffer MaterialBlock { Material materials[]; };   // by number
 layout(set = 0, binding = 8, scalar) writeonly buffer PickBlock { PickResult picks[2]; };   // one per frame in flight
 layout(set = 0, binding = 9, scalar) readonly buffer TableBlock { uint chunkTable[]; };     // see kUniform
 layout(set = 0, binding = 10, scalar) readonly buffer NodeBlock { Node nodes[]; };
-layout(push_constant, scalar) uniform FrameBlock { Frame frame; };
+layout(push_constant, scalar) uniform StepBlock { Step step_; };
 
-// Must match the ids in renderer.cpp.
-layout(constant_id = 0) const uint MAX_BOUNCES = 0u;      // 0: direct lighting only
-layout(constant_id = 1) const bool REFLECTIONS = false;   // --reflections: one glossy ray per pixel
-
-layout(constant_id = 2) const bool TRANSPARENCY = false;  // set while something transparent is in the scene
-layout(constant_id = 3) const bool WATER = false;         // likewise for water
-layout(constant_id = 4) const bool PARTICLES = false;     // likewise for something that makes particles
+// What a pass does not need is left out of its pipeline. Must match SpecId in passes/compute_pass.h.
+layout(constant_id = 0) const bool TRANSPARENCY = false;  // set while something transparent is in the scene
+layout(constant_id = 1) const bool WATER = false;         // likewise for water
+layout(constant_id = 2) const bool PARTICLES = false;     // likewise for something that makes particles
 
 // What a ray travels through, besides the number of a transparent material:
 const uint kAir = 0xFFFFFFFFu;
@@ -31,8 +28,6 @@ const uint kIgnoreTransparent = 0xFFFFFFFEu;   // as if transparent voxels were 
 
 const float PI = 3.14159265358979;
 const float kFar = 1e30;
-const float kUnseen = 2e-5;   // light behind glass or water that would add less than this to a pixel is not looked for.
-                              // The tone mapping shows everything below 1.8e-4 as black
 
 struct Ray {
     vec3 origin;

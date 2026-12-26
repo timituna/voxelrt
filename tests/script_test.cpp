@@ -233,8 +233,8 @@ VX_TEST("script.parts_and_graphics") {
             graphics.max_lights = 4
             graphics.samples_per_pixel = 8
             assert(graphics.samples_per_pixel == 8 and not pcall(function() graphics.samples_per_pixel = 3 end))
-            assert(graphics.reflections and graphics.max_lights == 4 and graphics.resolution == "720p")
-            graphics.resolution = "1080p"
+            assert(graphics.reflections and graphics.max_lights == 4 and graphics.resolution == "1080p")
+            graphics.resolution = "1440p"
             local ok, why = pcall(function() graphics.max_lights = 1000 end)
             assert(not ok and why:find("between 1 and 64"), why)
             assert(not pcall(function() graphics.resolution = "8k" end))
@@ -244,7 +244,7 @@ VX_TEST("script.parts_and_graphics") {
     stage.step();
     stage.checkNoErrors();
     CHECK(stage.printed() == "done");
-    CHECK(stage.host->graphics() == (RenderSettings{.resolution = RenderResolution::R1080p, .samplesPerPixel = 8, .reflections = true, .maxLights = 4}));
+    CHECK(stage.host->graphics() == (RenderSettings{.resolution = RenderResolution::R1440p, .samplesPerPixel = 8, .maxLights = 4, .reflections = true}));
 }
 
 VX_TEST("script.vectors") {

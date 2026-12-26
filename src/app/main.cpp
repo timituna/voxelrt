@@ -52,16 +52,17 @@ int runHeadless(const Options& options) {
                                                   .settings = headlessSettings(options),
                                                   .debugPrintf = options.debugPrintf,
                                                   .game = game.get(),
-                                                  .playFrames = options.playFrames});
+                                                  .playFrames = options.playFrames,
+                                                  .camera = options.camera});
     io::writePng(options.headlessOutput, result.image);
     log::info("wrote {} ({} x {}, {} samples; scene ready in {:.2f} s)", options.headlessOutput, size.x, size.y,
               options.samples, buildTime.count());
     for (const PassStatistics& pass : result.passes)
-        log::info("GPU {}: median {:.3f} ms, worst {:.3f} ms", pass.name, pass.medianMs, pass.worstMs);
+        log::info("GPU {}: median {:.3f} ms, slowest 1 % {:.3f} ms, worst {:.3f} ms", pass.name, pass.medianMs, pass.slowestPercentMs, pass.worstMs);
 
     bool hasScriptError = false;
     if (game) {
-        log::info("CPU play: median {:.3f} ms, worst {:.3f} ms", result.play.medianMs, result.play.worstMs);
+        log::info("CPU play: median {:.3f} ms, slowest 1 % {:.3f} ms, worst {:.3f} ms", result.play.medianMs, result.play.slowestPercentMs, result.play.worstMs);
         game->stop();
         for (const ConsoleLine& line : game->console()) {
             const std::string text = std::format("{}{}: {}{}", line.file, line.line > 0 ? std::format(":{}", line.line) : "", line.text, line.count > 1 ? std::format(" (x{})", line.count) : "");

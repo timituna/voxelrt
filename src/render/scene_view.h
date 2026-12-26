@@ -10,8 +10,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
+
+#include <glm/gtc/quaternion.hpp>
 
 namespace vx::render {
 
@@ -58,6 +61,12 @@ struct ViewOptions {
     glm::ivec3 selectionOrigin{0};
     // What the simulation has made (design v3 9). Valid until the view is drawn.
     std::span<const VisibleParticle> particles = {};
+    struct Pose {
+        glm::vec3 position{0.0f};
+        glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
+        std::optional<float> fovY;
+    };
+    std::optional<Pose> camera = {}; // instead of where the active one is
 };
 
 struct SceneView {

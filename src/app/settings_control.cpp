@@ -1,24 +1,40 @@
 #include "app/settings_control.h"
 
+#include "core/settings_info.h"
 #include "io/settings_file.h"
 
 #include <utility>
 
 namespace vx::app {
+namespace {
+
+void applyFlags(const Options& flags, RenderSettings& settings, RenderMode mode) {
+    if (flags.preset) apply(presetOf(mode, *flags.preset), settings);
+    if (flags.reflections) settings.reflections = *flags.reflections;
+    std::string problem; // parseOptions() has made sure that there is none
+    for (const auto& [name, value] : flags.settings) setByText(settings, name, value, problem);
+}
+
+} // namespace
 
 SettingsControl::SettingsControl(std::filesystem::path file, const Options& flags) : file_(std::move(file)) {
     if (!file_.empty()) saved_ = io::loadSettings(file_);
     stored_ = current_ = saved_;
-    if (flags.reflections) current_.render.reflections = *flags.reflections;
+    if (flags.renderMode) current_.mode = *flags.renderMode;
+    applyFlags(flags, current_.render(), current_.mode);
     if (flags.vsync) current_.display.vsync = *flags.vsync;
-    if (flags.matchViewport) current_.render.resolution = RenderResolution::MatchViewport;
-    else if (flags.size == glm::uvec2(1280, 720)) current_.render.resolution = RenderResolution::R720p;
-    else if (flags.size == glm::uvec2(1920, 1080)) current_.render.resolution = RenderResolution::R1080p;
+    if (flags.matchViewport) current_.render().resolution = RenderResolution::MatchViewport;
+    else if (flags.size == glm::uvec2(1280, 720)) current_.render().resolution = RenderResolution::R720p;
+    else if (flags.size == glm::uvec2(1920, 1080)) current_.render().resolution = RenderResolution::R1080p;
+    else if (flags.size == glm::uvec2(2560, 1440)) current_.render().resolution = RenderResolution::R1440p;
+    else if (flags.size == glm::uvec2(3840, 2160)) current_.render().resolution = RenderResolution::R4K;
     else customSize_ = flags.size;
 }
 
 void SettingsControl::change(const GraphicsSettings& wanted) {
-    copyChangedFields(current_.render, wanted.render, saved_.render);
+    if (wanted.mode != current_.mode) saved_.mode = wanted.mode;
+    copyChangedFields(current_.fast, wanted.fast, saved_.fast);
+    saved_.presets = wanted.presets;
     copyChangedFields(current_.display, wanted.display, saved_.display);
     current_ = wanted;
 }
@@ -30,8 +46,11 @@ void SettingsControl::saveIfChanged() {
 }
 
 RenderSettings headlessSettings(const Options& flags) {
-    RenderSettings settings;
-    if (flags.reflections) settings.reflections = *flags.reflections;
+    const RenderMode mode = flags.renderMode.value_or(RenderMode::Fast);
+    RenderSettings settings = defaultsOf(mode);
+    settings.automaticScale = false; // the picture must not depend on the speed of the machine
+    settings.renderScale = 100;
+    applyFlags(flags, settings, mode);
     return settings;
 }
 

@@ -1,0 +1,31 @@
+// Puts the picture together at the render resolution, still without tone mapping: all light, and what the editor adds.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "include/image_pass.glsl"
+#include "include/dda.glsl"
+#include "include/surface.glsl"
+
+layout(constant_id = 6) const bool KEEP_RAW = false;    // the picture that stands still is made from what was not filtered
+
+layout(set = 1, binding = 0, rgba16f) uniform readonly image2D radianceImage;
+layout(set = 1, binding = 1, rgba16f) uniform readonly image2D ambientImage;
+layout(set = 1, binding = 2, rgba32ui) uniform readonly uimage2D surfaceImage;
+layout(set = 1, binding = 3, rgba16f) uniform readonly image2D signalImage;
+layout(set = 1, binding = 4, rgba16f) uniform readonly image2D rawSignalImage;
+layout(set = 1, binding = 5, rgba16f) uniform writeonly image2D colorImage;
+layout(set = 1, binding = 6, rgba16f) uniform writeonly image2D rawColorImage;
+
+vec3 picture(ivec2 pixel, uint seen, vec4 signal) {
+    vec3 color = imageLoad(radianceImage, pixel).rgb + imageLoad(ambientImage, pixel).rgb * mix(1.0, signal.a, frame.aoStrength);
+    color = mix(color, vec3(1.0, 0.36, 0.03), float(seen >> kHighlightShift) / 255.0);
+    if ((seen & kShownDimmed) != 0u) color = mix(color, vec3(luminance(color)), 0.45) * 0.45; // outside of the open group
+    return min(color, vec3(60000.0)); // more does not fit
+}
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, ivec2(frame.renderSize)))) return;
+    const uint seen = imageLoad(surfaceImage, pixel).x;
+    imageStore(colorImage, pixel, vec4(picture(pixel, seen, imageLoad(signalImage, pixel)), 1.0));
+    if (KEEP_RAW) imageStore(rawColorImage, pixel, vec4(picture(pixel, seen, imageLoad(rawSignalImage, pixel)), 1.0));
+}

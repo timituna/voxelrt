@@ -223,6 +223,11 @@ VkExtent2D Window::pixelSize() const {
     return {static_cast<uint32_t>(width), static_cast<uint32_t>(height)};
 }
 
+float Window::refreshRate() const {
+    const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window_));
+    return mode ? mode->refresh_rate : 0.0f;
+}
+
 float Window::displayScale() const {
     const float scale = SDL_GetWindowDisplayScale(window_);
     return scale > 0.0f ? scale : 1.0f;

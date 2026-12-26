@@ -18,14 +18,15 @@ class GpuTimer {
 public:
     explicit GpuTimer(Context& context);
 
-    // Results of the frame that last used this slot. Call after its fence has signalled.
+    // Results of the frame that last used this slot: one for each name, in the order in which they came first. Call after
+    // its fence has signalled.
     std::vector<PassTime> collect(uint32_t slot);
 
     void begin(VkCommandBuffer cmd, uint32_t slot);                   // start of the frame
     void endPass(VkCommandBuffer cmd, uint32_t slot, const char* name); // time since the previous mark
 
 private:
-    static constexpr uint32_t kMaxMarks = 8;
+    static constexpr uint32_t kMaxMarks = 256;
     struct Slot {
         UniqueQueryPool pool;
         std::vector<const char*> passes;

@@ -53,11 +53,17 @@ inline void withGpu(const std::function<void(gpu::Context&)>& body, gpu::Validat
     CHECK_MSG(stats->messages == 0, "{} validation messages, see above", stats->messages.load());
 }
 
+inline RenderSettings classicReflections() {
+    RenderSettings settings = app::plainSettings();
+    settings.reflections = true;
+    return settings;
+}
+
 // A renderer that stays alive between edits, like in the windowed app.
 class Session {
 public:
     Session(gpu::Context& context, VkExtent2D extent)
-        : context_(context), renderer_(context, {.shaderDir = kShaderDir, .extent = extent, .decodeImage = io::decodeImage}), frames_(context), timer_(context) {}
+        : context_(context), renderer_(context, {.shaderDir = kShaderDir, .extent = extent, .settings = app::plainSettings(), .decodeImage = io::decodeImage}), frames_(context), timer_(context) {}
     ~Session() { context_.waitIdle(); }
 
     render::Renderer& renderer() { return renderer_; }
@@ -90,19 +96,23 @@ public:
         return answers;
     }
     render::Pick pick(World& world, glm::uvec2 pixel) { return picks(world, {pixel}).front(); }
-    RenderSettings settings;
+    RenderSettings settings = app::plainSettings();
     render::ViewOptions options;
 
     // Renders the current world until it has accumulated exactly `samples`.
     std::vector<uint8_t> image(World& world, uint32_t samples) {
-        renderer_.apply({.maxSteps = 1}); // start again, even if nothing has changed
         renderer_.apply(settings);
+        renderer_.restartSequence(); // also if nothing has changed
         frame(world);
         for (int i = 0; renderer_.samples() < samples; ++i) {
             CHECK_MSG(i < 1000, "the image never settles");
             frame(world);
         }
         CHECK(renderer_.samples() == samples);
+        return shown();
+    }
+    // The picture of the last frame.
+    std::vector<uint8_t> shown() {
         context_.waitIdle();
         const std::vector<std::byte> bytes = gpu::readImage(context_, renderer_.output(), 4);
         const auto* first = reinterpret_cast<const uint8_t*>(bytes.data());
@@ -121,6 +131,7 @@ private:
 inline void checkGolden(World& world, const char* name, app::HeadlessDesc desc) {
     withGpu([&](gpu::Context& context) {
         desc.shaderDir = kShaderDir;
+        if (desc.settings == RenderSettings{}) desc.settings = app::plainSettings();
         const io::ImageRgba8 image = app::renderHeadless(context, world, desc).image;
 
         const std::filesystem::path golden = std::filesystem::path(VX_SOURCE_DIR) / "tests/golden" / name;
@@ -142,6 +153,14 @@ inline void checkGolden(app::SceneKind kind, const char* name, const app::Headle
     World world;
     app::buildScene(world, kind);
     checkGolden(world, name, desc);
+}
+
+// Of the bytes of two pictures of the same size.
+inline double meanDifference(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
+    CHECK(a.size() == b.size());
+    double sum = 0.0;
+    for (std::size_t i = 0; i < a.size(); ++i) sum += std::abs(int(a[i]) - int(b[i]));
+    return sum / double(a.size());
 }
 
 struct Stage { // a camera at (0, 0, 60) looking along -z, a sky, and three materials

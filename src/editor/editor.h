@@ -46,9 +46,11 @@ struct FrameInfo {
     ProjectInfo project;
 
     ImTextureID sceneTexture = ImTextureID_Invalid;
-    glm::uvec2 renderSize{0};
+    glm::uvec2 renderSize{0};              // of the picture
+    glm::uvec2 scaledSize{0};              // what the upscaler makes it from
+    bool isCompiling = false;              // the picture still has the settings from before
     GraphicsSettings settings;             // in use, including command-line overrides
-    std::optional<glm::uvec2> customSize;  // --size WxH replaces settings.render.resolution
+    std::optional<glm::uvec2> customSize;  // --size WxH replaces settings.render().resolution
     std::map<std::string, std::string, std::less<>> unavailableSettings; // field name -> why
     uint32_t samples = 0;
     std::optional<PickAnswer> pick;
@@ -77,7 +79,7 @@ struct FrameInfo {
     uint32_t validationMessages = 0;
 };
 
-enum class Request { Undo, Redo, Save, CloseProject, Quit, BrowseForProject, BrowseForVoxFile, BrowseForImage, Play, Pause, Step, Stop };
+enum class Request { Undo, Redo, Save, CloseProject, Quit, BrowseForProject, BrowseForVoxFile, BrowseForImage, Play, Pause, Step, Stop, BrowseForPreset };
 enum class UnsavedAnswer { Save, Discard, Cancel };
 
 struct ImageChoice { // a file for one side of a material
@@ -95,6 +97,7 @@ struct Output {
     std::optional<UnsavedAnswer> unsavedAnswer;
     std::optional<GraphicsSettings> settings;    // not part of the World, not undoable
     bool resolutionPicked = false;               // drop customSize
+    std::optional<UserPreset> exportPreset;      // as a file: the user chooses the folder
     std::optional<PickQuestion> pick;
     std::optional<Transform> cameraMove;         // during play, by flying around
     bool previewWaves = false;                   // the water moves, also while the scene is edited

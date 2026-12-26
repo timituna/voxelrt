@@ -38,7 +38,7 @@ VX_TEST("rules.module_dependencies") {
     for (const fs::directory_entry& entry : fs::recursive_directory_iterator(fs::path(VX_SOURCE_DIR) / "src")) {
         if (entry.path().extension() != ".h" && entry.path().extension() != ".cpp") continue;
         ++files;
-        const std::string module = entry.path().parent_path().filename().string();
+        const std::string module = fs::relative(entry.path(), fs::path(VX_SOURCE_DIR) / "src").begin()->string(); // it may have folders
         const std::string file = entry.path().filename().string();
         CHECK_MSG(kRules.contains(module), "{} has no rule: add one here and to design 4.2", module);
         const Rule& rule = kRules.at(module);

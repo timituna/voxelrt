@@ -1,0 +1,47 @@
+// Lights the surfaces that the first pass has found: the sun and lamps with hard shadows, and one ray that looks how closed in
+// each place is.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "include/trace.glsl"
+
+layout(constant_id = 6) const bool AMBIENT_OCCLUSION = true;
+
+layout(set = 1, binding = 0, rgba16f) uniform image2D radianceImage;
+layout(set = 1, binding = 1, rgba16f) uniform readonly image2D ambientImage;
+layout(set = 1, binding = 2, rgba16f) uniform readonly image2D throughputImage;
+layout(set = 1, binding = 3, rgba32f) uniform readonly image2D positionImage;
+layout(set = 1, binding = 4, rgba32ui) uniform readonly uimage2D surfaceImage;
+layout(set = 1, binding = 5, rgba32ui) uniform readonly uimage2D frontImage;
+layout(set = 1, binding = 6, rgba16f) uniform writeonly image2D signalImage;       // a: 1 = open sky, 0 = something right in front
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, ivec2(frame.renderSize)))) return;
+    seedRng(uvec2(pixel), 8u);
+
+    const uvec4 seen = imageLoad(surfaceImage, pixel);
+    const vec4 position = imageLoad(positionImage, pixel);
+    Hit hit;
+    if ((seen.x & kSeen) != 0u) {
+        hit = unpackHit(position.xyz, position.w, seen.x, seen.y, seen.z);
+        const vec3 dir = unpackDirection(seen.w), throughput = imageLoad(throughputImage, pixel).rgb;
+        const Surface surface = surfaceOf(seenMaterial(hit, dir, hit.t));
+        const vec3 light = throughput * sunAndLights(hit, surface, -dir, throughput, kAllShadows);
+        imageStore(radianceImage, pixel, vec4(imageLoad(radianceImage, pixel).rgb + light, 0.0));
+    }
+
+    float open = 1.0;
+    if (AMBIENT_OCCLUSION && largest(imageLoad(ambientImage, pixel).rgb) > (TRANSPARENCY ? frame.unseen : 0.0)) {
+        if ((seen.x & kAoOfFront) != 0u) {
+            const uvec4 front = imageLoad(frontImage, pixel);
+            const float distance = uintBitsToFloat(front.x);
+            const Ray ray = cameraRay(vec2(pixel) + step_.jitter, vec2(frame.renderSize));
+            hit = unpackHit(ray.origin + ray.dir * distance, distance, front.y, front.z, front.w);
+        }
+        // Transparent voxels do not darken anything.
+        const vec3 dir = sampleCosineHemisphere(hit.normal, nextSample2D());
+        Hit blocker;
+        if (traceScene(Ray(hit.rayOrigin, dir), frame.aoDistance, TRANSPARENCY ? kIgnoreTransparent : kAir, blocker)) open = blocker.t / frame.aoDistance;
+    }
+    imageStore(signalImage, pixel, vec4(0.0, 0.0, 0.0, open));
+}

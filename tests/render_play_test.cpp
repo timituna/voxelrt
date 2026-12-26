@@ -22,13 +22,6 @@ Transform pose(glm::vec3 position, float degrees = 0.0f, glm::vec3 axis = {0, 1,
     return {position, glm::angleAxis(glm::radians(degrees), glm::normalize(axis))};
 }
 
-double meanDifference(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
-    CHECK(a.size() == b.size());
-    double sum = 0.0;
-    for (std::size_t i = 0; i < a.size(); ++i) sum += std::abs(int(a[i]) - int(b[i]));
-    return sum / double(a.size());
-}
-
 const uint8_t* pixel(const std::vector<uint8_t>& image, uint32_t x, uint32_t y) {
     return &image[(y * kSmall.width + x) * 4];
 }

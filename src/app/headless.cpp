@@ -23,11 +23,19 @@ public:
         }
     }
     void add(const char* name, double ms) { add({{name, ms}}); }
+    void addWithSum(std::vector<gpu::PassTime> frame) {
+        if (frame.empty()) return;
+        double sum = 0.0;
+        for (const gpu::PassTime& pass : frame) sum += pass.ms;
+        frame.push_back({"together", sum});
+        add(frame);
+    }
     std::vector<PassStatistics> summarize() {
         std::vector<PassStatistics> result;
         for (Series& series : series_) {
             std::sort(series.ms.begin(), series.ms.end());
-            result.push_back({series.name, series.ms[series.ms.size() / 2], series.ms.back()});
+            const std::size_t count = series.ms.size();
+            result.push_back({series.name, series.ms[count / 2], series.ms[count - 1 - count / 100], series.ms.back()});
         }
         return result;
     }
@@ -40,7 +48,25 @@ private:
     std::vector<Series> series_;
 };
 
+glm::quat rotation(const CameraPose& pose) {
+    return glm::angleAxis(glm::radians(pose.yaw), glm::vec3(0, 1, 0)) * glm::angleAxis(glm::radians(pose.pitch), glm::vec3(1, 0, 0));
+}
+
 } // namespace
+
+RenderSettings plainSettings() {
+    RenderSettings settings;
+    settings.automaticScale = false;
+    settings.renderScale = 100;
+    settings.upscaler = Upscaler::Simple;
+    settings.sharpness = 0.0f;
+    settings.filterLight = false;
+    settings.waterShadows = WaterShadows::All;
+    settings.blurryReflections = true;
+    settings.reflectionRoughness = 1.0f;
+    settings.lightCutoff = LightCutoff::Low;
+    return settings;
+}
 
 HeadlessResult renderHeadless(gpu::Context& context, World& world, const HeadlessDesc& desc) {
     render::Renderer renderer(context, {.shaderDir = desc.shaderDir,
@@ -59,20 +85,22 @@ HeadlessResult renderHeadless(gpu::Context& context, World& world, const Headles
             desc.game->advance(Game::kStep);
             play.add("play", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         } else if (!desc.game) updateDerived(world);
-        const render::SceneView view = desc.game ? render::extract(desc.game->world(), {.selection = nullptr, .particles = desc.game->particles()})
-                                                 : render::extract(world);
+        render::ViewOptions options;
+        if (desc.game) options.particles = desc.game->particles();
+        if (desc.camera) options.camera = render::ViewOptions::Pose{desc.camera->position, rotation(*desc.camera), desc.camera->fov ? std::optional(glm::radians(*desc.camera->fov)) : std::nullopt};
+        const render::SceneView view = render::extract(desc.game ? desc.game->world() : world, options);
         renderer.prepare(view);
         if (renderer.isMemoryFull()) throw gpu::Error(renderer.problem());
 
         gpu::FrameSlot& slot = frames.waitForSlot();
-        statistics.add(timer.collect(slot.index));
+        statistics.addWithSum(timer.collect(slot.index));
         frames.begin(slot);
         timer.begin(slot.cmd, slot.index);
         renderer.record(slot.cmd, slot.index, view, timer);
         frames.submit(slot, VK_NULL_HANDLE);
     }
     context.waitIdle();
-    for (uint32_t slot = 0; slot < gpu::kFramesInFlight; ++slot) statistics.add(timer.collect(slot));
+    for (uint32_t slot = 0; slot < gpu::kFramesInFlight; ++slot) statistics.addWithSum(timer.collect(slot));
 
     const std::vector<std::byte> bytes = gpu::readImage(context, renderer.output(), 4);
     HeadlessResult result;

@@ -1,0 +1,45 @@
+// Smooths the noise of ambient occlusion (design v4 6.2): every pass looks at 5 x 5 pixels, each time twice as far apart, and
+// takes only those that are on the same face, or on a parallel one that is hardly in front of it or behind it. So edges stay
+// sharp, and a wall becomes smooth.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "include/image_pass.glsl"
+#include "include/dda.glsl"
+#include "include/surface.glsl"
+
+layout(set = 1, binding = 0, rgba16f) uniform readonly image2D sourceImage;
+layout(set = 1, binding = 1, rgba16f) uniform writeonly image2D targetImage;
+layout(set = 1, binding = 2, rgba32ui) uniform readonly uimage2D surfaceImage;
+layout(set = 1, binding = 3, rgba32ui) uniform readonly uimage2D frontImage;
+
+// Face and plane of the surface whose occlusion the pixel has, as planeDistance() wants them. x = kNone: none.
+uvec2 planeAt(ivec2 pixel) {
+    const uvec4 seen = imageLoad(surfaceImage, pixel);
+    if ((seen.x & kAoOfFront) != 0u) return imageLoad(frontImage, pixel).yz;
+    return (seen.x & (kSeen | kSeenParticle)) == kSeen ? seen.xy : uvec2(kNone);
+}
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy), size = ivec2(frame.renderSize);
+    if (any(greaterThanEqual(pixel, size))) return;
+    const vec4 own = imageLoad(sourceImage, pixel);
+    const uvec2 plane = planeAt(pixel);
+    float sum = own.a, total = 1.0;
+    if (plane.x != kNone) {
+        const float weights[3] = float[](1.0, 2.0 / 3.0, 1.0 / 6.0);
+        const int spacing = 1 << step_.pass;
+        for (int y = -2; y <= 2; ++y)
+            for (int x = -2; x <= 2; ++x) {
+                const ivec2 other = pixel + ivec2(x, y) * spacing;
+                if ((x == 0 && y == 0) || any(lessThan(other, ivec2(0))) || any(greaterThanEqual(other, size))) continue;
+                const uvec2 otherPlane = planeAt(other);
+                if (otherPlane.x == kNone) continue;
+                const int apart = planeDistance(plane, otherPlane);
+                if (apart > 2) continue;
+                const float weight = weights[abs(x)] * weights[abs(y)] / float(1 + 3 * apart);
+                sum += weight * imageLoad(sourceImage, other).a;
+                total += weight;
+            }
+    }
+    imageStore(targetImage, pixel, vec4(own.rgb, sum / total));
+}

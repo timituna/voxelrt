@@ -1,0 +1,26 @@
+// The last pass: makes the picture sharper where the upscaler has made it soft, and brings it into the range of a display.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "include/image_pass.glsl"
+#include "include/tonemap.glsl"
+
+layout(set = 1, binding = 0, rgba16f) uniform readonly image2D pictureImage;
+layout(set = 1, binding = 1, rgba8) uniform writeonly image2D outputImage;
+
+vec3 colorAt(ivec2 pixel) {
+    return toneMap(imageLoad(pictureImage, clamp(pixel, ivec2(0), ivec2(frame.outputSize) - 1)).rgb * frame.exposure);
+}
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, ivec2(frame.outputSize)))) return;
+    vec3 color = colorAt(pixel);
+    if (frame.sharpness > 0.0) {   // less where the contrast is high already, so that nothing gets a seam
+        const vec3 a = colorAt(pixel + ivec2(0, -1)), b = colorAt(pixel + ivec2(-1, 0)), c = colorAt(pixel + ivec2(1, 0)), d = colorAt(pixel + ivec2(0, 1));
+        const vec3 lowest = min(color, min(min(a, b), min(c, d))), highest = max(color, max(max(a, b), max(c, d)));
+        const vec3 room = clamp(min(lowest, 1.0 - highest) / max(highest, vec3(1e-4)), 0.0, 1.0);
+        const float weight = -0.2 * frame.sharpness * sqrt(luminance(room));
+        color = clamp((color + weight * (a + b + c + d)) / (1.0 + 4.0 * weight), 0.0, 1.0);
+    }
+    imageStore(outputImage, pixel, vec4(srgbEncode(color), 1.0));
+}

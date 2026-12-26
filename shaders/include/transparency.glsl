@@ -62,7 +62,7 @@ bool nextSurface(inout Path path, inout vec3 light, float darkest, out Hit hit) 
 vec3 lightThrough(Hit hit, vec3 direction, float distance, vec3 light, float darkest) {
     if (!TRANSPARENCY) return isOccluded(Ray(hit.rayOrigin, direction), distance) ? vec3(0.0) : light;
     Path path = Path(Ray(hit.rayOrigin, direction), hit.medium, distance);
-    for (uint surfaces = 0u; surfaces <= scene.maxTransparentSurfaces; ++surfaces) {
+    for (uint surfaces = 0u; surfaces <= frame.maxTransparentSurfaces; ++surfaces) {
         Hit blocker;
         if (!nextSurface(path, light, darkest, blocker)) return largest(light) < darkest ? vec3(0.0) : light;
         const float transmission = transmissionOf(materialOf(blocker));

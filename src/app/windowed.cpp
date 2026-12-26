@@ -14,6 +14,7 @@
 #include "io/image_import.h"
 #include "io/image_io.h"
 #include "io/project_file.h"
+#include "io/settings_file.h"
 #include "io/recent_projects.h"
 #include "io/vox_import.h"
 #include "present/display.h"
@@ -49,6 +50,8 @@ public:
         switch (wanted) {
         case RenderResolution::R720p: return {1280, 720};
         case RenderResolution::R1080p: return {1920, 1080};
+        case RenderResolution::R1440p: return {2560, 1440};
+        case RenderResolution::R4K: return {3840, 2160};
         case RenderResolution::MatchViewport: break;
         }
         const glm::uvec2 now(current.width, current.height);
@@ -176,10 +179,11 @@ private:
             return;
         }
         updateDerived(session_->world()); // the UI phase of the first frame already reads it
-        const glm::uvec2 size = resolution_.resolve(settings_.customSize(), settings_.current().render.resolution, viewport_, {1280, 720});
+        const glm::uvec2 size = resolution_.resolve(settings_.customSize(), settings_.current().render().resolution, viewport_, {1280, 720});
         renderer_ = std::make_unique<render::Renderer>(
             context_, render::RendererDesc{.shaderDir = baseDir() / "shaders", .extent = {size.x, size.y},
-                                           .settings = settings_.current().render, .decodeImage = io::decodeImage, .debugPrintf = options_.debugPrintf});
+                                           .settings = settings_.current().render(), .decodeImage = io::decodeImage,
+                                           .debugPrintf = options_.debugPrintf, .compileInBackground = !options_.guiTest});
         sceneTexture_ = display_.setSceneImage(renderer_->output().view());
         session_->history().setChunkLimit(renderer_->maxChunks());
         window_.setTitle((session_->name() + " - voxel-app").c_str());
@@ -222,7 +226,7 @@ private:
             library_->refresh();
             updateDerived(session_->world());
             try {
-                game_ = std::make_unique<Game>(session_->world(), Game::Desc{.scripts = library_->texts(), .graphics = settings_.current().render});
+                game_ = std::make_unique<Game>(session_->world(), Game::Desc{.scripts = library_->texts(), .graphics = settings_.current().render()});
             } catch (const std::runtime_error& error) {
                 log::error("{}", error.what());
 #if VX_HAS_EDITOR
@@ -466,7 +470,12 @@ private:
 
         // ---- 8. render -----------------------------------------------------------------------------
         gpu::FrameSlot& slot = frames_.waitForSlot();
-        if (std::vector<gpu::PassTime> times = timer_.collect(slot.index); !times.empty()) passTimes_ = std::move(times);
+        if (std::vector<gpu::PassTime> times = timer_.collect(slot.index); !times.empty()) {
+            passTimes_ = std::move(times);
+            double total = 0.0;
+            for (const gpu::PassTime& pass : passTimes_) total += pass.ms;
+            if (renderer_) renderer_->addGpuTime(total, window_.refreshRate());
+        }
         if (renderer_) lastPick_ = renderer_->collectPick(slot.index);
         if (lastPick_ && guiTest_) guiTest_->onPick(*lastPick_);
         const std::optional<uint32_t> image = display_.acquire(slot);
@@ -485,7 +494,7 @@ private:
 
     bool isScripted() const { return options_.guiTest || options_.frames > 0; }
 
-    const RenderSettings& renderSettings() const { return game_ ? game_->graphics() : settings_.current().render; }
+    const RenderSettings& renderSettings() const { return game_ ? game_->graphics() : settings_.current().render(); }
 
     void applyRenderSettings() {
         renderer_->apply(renderSettings());
@@ -520,7 +529,9 @@ private:
         info.sceneTexture = sceneTexture_;
         info.renderSize = {renderer_->extent().width, renderer_->extent().height};
         info.settings = settings_.current();
-        info.settings.render = renderSettings();
+        info.settings.render() = renderSettings();
+        info.scaledSize = renderer_->renderSize();
+        info.isCompiling = renderer_->isCompiling();
         info.customSize = settings_.customSize();
         info.samples = renderer_->samples();
         info.pick.reset();
@@ -543,9 +554,10 @@ private:
         edits = std::exchange(ui.edits, {});
         if (ui.pick) pick = render::PickRequest{ui.pick->pixel, ui.pick->id};
         if (ui.settings && game_) {
-            game_->setGraphics(ui.settings->render);
+            game_->setGraphics(ui.settings->render());
             GraphicsSettings kept = settings_.current(); // those of the display are the user's, also now
             kept.display = ui.settings->display;
+            kept.presets = ui.settings->presets;
             settings_.change(kept);
         } else if (ui.settings) settings_.change(*ui.settings);
         if (ui.cameraMove && playState_ == PlayState::Paused) game_->moveFreeCamera(*ui.cameraMove);
@@ -569,6 +581,8 @@ private:
         if (!isAllDone) return;
         if (ui.openProject) leave("opening another project", [this, path = *ui.openProject] { tryToOpen(path); });
         if (ui.importVox) importVox(*ui.importVox);
+        if (ui.exportPreset && fileDialog_.chooseFolder(window_.handle()))
+            dialogAnswer_ = [this, preset = *ui.exportPreset](const std::string& path) { exportPreset(preset, path); };
         if (ui.importImage) importImage(*ui.importImage);
         if (ui.unsavedAnswer) {
             const auto action = std::exchange(leaveAction_, nullptr);
@@ -599,6 +613,10 @@ private:
         case editor::Request::BrowseForImage:
             if (fileDialog_.chooseFile(window_.handle(), "Images", "png;jpg;jpeg"))
                 dialogAnswer_ = [this](const std::string& path) { if (session_) editor_.onImageChosen(path); };
+            break;
+        case editor::Request::BrowseForPreset:
+            if (fileDialog_.chooseFile(window_.handle(), "Graphics presets", "json"))
+                dialogAnswer_ = [this](const std::string& path) { importPreset(path); };
             break;
         case editor::Request::Play: play(); break;
         case editor::Request::Pause:
@@ -634,6 +652,34 @@ private:
             error = failure.what();
         }
         if (!error.empty()) editor_.showProblems("The image was not added.", {error});
+    }
+
+    void importPreset(const std::string& path) {
+        try {
+            GraphicsSettings settings = settings_.current();
+            UserPreset preset = io::loadPreset(path);
+            std::erase_if(settings.presets, [&](const UserPreset& p) { return p.name == preset.name && p.mode == preset.mode; });
+            const std::string name = preset.name;
+            settings.presets.push_back(std::move(preset));
+            settings_.change(settings);
+            if (session_) editor_.showMessage(std::format("Imported the preset \"{}\".", name));
+        } catch (const std::exception& error) {
+            if (session_) editor_.showProblems("The preset could not be imported", {error.what()});
+        }
+    }
+
+    void exportPreset(const UserPreset& preset, const std::string& folder) {
+        std::string name = preset.name;
+        for (char& c : name)
+            if (static_cast<unsigned char>(c) < 32 || std::string_view("/\\:*?\"<>|.").find(c) != std::string_view::npos) c = '_';
+        const std::filesystem::path file = std::filesystem::path(folder) / (name + ".json");
+        try {
+            if (std::filesystem::exists(file)) throw std::runtime_error(std::format("{} exists already.", file.string()));
+            io::savePreset(file, preset);
+            if (session_) editor_.showMessage(std::format("Saved as {}.", file.string()));
+        } catch (const std::exception& error) {
+            if (session_) editor_.showProblems("The preset could not be exported", {error.what()});
+        }
     }
 
     void importVox(const std::string& path) {

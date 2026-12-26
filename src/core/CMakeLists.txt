@@ -4,6 +4,7 @@ add_library(vx_core STATIC
     input.cpp
     log.cpp
     raycast.cpp
+    settings_info.cpp
     systems.cpp
     undo.cpp
     uuid.cpp

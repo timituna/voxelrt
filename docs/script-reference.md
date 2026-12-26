@@ -517,10 +517,29 @@ The settings of the Graphics tab. Changes are gone when play stops.
 
 | Field | Type | At first | |
 |---|---|---|---|
-| `resolution` | text | "720p" | a change takes a moment; "720p", "1080p", "match viewport" |
-| `samples_per_pixel` | number | 1 | in every frame; safe to change during action; 1, 2, 4, 8 or 16 |
-| `reflections` | true/false | false | a change can take a moment the first time |
-| `max_steps` | number | 512 | how far rays go; safe to change during action; 16 to 4096 |
-| `max_transparent_surfaces` | number | 8 | that one ray passes; safe to change during action; 1 to 32 |
-| `max_lights` | number | 8 | that are used at the same time; safe to change during action; 1 to 64 |
+| `resolution` | text | "1080p" | The size of the picture in pixels. Independent of the size of the window: the picture is scaled to fit.; "720p", "1080p", "1440p", "4k", "match viewport" |
+| `automatic_scale` | true/false | true | Computes fewer pixels when the graphics card is too slow for the chosen frame rate, and more when it has time left. It changes nothing but the render scale, so a heavy scene can still run slower than that. |
+| `render_scale` | number | 100 | How many pixels are computed before the upscaler makes the picture out of them, in percent of its width and height.; 33 to 100 |
+| `target_fps` | number | 60 | What the automatic scale aims for, in frames per second.; 10 to 500 |
+| `match_refresh_rate` | true/false | false | Aims for the refresh rate of the display instead. |
+| `lowest_scale` | number | 67 | The automatic scale does not go below this, in percent.; 33 to 100 |
+| `highest_scale` | number | 100 | The automatic scale does not go above this, in percent.; 33 to 100 |
+| `upscaler` | text | "temporal" | Simple: uses only the current frame. Temporal: also uses the frames before it, so that edges are smooth and details stay sharp.; "simple", "temporal" |
+| `sharpness` | number | 0.3 | Sharpens the picture after the upscaler.; 0 to 1 |
+| `samples_per_pixel` | number | 1 | How many rays each pixel gets in every frame. The cost rises in proportion. A picture that stands still becomes smooth by itself.; 1, 2, 4, 8 or 16 |
+| `shadows` | text | "hard" | Hard: one ray for each light. Off: light goes through walls.; "off", "hard" |
+| `max_lights` | number | 8 | How many point lights and spotlights are used: first those that are marked as important, then the ones nearest to the camera. Each one costs a ray per pixel.; 1 to 64 |
+| `ambient_occlusion` | true/false | true | Corners and narrow places get less light from the sky. One ray per pixel. |
+| `ao_distance` | number | 48 | How far away something can still darken a place, in voxels.; 1 to 512 |
+| `ao_strength` | number | 1 | How dark closed in places become.; 0 to 1 |
+| `filter_light` | true/false | true | Smooths the grain of ambient occlusion across faces, without touching edges and textures. |
+| `filter_strength` | number | 2 | Each step reaches twice as far.; 1 to 5 |
+| `water_shadows` | text | "none" | Shadows of highlights on the surface of glass and water. Light that falls through them has shadows in any case.; "none", "one light", "all lights" |
+| `max_transparent_surfaces` | number | 8 | How many transparent surfaces a ray passes through. Behind that, glass is drawn as opaque.; 1 to 32 |
+| `reflections` | true/false | false | Surfaces show what is around them. Without it, they reflect only the colour of the sky. |
+| `blurry_reflections` | true/false | false | Rough surfaces reflect in many directions. It looks grainy while something moves. |
+| `reflection_roughness` | number | 0.5 | Surfaces that are rougher reflect only the colour of the sky.; 0 to 1 |
+| `colour_images` | true/false | true | Draws the images of materials. |
+| `max_steps` | number | 512 | How many cells a ray may visit before it gives up. Lower is faster, but distant voxels disappear.; 16 to 4096 |
+| `light_cutoff` | text | "medium" | How much light behind glass and water may be left out because it is hard to see. Higher is faster.; "low", "medium", "high" |
 

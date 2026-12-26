@@ -27,5 +27,10 @@ One page per decision that changes or adds to the design. 0001 to 0024 are liste
 | [0044](0044-voxel-collision.md) | Own voxel collision for characters, no physics library |
 | [0045](0045-platforms.md) | Characters are positioned relative to the platform they stand on |
 | [0046](0046-saving-after-damage.md) | Saving goes by what was loaded, and never loses what could not be read |
+| [0047](0047-two-modes.md) | Two real-time modes, and Capture as the reference |
+| [0048](0048-pass-list.md) | A list of passes with automatic barriers |
+| [0052](0052-resolution-and-upscaler.md) | Automatic resolution, and an upscaler of our own |
+| [0056](0056-water.md) | Water is cheaper: coarser levels, and light on its surface |
+| [0058](0058-settings-for-every-pass.md) | Settings for every pass, described once |
 
 Design v3 lists its records as 0037 to 0044. Number 0037 was taken already, so they are 0038 to 0045 here.

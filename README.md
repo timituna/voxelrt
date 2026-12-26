@@ -295,8 +295,8 @@ somebody you do not know like a program from them: this reduces the risk, but do
   the sides. *Image size* says how many voxels it covers.
 - **Blueprints:** groups to use again. Drag one into the image to place a linked copy.
 - **Voxels:** what new voxels belong to, which materials are in there, and editing by coordinates.
-- **Settings:** render resolution, reflections and other graphics options. They belong to you, not to the
-  project, and are remembered. *Samples per pixel* makes edges smooth while something moves.
+- **Settings:** how the picture is made, see [below](#picture-quality-and-speed). They belong to you, not to the project,
+  and are remembered.
 - **Input:** which keys belong to which action of the game.
 - **Console:** what scripts write, and what goes wrong in them, with file and line.
 - **Stats:** frame rate, GPU times and memory.
@@ -311,6 +311,20 @@ Everything is measured in voxels. How large one voxel is in metres is a single n
 
 **In the background** the app saves power: a minimized window draws nothing at all, and one without the focus
 about ten pictures per second.
+
+### Picture quality and speed
+
+The **Settings** panel begins with four presets: *Low*, *Medium*, *High* and *Ultra*. Everything that they change is in the
+groups below them, where you can also switch each part off. The time next to a setting is what that part needs on your GPU
+right now. A setting that has no effect at the moment is grey, and its text says why.
+
+- **The resolution adjusts itself.** With *Automatic scale*, fewer pixels are calculated when the GPU does not reach the
+  *Frame rate* that you want, and more again when it does. *Lowest scale* is the limit. The *Temporal* upscaler uses the
+  frames before to bring the detail back.
+- **Grain** in dark corners is filtered away while something moves. While nothing moves, the picture gets better by itself
+  for a few seconds, until it needs no filter.
+- *Samples per pixel* does all the work several times for each frame. It is the most expensive setting.
+- **Your presets** keeps your settings under a name. With *Export...* and *Import...* you can share them as a file.
 
 ### Projects
 
@@ -345,13 +359,15 @@ project in the list has moved.
 | `--play N` | Headless: plays the project for N frames of 1/60 second first |
 | `--size 720p`, `1080p`, `WxH` or `viewport` | Render resolution, for this run only |
 | `--samples N` | Headless: how many samples per pixel |
-| `--reflections` | Glossy reflections, for this run only |
+| `--preset low`, `medium`, `high` or `ultra` | One of the presets, for this run only |
+| `--set NAME=VALUE` | Any graphics setting, for this run only, such as `--set reflections=on`. The names are those in the [reference](docs/script-reference.md) |
+| `--camera X,Y,Z,YAW,PITCH` | Headless: looks from there instead of through the camera of the scene. Yaw 0 looks north, 90 west |
 | `--device N` or `NAME` | Chooses a GPU. `--self-test` lists them |
 
 `--help` lists the rest. For example, a finished picture of a project:
 
 ```bash
-./build/release/bin/voxel-app --project ~/voxels/village --headless village.png --size 1080p --samples 64 --reflections
+./build/release/bin/voxel-app --project ~/voxels/village --headless village.png --size 1080p --samples 64 --set reflections=on
 ```
 
 ## Developing
@@ -420,12 +436,12 @@ design 4.2 and checked by the `rules` test.
 | `src/script` | Everything that scripts can do, as one list, and when they run. Knows no script language |
 | `src/script_lua` | Lua |
 | `src/gpu` | Vulkan device, memory, frames in flight, swapchain, timers |
-| `src/render` | Extracts the scene from the world, uploads it, dispatches the tracer and answers what is under a pixel |
+| `src/render` | Extracts the scene from the world, uploads it, runs the passes and answers what is under a pixel |
 | `src/present` | Window, file dialogs and drawing the GUI (SDL3, ImGui backends) |
 | `src/editor` | Launcher, panels and tools. They read the world and return commands, and never change it themselves |
 | `src/io` | Project, settings, script and image files, `.vox` import |
 | `src/app` | The frame loop, the open project, the running game, options, headless mode, built-in scenes |
-| `shaders` | `trace.comp` and what it includes |
+| `shaders` | One file for each pass, and what they include |
 | `tests` | Test program, golden images, and a sample project of every file version |
 | `examples` | The lighthouse |
 
@@ -433,10 +449,11 @@ design 4.2 and checked by the `rules` test.
 also mean an incompatible change, such as a new version of the project files:
 [ADR-0037](docs/adr/0037-semantic-versioning.md).
 
-More: the design in four parts, [the renderer](docs/design.md), [the scene editor](docs/design-v2.md),
-[free drawing and groups](docs/design-v2.5.md) and [play and scripts](docs/design-v3.md). Where they differ, the later one
+More: the design in five parts, [the renderer](docs/design.md), [the scene editor](docs/design-v2.md),
+[free drawing and groups](docs/design-v2.5.md), [play and scripts](docs/design-v3.md) and
+[light and atmosphere](docs/design-v4.md). Where they differ, the later one
 wins. What was decided on the way is in the notes to each part ([1](docs/v1-notes.md), [2](docs/v2-notes.md),
-[3](docs/v2.5-notes.md), [4](docs/v3-notes.md)) and in the [decision records](docs/adr). Measurements are in
+[3](docs/v2.5-notes.md), [4](docs/v3-notes.md), [5](docs/v4-notes.md)) and in the [decision records](docs/adr). Measurements are in
 [performance](docs/perf.md). The [implementation status](docs/implementation-status.md) sums all of this up, mainly for
 coding agents: what exists, and where and why it differs from the design.
 
@@ -470,8 +487,11 @@ one called *Missing material* with a number. Restore the files from a backup and
 before that, nothing is lost: no group is deleted, and a damaged file that has to be replaced is kept with `.damaged`
 added to its name.
 
-**The picture is slow with glass, water or reflections.** They cost extra rays. In the **Settings** panel, choose
-720p, turn reflections off, or lower *Samples per pixel*, *Max transparent surfaces* or *Max lights*.
+**The picture is slow.** Choose the preset *Low* in the **Settings** panel, or a lower *Lowest scale*. The times next to the
+settings show what is worth switching off.
+
+**The picture is blurred while something moves.** The GPU does not reach the *Frame rate*, so fewer pixels are calculated. Raise
+*Lowest scale*, or lower the frame rate.
 
 **Nothing happens when I press Play.** Look into the **Console** panel: a script with a mistake stops, and the message
 says where. For the keyboard and the mouse, click the image first.

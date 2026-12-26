@@ -23,7 +23,9 @@ struct WaterSurface { // derived: a column of water for each place, from the bot
     glm::ivec3 corner{0};           // of the world: the first column, and the lowest cell of all of them
     glm::ivec2 size{0};             // along x and z
     std::vector<uint16_t> heights;  // of the columns in cells, x + size.x * z
-    std::vector<uint32_t> blocks;   // for each 8 x 8 columns: the lowest one, and the highest one * 65536
+    // For each 8 x 8 columns: the lowest one, and the highest one * 65536. After them the same for 32 x 32 columns, then for
+    // 128 x 128 and 512 x 512, so that a ray high above the waves crosses the sea in few steps (design v4 6.2).
+    std::vector<uint32_t> blocks;
     int lowest = 0, highest = 0;    // of all of them
     uint64_t revision = 0;          // changes with the heights; no two surfaces have the same
 
@@ -40,6 +42,7 @@ struct WaterSurface { // derived: a column of water for each place, from the bot
     glm::ivec2 first() const { return {corner.x, corner.z}; }
 };
 inline constexpr int kWaterBlock = 8; // edge of a block, in columns
+inline constexpr int kWaterLevels = 4; // each has blocks of 4 x 4 of the one before
 
 // How much higher than at rest the water is there, before it is rounded to whole voxels.
 float waveHeight(const Water& water, const WavePhases& phases, glm::vec2 place);

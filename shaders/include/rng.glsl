@@ -1,6 +1,7 @@
-// Deterministic sampling. Each pixel gets a fixed pseudo-random offset; successive samples follow an
-// R2 low-discrepancy sequence from there. Everything is integer arithmetic, so it is identical on
-// every device, stable from frame to frame, and converges as samples accumulate (design 6.5).
+// Deterministic sampling (design v4 5.1). All pixels share one sequence of points, Sobol's, and each one shifts it by its
+// place in a pattern of blue noise: in one frame the grain is fine and even, and over the frames every pixel converges.
+// Every use has a shuffled sequence of its own (Burley 2020), so that two of them have nothing to do with each other.
+// Everything is integer arithmetic, so it is identical on every device.
 #ifndef VX_RNG_GLSL
 #define VX_RNG_GLSL
 
@@ -10,31 +11,52 @@ uint pcgHash(uint v) {
     return (word >> 22u) ^ word;
 }
 
-uint seedRng(uvec2 pixel) {
-    return pcgHash(pixel.x + pcgHash(pixel.y));
-}
+uvec2 rngPixel = uvec2(0u);
+uint rngUse = 0u;   // how many points were taken
 
-// Of the sample that is being traced. After every change of the picture it starts again at 0, so what stands still looks the
-// same in every frame (design v3 6.3).
-uint sampleIndex = 0u;
+void seedRng(uvec2 pixel, uint firstUse) {
+    rngPixel = pixel;
+    rngUse = firstUse;
+}
 
 float toUnitFloat(uint v) {
     return float(v >> 8u) * (1.0 / 16777216.0);   // [0, 1), exact
 }
 
-// The next 2D sample point of this pixel. Advances to a new, independent offset.
-vec2 nextSample2D(inout uint rng) {
-    rng = pcgHash(rng);
-    const uint x = rng;
-    rng = pcgHash(rng);
-    const uint y = rng;
-    return vec2(toUnitFloat(x + sampleIndex * 3242174889u),
-                toUnitFloat(y + sampleIndex * 2447445414u));
+// Shuffles the order in blocks of every power of two, or scrambles a number bit by bit from the top.
+uint owenScramble(uint v, uint seed) {
+    v = bitfieldReverse(v);
+    v ^= v * 0x3d20adeau;
+    v += seed;
+    v *= (seed >> 16) | 1u;
+    v ^= v * 0x05526c56u;
+    v ^= v * 0x53a22864u;
+    return bitfieldReverse(v);
 }
 
-// Sub-pixel offset of this sample. The first one goes through the centre of the pixel.
-vec2 pixelJitter() {
-    return vec2(toUnitFloat(sampleIndex * 3242174889u + (1u << 31)), toUnitFloat(sampleIndex * 2447445414u + (1u << 31))) - 0.5;
+uvec2 sobol(uint index) {
+    uint y = index;
+    y ^= (y << 16);
+    y ^= (y & 0x00FF00FFu) << 8;
+    y ^= (y & 0x0F0F0F0Fu) << 4;
+    y ^= (y & 0x33333333u) << 2;
+    y ^= (y & 0x55555555u) << 1;
+    return uvec2(bitfieldReverse(index), bitfieldReverse(y));
+}
+
+uint noiseAt(uint shift) {
+    const uvec2 place = (rngPixel + uvec2(shift, shift >> 8)) % kBlueNoiseSize;
+    return blueNoise[place.x + kBlueNoiseSize * place.y] << 20;
+}
+
+// The next point of this pixel, in the unit square.
+vec2 nextSample2D() {
+    const uint seed = pcgHash(rngUse);
+    ++rngUse;
+    const uvec2 point = sobol(owenScramble(step_.sampleIndex, seed));
+    const uint other = pcgHash(seed);
+    return vec2(toUnitFloat(owenScramble(point.x, other) + noiseAt(other >> 16)),
+                toUnitFloat(owenScramble(point.y, pcgHash(other)) + noiseAt(other)));
 }
 
 #endif

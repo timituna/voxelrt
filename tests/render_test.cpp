@@ -67,7 +67,7 @@ VX_TEST("golden.test_scene") {
 }
 VX_TEST("golden.test_scene_reflections") {
     checkGolden(app::SceneKind::Test, "test_scene_reflections.png",
-                {.extent = app::kGoldenExtent, .samples = app::kGoldenSamples, .settings = {.reflections = true}});
+                {.extent = app::kGoldenExtent, .samples = app::kGoldenSamples, .settings = classicReflections()});
 }
 VX_TEST("golden.default_scene") {
     checkGolden(app::SceneKind::Default, "default_scene.png", {.extent = app::kGoldenExtent, .samples = 4});
@@ -371,7 +371,7 @@ VX_TEST("render.a_wall_far_away_over_flat_ground") {
             mustApply(stage.world, SetComponent{camera, Transform{{0.3f, 3.0f + height, 50.2f}, {1, 0, 0, 0}}});
             session.settings.maxSteps = 4096;
             const std::vector<uint8_t> expected = session.image(stage.world, 1);
-            session.settings.maxSteps = RenderSettings{}.maxSteps;
+            session.settings.maxSteps = app::plainSettings().maxSteps;
             CHECK_MSG(session.image(stage.world, 1) == expected, "{} voxels above the ground", height);
         }
     });
@@ -825,7 +825,7 @@ VX_TEST("golden.glass_scene") { // thickness, coloured shadows, glass next to gl
 }
 VX_TEST("golden.glass_scene_reflections") {
     checkGolden(app::SceneKind::Glass, "glass_scene_reflections.png",
-                {.extent = app::kGoldenExtent, .samples = 8, .settings = {.reflections = true}});
+                {.extent = app::kGoldenExtent, .samples = 8, .settings = classicReflections()});
 }
 
 namespace {
@@ -975,7 +975,7 @@ VX_TEST("gpu_assisted.test_scene") { // slow: checks shader accesses on the GPU 
         [](gpu::Context& context) {
             World world;
             app::buildScene(world, app::SceneKind::Test);
-            app::renderHeadless(context, world, {.shaderDir = kShaderDir, .extent = kSmall, .samples = 2, .settings = {.reflections = true}});
+            app::renderHeadless(context, world, {.shaderDir = kShaderDir, .extent = kSmall, .samples = 2, .settings = classicReflections()});
         },
         gpu::Validation::GpuAssisted);
 }
@@ -984,7 +984,7 @@ VX_TEST("gpu_assisted.glass_scene") {
         [](gpu::Context& context) {
             World world;
             app::buildScene(world, app::SceneKind::Glass);
-            app::renderHeadless(context, world, {.shaderDir = kShaderDir, .extent = kSmall, .samples = 2, .settings = {.reflections = true}});
+            app::renderHeadless(context, world, {.shaderDir = kShaderDir, .extent = kSmall, .samples = 2, .settings = classicReflections()});
         },
         gpu::Validation::GpuAssisted);
 }

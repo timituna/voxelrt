@@ -87,6 +87,21 @@ void fill(WaterSurface& surface) {
             top = std::max(top, uint16_t(hi));
         }
     }
+    std::size_t finer = 0;
+    glm::ivec2 finerSize = blocks;
+    for (int level = 1; level < kWaterLevels; ++level) {
+        const glm::ivec2 coarser = (finerSize + 3) / 4;
+        const std::size_t begin = surface.blocks.size();
+        surface.blocks.resize(begin + std::size_t(coarser.x) * std::size_t(coarser.y), 0xFFFFu);
+        for (int z = 0; z < finerSize.y; ++z)
+            for (int x = 0; x < finerSize.x; ++x) {
+                const uint32_t block = surface.blocks[finer + std::size_t(x + finerSize.x * z)];
+                uint32_t& all = surface.blocks[begin + std::size_t(x / 4 + coarser.x * (z / 4))];
+                all = std::min(all & 0xFFFFu, block & 0xFFFFu) | std::max(all & 0xFFFF0000u, block & 0xFFFF0000u);
+            }
+        finer = begin;
+        finerSize = coarser;
+    }
     surface.lowest = bottom;
     surface.highest = top;
     surface.revision = newRevision();

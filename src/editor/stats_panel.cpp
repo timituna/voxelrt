@@ -39,7 +39,9 @@ void drawStatsPanel(const PanelContext& c) {
         ImGui::Text("Voxels %.1f MiB, undo %.1f MiB", static_cast<double>(f.voxelMemory) / kMiB, static_cast<double>(f.project.undoBytes) / kMiB);
         if (f.instancesLeftOut > 0)
             warningText(std::format("{} groups are not shown: only the {} nearest to the camera are.", f.instancesLeftOut, gpu::kMaxInstances).c_str());
-        ImGui::Text("Render %u x %u, %u samples", f.renderSize.x, f.renderSize.y, f.samples);
+        ImGui::Text("Picture %u x %u, %u samples", f.renderSize.x, f.renderSize.y, f.samples);
+        if (f.scaledSize != f.renderSize) ImGui::Text("Rendered at %u x %u (%.0f %%)", f.scaledSize.x, f.scaledSize.y, 100.0f * static_cast<float>(f.scaledSize.y) / static_cast<float>(f.renderSize.y));
+        if (f.isCompiling) ImGui::TextDisabled("Preparing the new settings ...");
         if (!f.deviceWarning.empty()) warningText(f.deviceWarning.c_str());
 
         if (!f.validationActive) ImGui::TextDisabled("Validation off");

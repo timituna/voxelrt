@@ -31,7 +31,10 @@ const char* FieldEditor::begin(const char* name) {
     if (unavailable) {
         if (const auto it = unavailable->find(name); it != unavailable->end()) reason_ = &it->second;
     }
-    rowLabel(displayName(name).c_str());
+    if (labelColor) ImGui::PushStyleColor(ImGuiCol_Text, *labelColor);
+    rowLabel(label ? label : displayName(name).c_str());
+    if (labelColor) ImGui::PopStyleColor();
+    if (roomRight > 0.0f) ImGui::SetNextItemWidth(-roomRight);
     ImGui::BeginDisabled(reason_ != nullptr);
     id_ = std::format("##{}", name);
     return id_.c_str();

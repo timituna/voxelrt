@@ -150,7 +150,7 @@ bool traceVolume(Node node, GridRay ray, float tMax, uint medium, bool endsWithM
     uvec2 bricks = uvec2(0u);
     bool inMedium = TRANSPARENCY && medium < kIgnoreTransparent && tBox <= 0.0;
     const bool mayBeCovered = TRANSPARENCY && medium != kAir && !isTurned && (flags & kMayBeCovered) != 0u;
-    for (uint i = 0u; i < scene.maxSteps; ++i) {
+    for (uint i = 0u; i < frame.maxSteps; ++i) {
         const ivec3 local = cell - origin;
         const ivec3 here = local >> 5;
         if (here != chunk) {

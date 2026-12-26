@@ -46,6 +46,7 @@ public:
 
     VkExtent2D pixelSize() const; // {0, 0} while minimized
     float displayScale() const;   // 1.0 = 96 dpi
+    float refreshRate() const;    // of the display that shows most of the window, per second; 0: unknown
     void resize(int width, int height);
     void setTitle(const char* title);
 

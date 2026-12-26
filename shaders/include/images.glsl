@@ -15,7 +15,7 @@ vec3 imageColor(Material m, Hit hit, vec3 dir, float distance) {
     const bool isUp = hit.localNormal[axis] > 0.0;
     const uint side = 2u * axis + (isUp ? 0u : 1u); // as in the enum Side
     const uint image = (m.images[side >> 1] >> (16u * (side & 1u))) & 0xFFFFu;
-    if (image == 0u) return vec3(1.0);
+    if (image == 0u || (frame.options & kUseColourImages) == 0u) return vec3(1.0);
 
     vec3 position = hit.position;
     if ((instances[hit.instance].flags & kTurned) != 0u) {
@@ -34,7 +34,7 @@ vec3 imageColor(Material m, Hit hit, vec3 dir, float distance) {
     const vec2 place = fract(vec2(dot(position, right), dot(position, down)) * m.imageScale);
 
     // The part of the surface that one sample stands for: an ellipse, longer the flatter the ray arrives.
-    const float width = distance * 2.0 * frame.tanHalfFovY / (float(imageSize(sceneImage).y) * sqrt(float(frame.samples)));
+    const float width = distance * frame.footprint;
     const float cosine = abs(dir[axis]);
     const vec3 along = dir - hit.localNormal * dot(dir, hit.localNormal);
     const float flatness = length(along);

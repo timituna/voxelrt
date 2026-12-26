@@ -1,6 +1,7 @@
 #include "gpu/gpu_timer.h"
 
-#include <cassert>
+#include <algorithm>
+#include <cstring>
 #include <format>
 
 namespace vx::gpu {
@@ -34,7 +35,10 @@ std::vector<PassTime> GpuTimer::collect(uint32_t index) {
     std::vector<PassTime> times;
     for (uint32_t i = 0; i + 1 < count; ++i) {
         const double ticksSpent = ticks[i + 1] > ticks[i] ? static_cast<double>(ticks[i + 1] - ticks[i]) : 0.0;
-        times.push_back({slot.passes[i], ticksSpent * static_cast<double>(context_.limits().timestampPeriod) * 1e-6});
+        const double ms = ticksSpent * static_cast<double>(context_.limits().timestampPeriod) * 1e-6;
+        const auto same = std::find_if(times.begin(), times.end(), [&](const PassTime& t) { return std::strcmp(t.name, slot.passes[i]) == 0; });
+        if (same == times.end()) times.push_back({slot.passes[i], ms});
+        else same->ms += ms;
     }
     return times;
 }
@@ -55,7 +59,7 @@ void GpuTimer::begin(VkCommandBuffer cmd, uint32_t index) {
 void GpuTimer::endPass(VkCommandBuffer cmd, uint32_t index, const char* name) {
     if (!enabled_) return;
     Slot& slot = slots_[index];
-    assert(slot.passes.size() + 1 < kMaxMarks);
+    if (slot.passes.size() + 1 >= kMaxMarks) return; // its time counts for the next one
     slot.passes.push_back(name);
     write(cmd, slot, static_cast<uint32_t>(slot.passes.size()));
 }

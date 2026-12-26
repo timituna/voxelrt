@@ -1,0 +1,63 @@
+// What surfaces reflect: one ray for the seen surface, and one for the glass or water in front of it. What it hits is lit
+// without further reflections, and glass is opaque to it.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "include/trace.glsl"
+
+layout(set = 1, binding = 0, rgba16f) uniform image2D radianceImage;
+layout(set = 1, binding = 1, rgba16f) uniform readonly image2D throughputImage;
+layout(set = 1, binding = 2, rgba32f) uniform readonly image2D positionImage;
+layout(set = 1, binding = 3, rgba32ui) uniform readonly uimage2D surfaceImage;
+layout(set = 1, binding = 4, rgba32ui) uniform readonly uimage2D frontImage;
+
+// What the ray meets. `distance` is how far away it starts from the camera, and `weight` is the part that the pixel gets.
+vec3 lightAlong(Ray ray, uint medium, float distance, vec3 weight) {
+    Hit hit;
+    if (!traceScene(ray, frame.camera.maxDistance, medium, hit)) return skyGradient(ray.dir);
+    const Surface surface = surfaceOf(seenMaterial(hit, ray.dir, distance + hit.t));
+    return surface.emission + sunAndLights(hit, surface, -ray.dir, weight, kAllShadows) + surface.diffuse * skyGradient(hit.normal) * scene.ambient;
+}
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, ivec2(frame.renderSize)))) return;
+    seedRng(uvec2(pixel), 16u);
+
+    const uvec4 seen = imageLoad(surfaceImage, pixel);
+    const vec4 position = imageLoad(positionImage, pixel);
+    vec3 radiance = vec3(0.0);
+    for (uint i = TRANSPARENCY ? 0u : 1u; i < 2u; ++i) {
+        const vec2 random = nextSample2D();
+        Hit hit;
+        Surface surface;
+        vec3 dir, throughput = vec3(1.0);
+        float share = 0.0;
+        if ((seen.x & (i == 0u ? kHasFront : kSeen)) != 0u) {
+            if (i == 0u) {
+                const uvec4 front = imageLoad(frontImage, pixel);
+                const float distance = uintBitsToFloat(front.x);
+                const Ray ray = cameraRay(vec2(pixel) + step_.jitter, vec2(frame.renderSize));
+                hit = unpackHit(ray.origin + ray.dir * distance, distance, front.y, front.z, front.w);
+                dir = ray.dir;
+                if (WATER && scene.cameraMedium != kAir) throughput = tint(scene.cameraMedium, distance);
+            } else {
+                hit = unpackHit(position.xyz, position.w, seen.x, seen.y, seen.z);
+                dir = unpackDirection(seen.w);
+                throughput = imageLoad(throughputImage, pixel).rgb;
+            }
+            surface = surfaceOf(seenMaterial(hit, dir, hit.t));
+            share = reflectedShare(surface);
+        }
+        if (share > 0.0) {
+            const vec3 v = -dir;
+            const vec3 h = BLURRY_REFLECTIONS ? sampleVisibleNormal(hit.normal, v, surface.alpha, random) : hit.normal;
+            const vec3 reflected = reflect(dir, h);
+            const float cosine = dot(reflected, hit.normal);
+            if (cosine > 0.0) {
+                const vec3 weight = share * fresnelSchlick(surface.f0, dot(v, h)) * (BLURRY_REFLECTIONS ? smithG1(cosine, surface.alpha) : 1.0 - surface.alpha);
+                radiance += throughput * weight * lightAlong(Ray(hit.rayOrigin, reflected), hit.medium, hit.t, throughput * weight);
+            }
+        }
+    }
+    imageStore(radianceImage, pixel, vec4(imageLoad(radianceImage, pixel).rgb + radiance, 0.0));
+}

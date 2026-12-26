@@ -179,7 +179,7 @@ void drawMaterialsPanel(const PanelContext& c) {
     visit(material, visible);
     if (material.layout != before) material = withLayout(std::exchange(visible.before, material), material.layout);
     if (fields.changed) c.change("Change material " + quoted(name), {SetMaterial{id, material}});
-    if (material.metallic > 0.5f && !c.frame.settings.render.reflections)
+    if (material.metallic > 0.5f && !c.frame.settings.render().reflections)
         warningText("Metals look dark while reflections are off (Settings tab).");
     if (!c.isPlaying()) drawMakeUnique(c, number);
     ImGui::PopID();

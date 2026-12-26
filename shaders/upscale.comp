@@ -1,0 +1,150 @@
+// From the render resolution to that of the picture (design v4 8, ADR-0052). There are two ways: from this frame alone, or
+// also from the frames before it, each of which has looked at other places inside the pixels. Besides that, while nothing
+// changes, every pixel of the picture has the mean of all samples near it, unfiltered, and that takes over step by step.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "include/image_pass.glsl"
+
+layout(constant_id = 6) const bool TEMPORAL = false;
+layout(constant_id = 7) const bool FILTERED = false;    // colorImage is not the same as rawColorImage
+
+layout(set = 1, binding = 0, rgba16f) uniform readonly image2D colorImage;
+layout(set = 1, binding = 1, rgba16f) uniform readonly image2D rawColorImage;
+layout(set = 1, binding = 2, rgba16f) uniform readonly image2D motionImage;
+layout(set = 1, binding = 3) uniform sampler2D beforeImage;               // rgb: squashed; a: how many samples it is made of
+layout(set = 1, binding = 4, rgba16f) uniform writeonly image2D nowImage;
+layout(set = 1, binding = 5, rgba32f) uniform image2D stillImage;         // rgb: mean; a: weight of all samples in it
+layout(set = 1, binding = 6, rgba16f) uniform writeonly image2D pictureImage;
+
+const float kMostSamples = 24.0;   // that the past counts for
+
+// Brightness from 0 to 1, so that one very bright sample does not outweigh the others next to it.
+vec3 squash(vec3 color) {
+    color *= frame.exposure;
+    return color / (1.0 + largest(color));
+}
+vec3 unsquash(vec3 color) {
+    return color / (max(1.0 - largest(color), 1e-4) * frame.exposure);
+}
+vec3 toYCoCg(vec3 c) {
+    return vec3(dot(c, vec3(0.25, 0.5, 0.25)), 0.5 * (c.r - c.b), dot(c, vec3(-0.25, 0.5, -0.25)));
+}
+vec3 fromYCoCg(vec3 c) {
+    return vec3(c.x - c.z + c.y, c.x + c.z, c.x - c.z - c.y);
+}
+
+// The picture before this one, between its pixels: Catmull-Rom's weights in five reads, which stays sharp when it is repeated.
+vec4 before(vec2 uv) {
+    const vec2 size = vec2(frame.outputSize), place = uv * size, middle = floor(place - 0.5) + 0.5, f = place - middle;
+    const vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f), w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);
+    const vec2 w12 = w1 + w2, uv0 = (middle - 1.0) / size, uv12 = (middle + w2 / w12) / size, uv3 = (middle + 2.0) / size;
+    vec4 sum = textureLod(beforeImage, uv12, 0.0) * (w12.x * w12.y);
+    sum += textureLod(beforeImage, vec2(uv12.x, uv0.y), 0.0) * (w12.x * w0.y);
+    sum += textureLod(beforeImage, vec2(uv0.x, uv12.y), 0.0) * (w0.x * w12.y);
+    sum += textureLod(beforeImage, vec2(uv3.x, uv12.y), 0.0) * (w3.x * w12.y);
+    sum += textureLod(beforeImage, vec2(uv12.x, uv3.y), 0.0) * (w12.x * w3.y);
+    const float total = w12.x * w12.y + w12.x * w0.y + w0.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+    return vec4(max(sum.rgb / total, vec3(0.0)), clamp(sum.a / total, 0.0, kMostSamples));
+}
+
+vec3 fromThisFrame(vec2 place) {   // in pixels of the render resolution
+    if (frame.renderSize == frame.outputSize) return imageLoad(colorImage, ivec2(place)).rgb;
+    const vec2 middle = floor(place - 0.5) + 0.5, f = place - middle;
+    const vec2 weights[4] = vec2[](f * (-0.5 + f * (1.0 - 0.5 * f)), 1.0 + f * f * (-2.5 + 1.5 * f), f * (0.5 + f * (2.0 - 1.5 * f)), f * f * (-0.5 + 0.5 * f));
+    vec3 sum = vec3(0.0), lowest = vec3(1.0), highest = vec3(0.0);
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 4; ++x) {
+            const vec3 color = squash(imageLoad(colorImage, clamp(ivec2(middle) + ivec2(x, y) - 1, ivec2(0), ivec2(frame.renderSize) - 1)).rgb);
+            sum += color * weights[x].x * weights[y].y;
+            if (x == 1 || x == 2)
+                if (y == 1 || y == 2) lowest = min(lowest, color), highest = max(highest, color);
+        }
+    return unsquash(clamp(sum, lowest, highest));
+}
+
+vec3 fromAllFrames(ivec2 pixel, vec2 place) {
+    const vec2 scale = vec2(frame.outputSize) / vec2(frame.renderSize);
+    const ivec2 nearest = ivec2(floor(place - step_.jitter));
+    vec3 sum = vec3(0.0), mean = vec3(0.0), squares = vec3(0.0), lowest = vec3(1e9), highest = vec3(-1e9);
+    vec4 motion = vec4(0.0, 0.0, 1e9, 0.0);
+    float total = 0.0, unsteady = 0.0;
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x) {
+            const ivec2 other = clamp(nearest + ivec2(x, y), ivec2(0), ivec2(frame.renderSize) - 1);
+            const vec2 offset = vec2(nearest + ivec2(x, y)) + 0.5 + step_.jitter - place;
+            const float weight = exp(-2.3 * dot(offset, offset));
+            const vec3 color = toYCoCg(squash(imageLoad(colorImage, other).rgb));
+            sum += weight * color;
+            total += weight;
+            mean += color;
+            squares += color * color;
+            lowest = min(lowest, color);
+            highest = max(highest, color);
+            const vec4 moved = imageLoad(motionImage, other);
+            if (moved.z < motion.z) motion = moved;   // so that edges move with what is in front
+            unsteady = max(unsteady, moved.w);
+        }
+    const vec3 now = sum / total;
+    const vec2 toNearest = (vec2(nearest) + 0.5 + step_.jitter - place) * scale;
+    const float weight = mix(exp(-1.5 * dot(toNearest, toNearest)), 1.0, 0.05);   // how much this frame knows about this very pixel
+
+    vec3 result = now;
+    float samples = weight;
+    const vec2 uv = (vec2(pixel) + 0.5) / vec2(frame.outputSize) + motion.xy;
+    if ((step_.flags & kForgetHistory) == 0u && all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0)))) {
+        const vec4 old = before(uv);
+        const vec3 past = toYCoCg(old.rgb);
+        // What the past shows has to be possible next to what is there now.
+        mean /= 9.0;
+        const vec3 spread = sqrt(max(squares / 9.0 - mean * mean, vec3(0.0))) * ((step_.flags & kStill) != 0u ? 2.0 : 1.25);
+        const vec3 lo = max(mean - spread, lowest), hi = min(mean + spread, highest);
+        const vec3 half_ = max(0.5 * (hi - lo), vec3(1e-4)), middle = 0.5 * (hi + lo), outside = abs((past - middle) / half_);
+        const float most = largest(outside);
+        const vec3 clipped = most > 1.0 ? middle + (past - middle) / most : past;
+        const float kept = old.a * mix(1.0, 0.35, unsteady) * (most > 1.0 ? mix(1.0, 0.5, clamp(most - 1.0, 0.0, 1.0)) : 1.0);
+        result = (clipped * kept + now * weight) / (kept + weight);
+        samples = min(kept + weight, kMostSamples);
+    }
+    result = clamp(fromYCoCg(result), vec3(0.0), vec3(0.9999));
+    imageStore(nowImage, pixel, vec4(result, samples));
+    return unsquash(result);
+}
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, ivec2(frame.outputSize)))) return;
+    const bool sameSize = frame.renderSize == frame.outputSize;
+    const vec2 scale = vec2(frame.outputSize) / vec2(frame.renderSize), place = (vec2(pixel) + 0.5) / scale;
+
+    // The mean of the samples in this pixel, or of those near it: the nearer, the more they count.
+    const vec4 still = step_.stillSamples > 1u ? imageLoad(stillImage, pixel) : vec4(0.0);
+    vec3 mean;
+    float total;
+    if (sameSize) {
+        const vec3 color = imageLoad(rawColorImage, pixel).rgb;
+        total = still.a + 1.0;
+        mean = still.rgb + (color - still.rgb) / total;
+    } else {
+        const ivec2 nearest = ivec2(floor(place - step_.jitter));
+        vec3 sum = still.rgb * still.a;
+        total = still.a;
+        for (int y = -1; y <= 1; ++y)
+            for (int x = -1; x <= 1; ++x) {
+                const vec2 offset = (vec2(nearest + ivec2(x, y)) + 0.5 + step_.jitter - place) * scale;
+                const float weight = exp(-2.5 * dot(offset, offset)) + (x == 0 && y == 0 ? 1e-5 : 0.0);
+                if (weight < 1e-5) continue;
+                sum += weight * imageLoad(rawColorImage, clamp(nearest + ivec2(x, y), ivec2(0), ivec2(frame.renderSize) - 1)).rgb;
+                total += weight;
+            }
+        mean = sum / total;
+    }
+    imageStore(stillImage, pixel, vec4(mean, total));
+
+    vec3 color = mean;
+    if (TEMPORAL || FILTERED || !sameSize) {
+        const float share = smoothstep(8.0, 48.0, float(step_.stillSamples));
+        if (TEMPORAL) color = mix(fromAllFrames(pixel, place), mean, share);
+        else if (share < 1.0) color = mix(fromThisFrame(place), mean, share);
+    }
+    imageStore(pictureImage, pixel, vec4(color, 1.0));
+}

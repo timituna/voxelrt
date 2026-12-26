@@ -1,5 +1,7 @@
 #include "script/fields.h"
 
+#include "core/settings_info.h"
+
 #include "core/reflect.h"
 
 #include <algorithm>
@@ -324,12 +326,12 @@ std::string_view fieldDescription(std::string_view component, std::string_view f
                        {"direction", "in which they fly, as the object sees it"}, {"spread", "how far they stray from that direction"},
                        {"gravity", "1: they fall like everything else, 0: not at all, -1: upwards"}, {"start_color", "when they appear"}, {"end_color", "at the end of their life"},
                        {"contact", "what happens at voxels. What disappears also does so when it falls into water"}}},
-        {"graphics", {{"resolution", "a change takes a moment"}, {"samples_per_pixel", "in every frame; safe to change during action"},
-                      {"reflections", "a change can take a moment the first time"},
-                      {"max_steps", "how far rays go; safe to change during action"},
-                      {"max_transparent_surfaces", "that one ray passes; safe to change during action"},
-                      {"max_lights", "that are used at the same time; safe to change during action"}}},
     };
+    if (component == "graphics") { // the same words as in the Settings panel
+        for (const SettingInfo& info : settingInfos())
+            if (isNamed(info.field, field)) return info.help;
+        return {};
+    }
     const auto texts = kTexts.find(component);
     if (texts == kTexts.end()) return {};
     const auto text = texts->second.find(field);

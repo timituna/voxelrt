@@ -54,19 +54,19 @@ bool GuiTest::step(const Actions& a) {
         },
         [&] {
             expect(swapchainFitsWindow(), "swapchain follows a larger window");
-            settings_.render.resolution = RenderResolution::R720p;
+            settings_.fast.resolution = RenderResolution::R720p;
             a.changeSettings(settings_);
         },
         [&] {
             expect(isExtent(renderer_.extent(), 1280, 720), "render resolution is independent of the window");
-            settings_.render.resolution = RenderResolution::MatchViewport;
-            settings_.render.reflections = true;
+            settings_.fast.resolution = RenderResolution::MatchViewport;
+            settings_.fast.reflections = true;
             a.changeSettings(settings_);
         },
         [&] {
             expect(!isExtent(renderer_.extent(), 1280, 720), "render resolution can match the viewport");
             settings_.display.vsync = !settings_.display.vsync;
-            settings_.render.reflections = false;
+            settings_.fast.reflections = false;
             a.changeSettings(settings_);
         },
         [&] {
@@ -110,7 +110,7 @@ bool GuiTest::step(const Actions& a) {
         },
         [&] {
             expect(world_.looseVoxels().chunks.empty() && cellAt(group(), {5, 8, 5}) != material_, "everything can be undone");
-            settings_.render.resolution = RenderResolution::R720p;
+            settings_.fast.resolution = RenderResolution::R720p;
             a.changeSettings(settings_);
         },
         [&] {

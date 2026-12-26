@@ -6,9 +6,9 @@ the program works.
 
 | | |
 |---|---|
-| Describes | Version **0.5.2**, branch `dev-tuna-claude`, 2026-12-24 |
-| If `HEAD` is newer | `git log --oneline acb1aec..HEAD` shows what this file does not know. Update it with every new version |
-| Written from | The four design documents, compared with the code, the notes, the decision records, the history, and the owner's decisions |
+| Describes | Version **0.6.0**, branch `dev-tuna-claude`, 2026-12-26 |
+| If `HEAD` is newer | `git log --oneline -- docs/implementation-status.md` shows the last change of this file. Later commits are not in it. Update it with every new version |
+| Written from | The five design documents, compared with the code, the notes, the decision records, the history, and the owner's decisions |
 
 ## 1. How to read this
 
@@ -17,7 +17,7 @@ the program works.
 - *What the program does:* the code and its tests. If this file disagrees with them, this file is wrong.
 - *What the program should do:* the newest design document that covers the topic, as changed by section 6 here, by the
   [decision records](adr/README.md) and by the notes to each version.
-- Design documents override each other in this order: [v3](design-v3.md), [v2.5](design-v2.5.md), [v2](design-v2.md),
+- Design documents override each other in this order: [v4](design-v4.md), [v3](design-v3.md), [v2.5](design-v2.5.md), [v2](design-v2.md),
   [v1](design.md). They are kept as they were written and are not corrected afterwards.
 
 **Where a reason comes from.** Section 6 marks each one:
@@ -53,7 +53,8 @@ press Play. C++20, Vulkan 1.3 compute (no hardware ray tracing, no graphics pipe
 | v2 | [design-v2.md](design-v2.md) draft 0.2 | 0.2.0 | [v2-notes](v2-notes.md) | 0025 to 0031 |
 | — | None. Three answers of the owner | 0.3.0 | Replaced by 0.4.0 | — |
 | v2.5 | [design-v2.5.md](design-v2.5.md) draft 0.2 | 0.4.0, corrected in 0.4.1 | [v2.5-notes](v2.5-notes.md) | 0032 to 0037 |
-| v3 | [design-v3.md](design-v3.md) draft 0.2 | 0.5.0, corrected in 0.5.1 | [v3-notes](v3-notes.md) | 0038 to 0046 |
+| v3 | [design-v3.md](design-v3.md) draft 0.2 | 0.5.0, corrected in 0.5.1 and 0.5.2 | [v3-notes](v3-notes.md) | 0038 to 0046 |
+| v4 | [design-v4.md](design-v4.md), approved 2026-12-26 | From 0.6.0 on, one version for each step | [v4-notes](v4-notes.md) | 0047 to 0058 |
 
 **Branches**
 
@@ -61,7 +62,7 @@ press Play. C++20, Vulkan 1.3 compute (no hardware ray tracing, no graphics pipe
 |---|---|---|
 | `main` | 0.4.1 | Pull requests [1](https://github.com/timituna/voxelrt/pull/1) (0.1.0) and [2](https://github.com/timituna/voxelrt/pull/2) (0.4.1), both squashed |
 | `dev-tuna-main` | 0.5.1 | Made on 2026-12-24. Pull request [5](https://github.com/timituna/voxelrt/pull/5) merged `dev-tuna-claude` into it |
-| `dev-tuna-claude` | **0.5.2** | Where work happens |
+| `dev-tuna-claude` | **0.6.0** | Where work happens |
 | `dev-tuna-claude-testing` | 0.5.1 | The version that was tested for 0.5.2 |
 | `claude/upbeat-keller-kfggs3` | An experiment with the validation layer | Not needed for anything |
 | `dev/erkut`, `newErkut`, `voxel-app-berkan` | Not part of this implementation | Leave them alone |
@@ -95,6 +96,7 @@ and `core` headers.
 | 0.5.0 | `d0e900f` to `03bb78c` | Play mode, Lua, images on materials, samples per pixel, spotlights, characters, platforms, follow camera, water, particles, lighthouse example | design-v3.md |
 | 0.5.1 | `29baac6` to `acb1aec` | Ten corrections, [listed with their tests](v3-notes.md#corrections-in-051) | Eight bugs found by the owner in 0.4.1. All of them were still in 0.5.0 |
 | 0.5.2 | after `a121764` | Seven corrections and faster views across water, [listed with their tests](v3-notes.md#corrections-in-052) | A test of 0.5.1 by the owner's agents |
+| 0.6.0 | after `6c1f9ac` | The renderer as a list of passes, filter, automatic scale, upscalers, presets, a setting for every pass | design-v4.md, step 0 |
 
 ## 5. How it works now
 
@@ -142,8 +144,14 @@ groups, transforms, water) → `extract` → render.
 
 ### 5.5 Renderer
 
-- One compute shader, `shaders/trace.comp`, in up to 16 variants: glass, reflections, water, particles. Each is compiled
-  when it is first needed.
+- A list of compute passes ([ADR-0048](adr/0048-pass-list.md)), each a file in `shaders/`: `primary` (first surfaces, and
+  what is behind glass), `light` (sun, lamps, ambient occlusion), `reflect`, `filter`, `combine`, `upscale`, `finish`
+  (exposure, tone mapping, sharpening), and `pick` when something was clicked. `Renderer` owns the list and the images,
+  `GpuScene` the scene on the GPU, `Barriers` decides where a barrier is needed.
+- Variants are made with specialization constants: the same ones for all passes (`shaders/include/common.glsl`), and some for
+  each. In the window they are compiled in the background.
+- Images have the size of the output. With a lower scale, only a part of them is used.
+- The random numbers depend on the number of the frame, which never starts again, except with `restartSequence()`.
 - All chunks are in one storage buffer. A ray walks a BVH over the visible volumes, then regions of 8³ chunks, chunks, bricks
   of 8³ cells, the empty part of a brick beside its voxels, and cells.
 - Where several volumes have a voxel in one cell, the one with the highest priority is seen: the open group, then later
@@ -255,7 +263,13 @@ that needed a rule. "§" refers to the document of the subsection.
 
 V3-7 is easy to miss: which types belong to the definition is decided by their **position** in `AnyComponent`.
 
-### 6.5 Not differences: what a later document replaced
+### 6.5 design-v4.md
+
+| ID | Design | Program | Reason | Mark |
+|---|---|---|---|---|
+| V4-1 | §7.5: Arm ASR, or FSR 3.1 if it does not work | An upscaler of our own | Neither works on Linux without changes, and what cannot run on lavapipe cannot be tested: tried before anything was built | recorded, [ADR-0052](adr/0052-resolution-and-upscaler.md) |
+
+### 6.6 Not differences: what a later document replaced
 
 If you find one of these in an older document, it is out of date on purpose.
 
@@ -382,6 +396,10 @@ than documentation: Ubuntu 24.04 with GCC and Clang, Fedora 45 with GCC in dev a
 - The shader compiler copies all of the ray walk into every place that traces a ray. A small addition to `dda.glsl` can make
   compiling much slower. The CI test `gpu_assisted` shows it first: its limit is 300 s, and it takes about 110 s now on 4 cores.
 - Two values from one random generator as arguments of one call: GCC and Clang take them in different order.
+- Reading a field of a buffer inside of a loop that also traces rays crashed the program on lavapipe (LLVM 20). Read it before
+  the loop, as `lightCount` in `integrator.glsl`.
+- A new setting: a field in `RenderSettings` with its line in `visit()`, and a line in `src/core/settings_info.cpp`. The panel,
+  the files, `--set`, the scripts and their reference follow from these.
 - `docs/script-reference.md` and `examples/lighthouse` are generated. The README says how; tests compare them.
 - Dear ImGui ignores clicks on tree entries while a modifier key is held. `scene_panel.cpp` handles them itself.
 

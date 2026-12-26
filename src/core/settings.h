@@ -7,43 +7,112 @@
 
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace vx {
 
-enum class RenderResolution : uint32_t { R720p, R1080p, MatchViewport };
-inline constexpr const char* kRenderResolutionNames[] = {"720p", "1080p", "Match viewport"}; // also used in the file
+enum class RenderResolution : uint32_t { R720p, R1080p, R1440p, R4K, MatchViewport };
+inline constexpr const char* kRenderResolutionNames[] = {"720p", "1080p", "1440p", "4K", "Match viewport"}; // all names are also used in the file
+enum class Upscaler : uint32_t { Simple, Temporal };
+inline constexpr const char* kUpscalerNames[] = {"Simple", "Temporal"};
+enum class Shadows : uint32_t { Off, Hard };
+inline constexpr const char* kShadowsNames[] = {"Off", "Hard"};
+enum class WaterShadows : uint32_t { None, One, All };
+inline constexpr const char* kWaterShadowsNames[] = {"None", "One light", "All lights"};
+enum class LightCutoff : uint32_t { Low, Medium, High };
+inline constexpr const char* kLightCutoffNames[] = {"Low", "Medium", "High"};
+enum class RenderMode : uint32_t { Fast };
+inline constexpr const char* kRenderModeNames[] = {"Fast"};
+enum class Preset : uint32_t { Low, Medium, High, Ultra };
+inline constexpr const char* kPresetNames[] = {"Low", "Medium", "High", "Ultra"};
 
 inline constexpr uint32_t kSampleCounts[] = {1, 2, 4, 8, 16};
 
+// Everything that costs time or changes the picture can be adjusted (design v4 3.1). What each field means for the user, its
+// group and what it needs is in settings_info.h. The initial values are those of Fast mode with the preset "Medium".
 struct RenderSettings {
-    RenderResolution resolution = RenderResolution::R720p;
+    RenderResolution resolution = RenderResolution::R1080p; // of the picture. It is made of fewer pixels than that:
+    bool automaticScale = true;   // renderScale does not count then
+    uint32_t renderScale = 100;   // of the width and the height, in percent
+    uint32_t targetFps = 60;
+    bool matchRefreshRate = false; // of the display, instead of targetFps
+    uint32_t lowestScale = 67, highestScale = 100;
+    Upscaler upscaler = Upscaler::Temporal;
+    float sharpness = 0.3f;
     uint32_t samplesPerPixel = 1; // in every frame. The cost rises in proportion
-    bool reflections = false;
-    uint32_t maxSteps = 512; // DDA step limit per ray
-    uint32_t maxTransparentSurfaces = 8; // per ray; the next one is drawn as opaque
+
+    Shadows shadows = Shadows::Hard;
     uint32_t maxLights = 8;  // point lights and spotlights; important ones first, then those near the camera
+    bool ambientOcclusion = true;
+    uint32_t aoDistance = 48; // voxels
+    float aoStrength = 1.0f;
+
+    bool filterLight = true;
+    uint32_t filterStrength = 2; // how often: each time reaches twice as far
+
+    WaterShadows waterShadows = WaterShadows::None; // of light on the surface of glass and water
+    uint32_t maxTransparentSurfaces = 8; // per ray; the next one is drawn as opaque
+
+    bool reflections = false;
+    bool blurryReflections = false; // on rough surfaces: they need many samples
+    float reflectionRoughness = 0.5f; // the highest that still gets a ray
+
+    bool colourImages = true;
+
+    uint32_t maxSteps = 512; // DDA step limit per ray
+    LightCutoff lightCutoff = LightCutoff::Medium;
     bool operator==(const RenderSettings&) const = default;
 };
 struct DisplaySettings {
     bool vsync = true;
     bool operator==(const DisplaySettings&) const = default;
 };
+struct UserPreset { // that the user has saved under a name
+    std::string name;
+    RenderMode mode = RenderMode::Fast;
+    RenderSettings settings;
+    bool operator==(const UserPreset&) const = default;
+};
 struct GraphicsSettings {
-    RenderSettings render;
+    RenderMode mode = RenderMode::Fast;
+    RenderSettings fast; // each mode remembers its own values
     DisplaySettings display;
+    std::vector<UserPreset> presets;
+
+    RenderSettings& render() { return fast; } // of the current mode
+    const RenderSettings& render() const { return fast; }
     bool operator==(const GraphicsSettings&) const = default;
 };
 
 template <class V> void visit(RenderSettings& s, V& v) {
     v("resolution", s.resolution, Choices{kRenderResolutionNames});
+    v("automaticScale", s.automaticScale);
+    v("renderScale", s.renderScale, Range{33.0f, 100.0f});
+    v("targetFps", s.targetFps, Range{10.0f, 500.0f});
+    v("matchRefreshRate", s.matchRefreshRate);
+    v("lowestScale", s.lowestScale, Range{33.0f, 100.0f});
+    v("highestScale", s.highestScale, Range{33.0f, 100.0f});
+    v("upscaler", s.upscaler, Choices{kUpscalerNames});
+    v("sharpness", s.sharpness, Range{0.0f, 1.0f});
     v("samplesPerPixel", s.samplesPerPixel, OneOf{kSampleCounts});
-    v("reflections", s.reflections);
-    v("maxSteps", s.maxSteps, Range{16.0f, 4096.0f});
-    v("maxTransparentSurfaces", s.maxTransparentSurfaces, Range{1.0f, 32.0f});
+    v("shadows", s.shadows, Choices{kShadowsNames});
     v("maxLights", s.maxLights, Range{1.0f, 64.0f});
+    v("ambientOcclusion", s.ambientOcclusion);
+    v("aoDistance", s.aoDistance, Range{1.0f, 512.0f});
+    v("aoStrength", s.aoStrength, Range{0.0f, 1.0f});
+    v("filterLight", s.filterLight);
+    v("filterStrength", s.filterStrength, Range{1.0f, 5.0f});
+    v("waterShadows", s.waterShadows, Choices{kWaterShadowsNames});
+    v("maxTransparentSurfaces", s.maxTransparentSurfaces, Range{1.0f, 32.0f});
+    v("reflections", s.reflections);
+    v("blurryReflections", s.blurryReflections);
+    v("reflectionRoughness", s.reflectionRoughness, Range{0.0f, 1.0f});
+    v("colourImages", s.colourImages);
+    v("maxSteps", s.maxSteps, Range{16.0f, 4096.0f});
+    v("lightCutoff", s.lightCutoff, Choices{kLightCutoffNames});
 }
 template <class V> void visit(DisplaySettings& s, V& v) {
     v("vsync", s.vsync);
