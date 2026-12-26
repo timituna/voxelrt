@@ -115,11 +115,15 @@ public:
         if (history.canUndo()) info.project.undo = history.undoName();
         if (history.canRedo()) info.project.redo = history.redoName();
         info.input = &input;
+        info.settings = settings;
+        info.capture = capture;
         output = editor.draw(world, info);
         input.nextFrame();
     }
     void afterFrame() override {
         if (output.importImage) imageChoice = output.importImage;
+        if (output.settings) settings = *output.settings;
+        if (output.capture) captureRequest = output.capture;
         for (const Edit& edit : output.edits) CHECK(history.perform(world, edit).empty());
         for (const editor::Request request : output.requests) {
             if (request == editor::Request::Undo) history.undo(world);
@@ -144,6 +148,9 @@ public:
     editor::Editor editor;
     editor::Output output; // of the last frame
     std::optional<editor::ImageChoice> imageChoice; // the last one
+    GraphicsSettings settings;
+    editor::CaptureInfo capture;
+    std::optional<editor::CaptureRequest> captureRequest; // the last one
     InputState input;
 };
 
@@ -308,6 +315,34 @@ VX_TEST("editor.new_components_begin_with_what_the_scene_says") {
     CHECK(follow.target == body && follow.height == 17.0f);
     CHECK(std::get<PointLight>(first(body, componentIndex<PointLight>())).falloff == Falloff::Physical);
     CHECK(first(body, componentIndex<Collision>()) == defaultComponent(componentIndex<Collision>()));
+}
+
+VX_TEST("editor.large_pictures_have_a_dialog") {
+    EditorSession s;
+    const auto isOpen = [] { return ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel); };
+    s.click({25, 10}); // File
+    s.click({60, 82}); // Capture...
+    s.frames(3);
+    CHECK(isOpen());
+    s.click({330, 169}); // the list of qualities
+    s.click({200, 189}); // its first entry
+    CHECK_MSG(s.settings.capture.samples == 64, "{}", s.settings.capture.samples);
+    s.click({48, 322});
+    CHECK(s.captureRequest == editor::CaptureRequest::Start);
+
+    s.capture = {.isRunning = true, .samples = 3, .wanted = 64, .part = 0.05, .seconds = 4.0, .secondsLeft = 80.0};
+    s.frames(3);
+    s.press(ImGuiKey_Escape); // too easy to press for something that takes hours
+    s.press(ImGuiKey_Delete);
+    CHECK(isOpen() && s.captureRequest == editor::CaptureRequest::Start && !s.history.canUndo());
+    s.click({60, 144});
+    CHECK(s.captureRequest == editor::CaptureRequest::Save);
+    s.click({118, 144});
+    CHECK(s.captureRequest == editor::CaptureRequest::Stop);
+    s.capture = {};
+    s.frames(3);
+    s.press(ImGuiKey_Escape);
+    CHECK(!isOpen());
 }
 
 // ---- play ----------------------------------------------------------------------------------------------

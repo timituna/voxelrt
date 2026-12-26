@@ -23,6 +23,7 @@ struct HeadlessDesc {
     Game* game = nullptr;    // instead of the World: first so many frames of it, each of 1/60 s, are played and drawn
     uint32_t playFrames = 0;
     std::optional<CameraPose> camera; // instead of the active one of the scene
+    std::optional<CaptureSettings> capture; // instead of `samples` and `settings`: a picture of its size, made in pieces
 };
 
 struct PassStatistics {
@@ -32,6 +33,7 @@ struct PassStatistics {
 
 struct HeadlessResult {
     io::ImageRgba8 image;
+    std::vector<uint32_t> captured;     // of a capture, instead of `image`: see Renderer::readCapture()
     std::vector<PassStatistics> passes; // empty if the device has no timestamps
     PassStatistics play;                // CPU time per frame of scripts and simulation
 };

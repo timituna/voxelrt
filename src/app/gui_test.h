@@ -24,6 +24,7 @@ public:
         std::vector<Edit>& edits;
         std::function<void(const GraphicsSettings&)> changeSettings; // as if made in the settings tab
         std::function<void(bool)> play;                              // Play or Stop
+        std::function<void(bool)> capture;                           // Start or Stop in the dialog
         Game* game = nullptr;                                        // while it runs
     };
 

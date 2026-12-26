@@ -4,6 +4,7 @@ add_library(vx_editor STATIC
     actions.cpp
     blueprints_panel.cpp
     camera_controller.cpp
+    capture_dialog.cpp
     console_panel.cpp
     editor.cpp
     field_editor.cpp

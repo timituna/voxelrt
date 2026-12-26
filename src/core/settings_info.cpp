@@ -28,6 +28,7 @@ constexpr SettingInfo kInfos[]{
     {"maxLights", "Light", "Lights", "How many point lights and spotlights are used: first those that are marked as important, then the ones nearest to the camera. Each one costs a ray per pixel."},
     {"lightSamples", "Light", "Random lights", "How many of the other lights are chosen for each pixel. More means less grain."},
     {"bounces", "Light", "Bounces", "How often light goes on from one surface to the next. 0: light from the sky is only guessed. Each bounce costs about two rays per pixel."},
+    {"guessBounces", "Light", "Guess further bounces", "Adds a little light in place of the bounces that are not followed. Off: closed rooms are darker."},
     {"glowLights", "Light", "Glowing voxels", "Voxels that glow light their surroundings, if their material says so."},
     {"ambientOcclusion", "Light", "Ambient occlusion", "Corners and narrow places get less light from the sky. One ray per pixel.", "light", true},
     {"aoDistance", "Light", "Occlusion distance", "How far away something can still darken a place, in voxels."},
@@ -134,6 +135,7 @@ std::string whyUnused(const RenderSettings& s, std::string_view field) {
     if (field == "filterStrength" && (!s.filterLight || (!s.ambientOcclusion && !usesPaths))) return "Needs \"Filter light\".";
     if (isOneOf({"filterReflections", "filterShadows", "historyFrames", "extraPaths", "limitDots", "lightSamples", "glassWays", "bending", "frosting", "ripples"}) && !usesPaths)
         return "Needs \"Bounces\", \"Glowing voxels\" or lights that are chosen at random.";
+    if (field == "guessBounces" && s.bounces == 0) return "Needs \"Bounces\".";
     if (field == "lightSamples" && s.otherLights == OtherLights::All) return "Needs \"Other lights\" to be chosen at random.";
     if (field == "maxLights" && s.otherLights == OtherLights::Random) return "All lights are used.";
     if (field == "filterReflections" && (!s.reflections || !s.blurryReflections)) return "Needs blurry reflections.";

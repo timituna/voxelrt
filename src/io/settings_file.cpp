@@ -72,6 +72,8 @@ GraphicsSettings loadSettings(const std::filesystem::path& file) {
         read(root, version == 1 ? "render" : "fast", settings.fast);
         read(root, "pathTraced", settings.pathTraced);
         read(root, "display", settings.display);
+        read(root, "capture", settings.capture);
+        read(root, "captureLight", settings.capture.render);
         if (const auto presets = root.find("presets"); presets != root.end() && presets->is_array())
             for (const Json& preset : *presets) settings.presets.push_back(presetFromJson(preset));
         return settings;
@@ -82,7 +84,7 @@ GraphicsSettings loadSettings(const std::filesystem::path& file) {
 }
 
 void saveSettings(const std::filesystem::path& file, const GraphicsSettings& settings) {
-    Json root{{"version", kVersion}, {"mode", nameOf(settings.mode)}, {"fast", writeFields(settings.fast)}, {"pathTraced", writeFields(settings.pathTraced)}, {"display", writeFields(settings.display)}};
+    Json root{{"version", kVersion}, {"mode", nameOf(settings.mode)}, {"fast", writeFields(settings.fast)}, {"pathTraced", writeFields(settings.pathTraced)}, {"display", writeFields(settings.display)}, {"capture", writeFields(settings.capture)}, {"captureLight", writeFields(settings.capture.render)}};
     root["presets"] = Json::array();
     for (const UserPreset& preset : settings.presets) root["presets"].push_back(presetToJson(preset));
     try {

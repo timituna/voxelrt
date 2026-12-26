@@ -170,7 +170,9 @@ void drawViewportPanel(const PanelContext& c) {
         ImGui::Image(ImTextureRef(c.frame.sceneTexture), size);
         const bool hovered = ImGui::IsItemHovered();
         ViewportImage image = ViewportImage::of(c.world, ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), c.frame.renderSize);
-        if (c.isPlaying()) {
+        if (c.frame.capture.isRunning) {
+            // Only the picture.
+        } else if (c.isPlaying()) {
             drawInPlay(c, image);
             drawMessages(c, image.min, image.max);
             image.hovered = hovered && !c.state.camera.looking && !c.frame.gameHasInput;

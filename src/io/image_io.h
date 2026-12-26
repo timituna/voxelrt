@@ -17,6 +17,11 @@ void writePng(const std::filesystem::path& path, const ImageRgba8& image);
 ImageRgba8 readPng(const std::filesystem::path& path);
 std::vector<std::byte> encodePng(const ImageRgba8& image);
 
+// A picture that is written row by row, as it comes from the renderer: 32 bits per pixel, RGBA or, for .hdr files, RGB with a
+// common exponent. Throws std::runtime_error.
+void writeCapturedPng(const std::filesystem::path& path, uint32_t width, uint32_t height, std::span<const uint32_t> rgba);
+void writeCapturedHdr(const std::filesystem::path& path, uint32_t width, uint32_t height, std::span<const uint32_t> rgbe);
+
 // ---- images of materials (design v3 6): PNG or JPEG ---------------------------------------------
 // Looks at the beginning of the file only. Throws std::runtime_error with the reason if it cannot be used.
 ImageAsset imageFrom(std::vector<std::byte> file);

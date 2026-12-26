@@ -1,5 +1,6 @@
 // Entry point: flags and the modes that need no window. The window loop is in windowed.cpp.
 #include "app/game.h"
+#include "app/capture_job.h"
 #include "app/headless.h"
 #include "app/options.h"
 #include "app/paths.h"
@@ -45,18 +46,21 @@ int runHeadless(const Options& options) {
     }
 
     const glm::uvec2 size = options.size.value_or(glm::uvec2(1280, 720));
+    const CaptureSettings capture = headlessCapture(options);
     const HeadlessResult result = renderHeadless(*context, session->world(),
                                                  {.shaderDir = baseDir() / "shaders",
-                                                  .extent = {size.x, size.y},
-                                                  .samples = options.samples,
+                                                  .extent = options.capture ? VkExtent2D{640, 360} : VkExtent2D{size.x, size.y}, // of a capture: only a preview
+                                                  .samples = options.samples.value_or(16),
                                                   .settings = headlessSettings(options),
                                                   .debugPrintf = options.debugPrintf,
                                                   .game = game.get(),
                                                   .playFrames = options.playFrames,
-                                                  .camera = options.camera});
-    io::writePng(options.headlessOutput, result.image);
+                                                  .camera = options.camera,
+                                                  .capture = options.capture ? std::optional(capture) : std::nullopt});
+    if (!options.capture) io::writePng(options.headlessOutput, result.image);
+    else writeCaptured(options.headlessOutput, capture, result.captured);
     log::info("wrote {} ({} x {}, {} samples; scene ready in {:.2f} s)", options.headlessOutput, size.x, size.y,
-              options.samples, buildTime.count());
+              options.capture ? capture.samples : options.samples.value_or(16), buildTime.count());
     for (const PassStatistics& pass : result.passes)
         log::info("GPU {}: median {:.3f} ms, slowest 1 % {:.3f} ms, worst {:.3f} ms", pass.name, pass.medianMs, pass.slowestPercentMs, pass.worstMs);
 

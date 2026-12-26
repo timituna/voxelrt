@@ -18,6 +18,8 @@ void fileMenu(const PanelContext& c) {
     if (ImGui::MenuItem("Open project...")) c.state.openOpenProject = true;
     if (ImGui::MenuItem("Import .vox...", nullptr, false, isEditing)) c.state.openImport = true;
     ImGui::SetItemTooltip("Adds a scene made with MagicaVoxel to this project.");
+    if (ImGui::MenuItem("Capture...", nullptr, false, c.frame.play != PlayState::Playing)) whenSettled(c, [](const PanelContext& now) { now.state.openCapture = true; });
+    ImGui::SetItemTooltip(c.frame.play == PlayState::Playing ? "Pause the game first." : "Makes a large, clean picture of what the camera sees.");
     if (ImGui::MenuItem("Project settings...", nullptr, false, isEditing)) c.state.openProjectSettings = true;
     ImGui::Separator();
     if (ImGui::MenuItem("Close project")) c.request(Request::CloseProject);
@@ -219,6 +221,7 @@ void drawDialogs(const PanelContext& c) {
     imageDialog(c);
     unsavedDialog(c);
     problemsDialog(c);
+    drawCaptureDialog(c);
     drawDeleteMaterialDialog(c);
     drawDeleteBlueprintDialog(c);
     drawNewScriptDialog(c);

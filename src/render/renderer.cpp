@@ -2,46 +2,14 @@
 
 #include "core/log.h"
 #include "gpu/barrier.h"
+#include "render/renderer_parts.h"
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 #include <utility>
 
 namespace vx::render {
-namespace {
-
-constexpr gpu::Access kFragmentRead{VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT};
-constexpr gpu::Access kComputeWrite{VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT};
-constexpr gpu::Access kHostRead{VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT};
-constexpr gpu::Access kClear{VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT};
-
-// Light that would add less than this to a pixel is not looked for. The tone mapping shows everything below 1.8e-4 as black.
-constexpr float kLightCutoffs[] = {2e-5f, 1e-3f, 4e-3f};
-// Light that has bounced is cut off there. White paper in the sun is about 1.
-constexpr float kBrightestDot = 16.0f;
-// What the bounces that are not traced add is taken to be this part of the light of the last one, times its colour, and so on.
-constexpr float kRestOfBounces = 0.6f;
-
-// Where inside its pixel the sample number n is, from -0.5 to 0.5: Roberts' R2 sequence, which fills the square evenly at
-// every length. The first one is in the middle.
-glm::vec2 jitterOf(uint32_t n) {
-    const glm::dvec2 step(0.75487766624669276, 0.56984029099805327);
-    return glm::vec2(glm::fract(glm::dvec2(0.5) + step * double(n % (1u << 20))) - 0.5);
-}
-
-gpu::View viewOf(const CameraView& camera, VkExtent2D extent) {
-    gpu::View view{};
-    view.position = camera.position;
-    view.right = camera.right;
-    view.up = camera.up;
-    view.forward = camera.forward;
-    view.tanHalfFovY = std::tan(camera.fovY * 0.5f);
-    view.aspect = static_cast<float>(extent.width) / static_cast<float>(extent.height);
-    view.maxDistance = camera.maxDistance;
-    return view;
-}
-
-} // namespace
 
 Renderer::Renderer(gpu::Context& context, const RendererDesc& desc)
     : context_(context), scene_(context, desc.decodeImage), extent_(desc.extent), compileInBackground_(desc.compileInBackground),
@@ -62,13 +30,16 @@ Renderer::Renderer(gpu::Context& context, const RendererDesc& desc)
                {As::Read, As::Read, As::Read, As::Read, As::Read, As::Read, As::BufferRead, As::Read, As::Read, As::BufferRead, As::Write, As::Write}, true),
       upscale_(context, scene_.setLayout(), desc.shaderDir, "upscaler",
                {As::Read, As::Read, As::Read, As::Sampled, As::Write, As::ReadWrite, As::Write}, false, "upscale"),
-      finish_(context, scene_.setLayout(), desc.shaderDir, "finish", {As::Read, As::Write}, false) {
+      finish_(context, scene_.setLayout(), desc.shaderDir, "finish", {As::Read, As::Write}, false),
+      captureAdd_(context, scene_.setLayout(), desc.shaderDir, "capture sum", {As::Read, As::ReadWrite}, false, "capture_add"),
+      captureShow_(context, scene_.setLayout(), desc.shaderDir, "capture view", {As::Read, As::Write}, false, "capture_show"),
+      captureSave_(context, scene_.setLayout(), desc.shaderDir, "capture file", {As::Read, As::BufferWrite}, false, "capture_save") {
     createImages();
 }
 
 Renderer::~Renderer() = default;
 
-Renderer::Plan Renderer::planFor(const RenderSettings& s) const {
+Renderer::Plan Renderer::planFor(const RenderSettings& s, bool followsPaths) const {
     const uint32_t surfaceShadows = static_cast<uint32_t>(s.waterShadows);
     const bool reflections = s.reflections && (s.blurryReflections || s.reflectionRoughness > 0.0f);
     const Variant common{scene_.hasTransparency(), scene_.hasWater(), scene_.mayHaveParticles(), reflections, reflections && s.blurryReflections, surfaceShadows};
@@ -81,7 +52,7 @@ Renderer::Plan Renderer::planFor(const RenderSettings& s) const {
     };
     using enum SpecId;
     Plan plan;
-    plan.followsPaths = s.usesPaths();
+    plan.followsPaths = followsPaths;
     plan.pick = with({Transparency, Water});
     plan.primary = with({Transparency, Water, Particles, Reflections, BlurryReflections, SurfaceShadows}, {plan.followsPaths});
     if (plan.followsPaths) {
@@ -105,7 +76,7 @@ Renderer::Plan Renderer::planFor(const RenderSettings& s) const {
 }
 
 std::vector<ComputePass*> Renderer::passes() {
-    return {&pick_, &primary_, &light_, &reflect_, &filter_, &combine_, &grid_, &shadows_, &paths_, &resolve_, &upscale_, &finish_};
+    return {&pick_, &primary_, &light_, &reflect_, &filter_, &combine_, &grid_, &shadows_, &paths_, &resolve_, &upscale_, &finish_, &captureAdd_, &captureShow_, &captureSave_};
 }
 
 bool Renderer::request(const Plan& plan) {
@@ -133,20 +104,46 @@ bool Renderer::request(const Plan& plan) {
     return isReady;
 }
 
+void Renderer::createImage(RenderImage& image, VkExtent2D extent, VkFormat format, const char* name, bool isNeeded) {
+    if (isNeeded == (image.image.handle() != VK_NULL_HANDLE)) return;
+    if (!isNeeded) {
+        image = {};
+        return;
+    }
+    VkImageUsageFlags usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    // Some are cleared, or read by tests.
+    if (&image == &output_ || format == kFloat) usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    image.image = gpu::Image(context_, {.extent = {extent.width, extent.height, 1}, .format = format, .usage = usage, .name = name});
+}
+
+// Those that the plan needs and that are missing.
+void Renderer::createImages(Images& images, const Plan& plan, VkExtent2D extent) {
+    const auto create = [&](RenderImage& image, VkFormat format, const char* name, bool isNeeded = true) { createImage(image, extent, format, name, isNeeded); };
+    create(images.radiance, kHalf, "radiance");
+    create(images.ambient, kHalf, "ambient light");
+    create(images.throughput, kHalf, "throughput");
+    create(images.position, kFloat, "position");
+    create(images.surface, kUint, "surface");
+    create(images.front, kUint, "front surface");
+    create(images.motion, kHalf, "motion");
+    const bool paths = plan.followsPaths;
+    create(images.diffuse[0], kHalf, "diffuse light", paths);
+    create(images.specular[0], kHalf, "mirrored light", paths);
+    create(images.length, kHalf, "history length", paths);
+    if (!paths) {
+        images.shadows = {};
+        images.shadowLights = 0;
+    }
+    create(images.signal[0], kHalf, "signal", !paths);
+    create(images.signal[1], kHalf, "filtered signal 1", plan.hasFilter);
+    create(images.signal[2], kHalf, "filtered signal 2", plan.hasFilter);
+    create(images.color, kHalf, "colour");
+    create(images.rawColor, kHalf, "unfiltered colour", plan.hasFilter);
+}
+
 void Renderer::createImages() {
-    const auto create = [&](RenderImage& image, VkFormat format, const char* name, bool isNeeded = true) {
-        if (isNeeded == (image.image.handle() != VK_NULL_HANDLE)) return;
-        if (!isNeeded) {
-            image = {};
-            return;
-        }
-        VkImageUsageFlags usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-        if (&image == &output_) usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-        image.image = gpu::Image(context_, {.extent = {extent_.width, extent_.height, 1}, .format = format, .usage = usage, .name = name});
-    };
-    constexpr VkFormat kHalf = VK_FORMAT_R16G16B16A16_SFLOAT, kFloat = VK_FORMAT_R32G32B32A32_SFLOAT, kUint = VK_FORMAT_R32G32B32A32_UINT;
     if (output_.image.handle() == VK_NULL_HANDLE) {
-        create(output_, VK_FORMAT_R8G8B8A8_UNORM, "output");
+        createImage(output_, extent_, VK_FORMAT_R8G8B8A8_UNORM, "output");
         context_.submitImmediate([&](VkCommandBuffer cmd) { // it may be shown before the first pipelines are ready
             const VkClearColorValue black{.float32 = {0.0f, 0.0f, 0.0f, 1.0f}};
             const VkImageSubresourceRange all{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -155,48 +152,28 @@ void Renderer::createImages() {
         });
     }
     if (!isReady_) return;
-    create(images_.radiance, kHalf, "radiance");
-    create(images_.ambient, kHalf, "ambient light");
-    create(images_.throughput, kHalf, "throughput");
-    create(images_.position, kFloat, "position");
-    create(images_.surface, kUint, "surface");
-    create(images_.front, kUint, "front surface");
-    create(images_.motion, kHalf, "motion");
-    const bool paths = plan_.followsPaths;
-    create(images_.diffuse[0], kHalf, "diffuse light", paths);
-    create(images_.specular[0], kHalf, "mirrored light", paths);
-    create(images_.length, kHalf, "history length", paths);
-    if (!paths) {
-        images_.shadows = {};
-        shadowLights_ = 0;
-    }
-    create(images_.signal[0], kHalf, "signal", !paths);
-    create(images_.signal[1], kHalf, "filtered signal 1", plan_.hasFilter);
-    create(images_.signal[2], kHalf, "filtered signal 2", plan_.hasFilter);
-    create(images_.color, kHalf, "colour");
-    create(images_.rawColor, kHalf, "unfiltered colour", plan_.hasFilter);
-    create(history_[0], kHalf, "upscaler history 0");
-    create(history_[1], kHalf, "upscaler history 1");
-    create(still_, kFloat, "still picture");
-    create(picture_, kHalf, "picture");
+    createImages(images_, plan_, extent_);
+    createImage(history_[0], extent_, kHalf, "upscaler history 0");
+    createImage(history_[1], extent_, kHalf, "upscaler history 1");
+    createImage(still_, extent_, kFloat, "still picture");
+    createImage(picture_, extent_, kHalf, "picture");
 }
 
-void Renderer::makeRoomForShadows() {
-    if (!isReady_ || !plan_.followsPaths) return; // the buffer goes with the images when it is not needed
+void Renderer::makeRoomForShadows(Images& images, const Plan& plan, VkExtent2D extent) {
+    if (!plan.followsPaths) return; // the buffer goes with the images when it is not needed
     const uint32_t lights = scene_.mainLamps() + 1;
-    if (lights <= shadowLights_) return;
+    if (lights <= images.shadowLights) return;
     context_.waitIdle();
     dropImages();
-    shadowLights_ = lights;
-    const VkDeviceSize size = VkDeviceSize(extent_.width) * extent_.height * lights * sizeof(uint32_t);
-    images_.shadows[0].buffer = {};
-    images_.shadows[0].buffer = gpu::Buffer(context_, {.size = size, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, .memory = gpu::Memory::Device, .name = "shadows"});
+    images.shadowLights = lights;
+    const VkDeviceSize size = VkDeviceSize(extent.width) * extent.height * lights * sizeof(uint32_t);
+    images.shadows[0].buffer = {};
+    images.shadows[0].buffer = gpu::Buffer(context_, {.size = size, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, .memory = gpu::Memory::Device, .name = "shadows"});
 }
 
-LightOptions Renderer::lightOptions(const SceneView& view) const {
-    const RenderSettings& s = settings_;
-    LightOptions options{.mainLamps = s.mainLamps, .seconds = view.seconds};
-    if (!s.usesPaths()) {
+LightOptions Renderer::lightOptions(const RenderSettings& s, bool followsPaths, float seconds) const {
+    LightOptions options{.mainLamps = s.mainLamps, .seconds = seconds};
+    if (!followsPaths) {
         options.directLamps = s.maxLights;
         options.mainLamps = std::min(s.mainLamps, s.maxLights);
         return options;
@@ -217,7 +194,6 @@ void Renderer::setExtent(VkExtent2D extent) {
     extent_ = extent;
     dropImages();
     images_ = {};
-    shadowLights_ = 0;
     history_ = {};
     still_ = {};
     picture_ = {};
@@ -235,8 +211,10 @@ ResolutionScaler::Limits Renderer::scaleLimits() const {
     return {.targetMs = 1000.0f / fps, .lowest = part(settings_.lowestScale), .highest = part(settings_.highestScale)};
 }
 
-void Renderer::addGpuTime(double ms, float refreshRate) {
+void Renderer::addGpuTimes(std::span<const gpu::PassTime> passes, float refreshRate) {
     refreshRate_ = refreshRate;
+    if (capture_) return addCaptureTimes(passes);
+    const double ms = std::accumulate(passes.begin(), passes.end(), 0.0, [](double sum, const gpu::PassTime& pass) { return sum + pass.ms; });
     if (settings_.automaticScale) scaler_.add(ms, scales_[frameIndex_ % gpu::kFramesInFlight], scaleLimits());
 }
 
@@ -246,15 +224,16 @@ void Renderer::restartSequence() {
 }
 
 void Renderer::prepare(const SceneView& view) {
+    if (capture_) return prepareCapture(view);
     prepareScene(view);
-    makeRoomForShadows();
+    if (isReady_) makeRoomForShadows(images_, plan_, extent_);
 }
 
 void Renderer::prepareScene(const SceneView& view) {
-    LightOptions lights = lightOptions(view);
+    const LightOptions lights = lightOptions(settings_, settings_.usesPaths(), view.seconds);
     hasChanged_ |= scene_.prepare(view, lights);
 
-    const Plan plan = planFor(wanted_);
+    const Plan plan = planFor(wanted_, wanted_.usesPaths());
     if (isReady_ && wanted_ == settings_ && plan == plan_) {
         isCompiling_ = false;
         return;
@@ -271,7 +250,7 @@ void Renderer::prepareScene(const SceneView& view) {
     }
     settings_ = wanted_;
     hasChanged_ = true;
-    LightOptions wantedLights = lightOptions(view);
+    LightOptions wantedLights = lightOptions(settings_, settings_.usesPaths(), view.seconds);
     if (wantedLights != lights) {   // its lists were made for the old settings
         wantedLights.seconds = 0.0f;
         scene_.skip();
@@ -279,7 +258,7 @@ void Renderer::prepareScene(const SceneView& view) {
     }
 }
 
-gpu::Frame Renderer::frameFor(const SceneView& view, uint32_t frameSlot) const {
+gpu::Frame Renderer::frameFor(const SceneView& view, uint32_t frameSlot, const RenderSettings& s, bool followsPaths) const {
     gpu::Frame frame{};
     frame.camera = viewOf(view.camera, extent_);
     frame.previous = viewOf(forgetHistory_ ? view.camera : lastCamera_, extent_);
@@ -288,31 +267,31 @@ gpu::Frame Renderer::frameFor(const SceneView& view, uint32_t frameSlot) const {
     frame.previousSize = previousSize_;
     frame.pickSlot = frameSlot;
     frame.frameIndex = frameIndex_;
-    frame.maxSteps = settings_.maxSteps;
-    frame.maxTransparentSurfaces = settings_.maxTransparentSurfaces;
-    frame.maxLights = settings_.usesPaths() ? scene_.mainLamps() + scene_.directLamps() : settings_.maxLights;
-    frame.shadows = static_cast<uint32_t>(settings_.shadows);
-    frame.unseen = kLightCutoffs[std::size_t(settings_.lightCutoff)];
+    frame.maxSteps = s.maxSteps;
+    frame.maxTransparentSurfaces = s.maxTransparentSurfaces;
+    frame.maxLights = followsPaths ? scene_.mainLamps() + scene_.directLamps() : s.maxLights;
+    frame.shadows = static_cast<uint32_t>(s.shadows);
+    frame.unseen = kLightCutoffs[std::size_t(s.lightCutoff)];
     // The temporal upscaler finds details that are smaller than a pixel of the render resolution, so images stay as sharp as
     // the picture can show them.
-    const uint32_t lines = settings_.upscaler == Upscaler::Temporal ? extent_.height : renderSize_.y;
-    frame.footprint = 2.0f * frame.camera.tanHalfFovY / (static_cast<float>(lines) * std::sqrt(static_cast<float>(settings_.samplesPerPixel)));
-    frame.aoDistance = static_cast<float>(settings_.aoDistance);
-    frame.aoStrength = settings_.aoStrength;
-    frame.reflectionRoughness = settings_.reflectionRoughness;
-    frame.sharpness = settings_.upscaler == Upscaler::Temporal || renderSize_ != frame.outputSize ? settings_.sharpness : 0.0f;
+    const uint32_t lines = s.upscaler == Upscaler::Temporal ? extent_.height : renderSize_.y;
+    frame.footprint = 2.0f * frame.camera.tanHalfFovY / (static_cast<float>(lines) * std::sqrt(static_cast<float>(s.samplesPerPixel)));
+    frame.aoDistance = static_cast<float>(s.aoDistance);
+    frame.aoStrength = s.aoStrength;
+    frame.reflectionRoughness = s.reflectionRoughness;
+    frame.sharpness = s.upscaler == Upscaler::Temporal || renderSize_ != frame.outputSize ? s.sharpness : 0.0f;
     frame.exposure = 1.0f;
-    frame.options = (settings_.colourImages ? gpu::kUseColourImages : 0u) | (settings_.bending ? gpu::kBendLight : 0u) |
-                    (settings_.frosting ? gpu::kFrostGlass : 0u) | (settings_.ripples ? gpu::kShowRipples : 0u);
+    frame.options = (s.colourImages ? gpu::kUseColourImages : 0u) | (s.bending ? gpu::kBendLight : 0u) |
+                    (s.frosting ? gpu::kFrostGlass : 0u) | (s.ripples ? gpu::kShowRipples : 0u);
     frame.pictureSize = renderSize_;
     frame.mainLamps = scene_.mainLamps();
     frame.directLamps = scene_.directLamps();
-    frame.lightSamples = settings_.lightSamples;
-    frame.bounces = settings_.bounces;
-    frame.brightestDot = settings_.limitDots ? kBrightestDot : 1e20f;
-    frame.restOfBounces = kRestOfBounces;
-    frame.historyFrames = settings_.historyFrames;
-    frame.extraPaths = settings_.historyFrames > 0 ? settings_.extraPaths : 0;
+    frame.lightSamples = s.lightSamples;
+    frame.bounces = s.bounces;
+    frame.brightestDot = s.limitDots ? kBrightestDot : 1e20f;
+    frame.restOfBounces = s.guessBounces ? kRestOfBounces : 0.0f;
+    frame.historyFrames = s.historyFrames;
+    frame.extraPaths = s.historyFrames > 0 ? s.extraPaths : 0;
     return frame;
 }
 
@@ -324,59 +303,64 @@ void Renderer::run(VkCommandBuffer cmd, ComputePass& pass, const Variant& varian
     pass.dispatch(cmd, pixels);
 }
 
-void Renderer::recordPaths(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer) {
-    Images& i = images_;
+void Renderer::recordPaths(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer, const Target& target) {
+    auto& [i, plan, size] = target;
     if (scene_.entryCount() > gpu::kLookAtAll) {
         constexpr uint32_t kSlots = gpu::kGridSize.x * gpu::kGridSize.y * gpu::kGridSize.z * gpu::kGridLights;
         gpu::memoryBarrier(cmd, {kComputeWrite.stage, VK_ACCESS_2_SHADER_STORAGE_READ_BIT}, kComputeWrite); // of the sample before
-        run(cmd, grid_, plan_.grid, {}, {512, kSlots / 512});
+        run(cmd, grid_, plan.grid, {}, {512, kSlots / 512});
         gpu::memoryBarrier(cmd, kComputeWrite, {kComputeWrite.stage, VK_ACCESS_2_SHADER_STORAGE_READ_BIT});
         timer.endPass(cmd, frameSlot, grid_.name());
     }
-    run(cmd, shadows_, plan_.shadows, {{i.throughput, As::Read}, {i.position, As::Read}, {i.surface, As::Read}, {i.shadows[0], As::BufferWrite}}, renderSize_);
+    run(cmd, shadows_, plan.shadows, {{i.throughput, As::Read}, {i.position, As::Read}, {i.surface, As::Read}, {i.shadows[0], As::BufferWrite}}, size);
     timer.endPass(cmd, frameSlot, shadows_.name());
-    run(cmd, paths_, plan_.paths, {{i.throughput, As::Read}, {i.position, As::Read}, {i.surface, As::Read}, {i.diffuse[0], As::Write}, {i.specular[0], As::Write},
-                                   {i.length, As::Read}}, renderSize_);
+    run(cmd, paths_, plan.paths, {{i.throughput, As::Read}, {i.position, As::Read}, {i.surface, As::Read}, {i.diffuse[0], As::Write}, {i.specular[0], As::Write},
+                                   {i.length, As::Read}}, size);
     timer.endPass(cmd, frameSlot, paths_.name());
-    RenderImage& raw = plan_.hasFilter ? i.rawColor : i.color;
-    run(cmd, resolve_, plan_.resolve, {{i.radiance, As::Read}, {i.throughput, As::Read}, {i.position, As::Read}, {i.surface, As::Read}, {i.diffuse[0], As::Read}, {i.specular[0], As::Read},
-                                       {i.shadows[0], As::BufferRead}, {i.diffuse[0], As::Read}, {i.specular[0], As::Read}, {i.shadows[0], As::BufferRead}, {i.color, As::Write}, {raw, As::Write}}, renderSize_);
+    RenderImage& raw = plan.hasFilter ? i.rawColor : i.color;
+    run(cmd, resolve_, plan.resolve, {{i.radiance, As::Read}, {i.throughput, As::Read}, {i.position, As::Read}, {i.surface, As::Read}, {i.diffuse[0], As::Read}, {i.specular[0], As::Read},
+                                       {i.shadows[0], As::BufferRead}, {i.diffuse[0], As::Read}, {i.specular[0], As::Read}, {i.shadows[0], As::BufferRead}, {i.color, As::Write}, {raw, As::Write}}, size);
     timer.endPass(cmd, frameSlot, resolve_.name());
 }
 
-void Renderer::recordFast(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer) {
-    Images& i = images_;
-    run(cmd, light_, plan_.light, {{i.radiance, As::ReadWrite}, {i.ambient, As::Read}, {i.throughput, As::Read}, {i.position, As::Read},
-                                   {i.surface, As::Read}, {i.front, As::Read}, {i.signal[0], As::Write}}, renderSize_);
+void Renderer::recordFast(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer, const Target& target) {
+    auto& [i, plan, size] = target;
+    run(cmd, light_, plan.light, {{i.radiance, As::ReadWrite}, {i.ambient, As::Read}, {i.throughput, As::Read}, {i.position, As::Read},
+                                   {i.surface, As::Read}, {i.front, As::Read}, {i.signal[0], As::Write}}, size);
     timer.endPass(cmd, frameSlot, light_.name());
-    if (plan_.hasReflections) {
-        run(cmd, reflect_, plan_.reflect, {{i.radiance, As::ReadWrite}, {i.throughput, As::Read}, {i.position, As::Read}, {i.surface, As::Read}, {i.front, As::Read}}, renderSize_);
+    if (plan.hasReflections) {
+        run(cmd, reflect_, plan.reflect, {{i.radiance, As::ReadWrite}, {i.throughput, As::Read}, {i.position, As::Read}, {i.surface, As::Read}, {i.front, As::Read}}, size);
         timer.endPass(cmd, frameSlot, reflect_.name());
     }
     std::size_t signal = 0;
-    if (plan_.hasFilter) {
+    if (plan.hasFilter) {
         for (uint32_t pass = 0; pass < settings_.filterStrength; ++pass) {
-            const std::size_t target = pass % 2 + 1;
+            const std::size_t other = pass % 2 + 1;
             step_.pass = pass;
-            run(cmd, filter_, plan_.filter, {{i.signal[signal], As::Read}, {i.signal[target], As::Write}, {i.surface, As::Read}, {i.front, As::Read}}, renderSize_);
-            signal = target;
+            run(cmd, filter_, plan.filter, {{i.signal[signal], As::Read}, {i.signal[other], As::Write}, {i.surface, As::Read}, {i.front, As::Read}}, size);
+            signal = other;
         }
         timer.endPass(cmd, frameSlot, filter_.name());
     }
-    RenderImage& raw = plan_.hasFilter ? i.rawColor : i.color;
-    run(cmd, combine_, plan_.combine, {{i.radiance, As::Read}, {i.ambient, As::Read}, {i.surface, As::Read}, {i.signal[signal], As::Read}, {i.signal[0], As::Read},
-                                       {i.color, As::Write}, {raw, As::Write}}, renderSize_);
+    RenderImage& raw = plan.hasFilter ? i.rawColor : i.color;
+    run(cmd, combine_, plan.combine, {{i.radiance, As::Read}, {i.ambient, As::Read}, {i.surface, As::Read}, {i.signal[signal], As::Read}, {i.signal[0], As::Read},
+                                       {i.color, As::Write}, {raw, As::Write}}, size);
     timer.endPass(cmd, frameSlot, combine_.name());
+}
+
+void Renderer::recordScene(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer, const Target& target) {
+    Images& i = target.images;
+    run(cmd, primary_, target.plan.primary, {{i.radiance, As::Write}, {i.ambient, As::Write}, {i.throughput, As::Write}, {i.position, As::Write},
+                                             {i.surface, As::Write}, {i.front, As::Write}, {i.motion, As::Write}}, target.size);
+    timer.endPass(cmd, frameSlot, primary_.name());
+    if (target.plan.followsPaths) recordPaths(cmd, frameSlot, timer, target);
+    else recordFast(cmd, frameSlot, timer, target);
 }
 
 void Renderer::recordSample(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer) {
     Images& i = images_;
     const glm::uvec2 output(extent_.width, extent_.height);
-    run(cmd, primary_, plan_.primary, {{i.radiance, As::Write}, {i.ambient, As::Write}, {i.throughput, As::Write}, {i.position, As::Write},
-                                       {i.surface, As::Write}, {i.front, As::Write}, {i.motion, As::Write}}, renderSize_);
-    timer.endPass(cmd, frameSlot, primary_.name());
-    if (plan_.followsPaths) recordPaths(cmd, frameSlot, timer);
-    else recordFast(cmd, frameSlot, timer);
+    recordScene(cmd, frameSlot, timer, {images_, plan_, renderSize_});
     RenderImage& raw = plan_.hasFilter ? i.rawColor : i.color;
     RenderImage& before = history_[historyIndex_];
     historyIndex_ ^= 1u;
@@ -385,10 +369,17 @@ void Renderer::recordSample(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTim
     timer.endPass(cmd, frameSlot, upscale_.name());
 }
 
+// Its passes have written most images, and the interface may still read the picture.
+void Renderer::waitForLastFrame(VkCommandBuffer cmd) {
+    gpu::memoryBarrier(cmd, {kFragmentRead.stage | kComputeWrite.stage, kFragmentRead.access | kComputeWrite.access},
+                       {kComputeWrite.stage, kComputeWrite.access | VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT});
+}
+
 void Renderer::record(VkCommandBuffer cmd, uint32_t frameSlot, const SceneView& view, gpu::GpuTimer& timer,
                       std::optional<PickRequest> pick) {
     scene_.record(cmd, frameSlot);
     timer.endPass(cmd, frameSlot, "upload");
+    if (capture_) return recordCapture(cmd, frameSlot, view, timer);
     if (!isReady_) return;
 
     if (view.camera != lastCamera_ || hasChanged_) stillSamples_ = 0;
@@ -397,15 +388,13 @@ void Renderer::record(VkCommandBuffer cmd, uint32_t frameSlot, const SceneView& 
     const glm::uvec2 output(extent_.width, extent_.height);
     renderSize_ = glm::clamp(glm::uvec2(glm::round(glm::vec2(output) * scale)), glm::uvec2(1), output);
     if (previousSize_.x == 0) previousSize_ = renderSize_;
-    gpu::Frame frame = frameFor(view, frameSlot);
+    gpu::Frame frame = frameFor(view, frameSlot, settings_, plan_.followsPaths);
     const bool isPicking = pick && pick->pixel.x < extent_.width && pick->pixel.y < extent_.height;
     if (isPicking) frame.cursor = pick->pixel;
     scene_.setFrame(frameSlot, frame);
     // All passes have the same layout of set 0, so it stays bound while they change.
     scene_.bind(cmd, primary_.layout(), frameSlot);
-    // The passes of the frame before have written most images, and the interface may still read the picture.
-    gpu::memoryBarrier(cmd, {kFragmentRead.stage | kComputeWrite.stage, kFragmentRead.access | kComputeWrite.access},
-                       {kComputeWrite.stage, kComputeWrite.access | VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_SAMPLED_READ_BIT});
+    waitForLastFrame(cmd);
 
     if (isPicking) {
         scene_.askFor(frameSlot, *pick);

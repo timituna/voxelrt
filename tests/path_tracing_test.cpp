@@ -1,6 +1,7 @@
 // The path tracer (design v4 5, 13.2): every way to find the light has to lead to the same picture.
 #include "render_stage.h"
 
+#include "app/capture_job.h"
 #include "core/settings_info.h"
 #include "core/voxel_ops.h"
 
@@ -183,5 +184,75 @@ VX_TEST("paths.daylight_from_a_window_fills_a_room") {
         CHECK(image(false, 4)[0] < 0.5); // nothing leaks in
         const double one = image(true, 1)[0], four = image(true, 4)[0];
         CHECK_MSG(one > 10.0 && four > 1.2 * one, "{} and {}", one, four);
+    });
+}
+
+// ---- Capture (design v4 4) --------------------------------------------------------------------------------
+namespace {
+std::vector<uint32_t> capture(gpu::Context& context, World& world, CaptureSettings settings, double millisecondsPerFrame = 1.0) {
+    render::Renderer renderer(context, {.shaderDir = kShaderDir, .extent = {80, 60}, .settings = app::plainSettings(), .decodeImage = io::decodeImage});
+    gpu::FrameRing frames(context);
+    gpu::GpuTimer timer(context);
+    updateDerived(world);
+    const render::SceneView view = render::extract(world, {});
+    const struct Idle { // before anything goes, also after a failure
+        gpu::Context& context;
+        ~Idle() { context.waitIdle(); }
+    } idle{context};
+    renderer.startCapture(app::captureDesc(settings));
+    double part = 0.0;
+    for (int i = 0; !renderer.captureProgress()->isDone; ++i) {
+        CHECK(i < 5000);
+        renderer.prepare(view);
+        gpu::FrameSlot& slot = frames.waitForSlot();
+        if (i > 1) renderer.addGpuTimes(std::array{gpu::PassTime{"paths", millisecondsPerFrame}}); // as if the GPU were so fast
+        frames.begin(slot);
+        timer.begin(slot.cmd, slot.index);
+        renderer.record(slot.cmd, slot.index, view, timer);
+        frames.submit(slot, VK_NULL_HANDLE);
+        const double now = renderer.captureProgress()->part;
+        CHECK(now >= part && now <= 1.0);
+        part = now;
+    }
+    std::vector<uint32_t> result;
+    renderer.readCapture(settings.format == CaptureFormat::Hdr, [&](std::span<const uint32_t> rows) { result.insert(result.end(), rows.begin(), rows.end()); });
+    renderer.stopCapture();
+    CHECK(!renderer.captureProgress());
+    return result;
+}
+} // namespace
+
+VX_TEST("paths.a_capture_does_not_depend_on_its_pieces") {
+    withGpu([](gpu::Context& context) {
+        Room room;
+        room.glowing({24, 10, 24}, {10, 0, -5}, 60.0f);
+        CaptureSettings settings{.width = 200, .height = 90, .samples = 5, .bounces = 2};
+        const std::vector<uint32_t> fast = capture(context, room.world, settings, 1.0), slow = capture(context, room.world, settings, 800.0);
+        CHECK(fast.size() == 200u * 90u && fast == slow);
+    });
+}
+
+VX_TEST("paths.a_capture_looks_like_the_view") {
+    withGpu([](gpu::Context& context) {
+        Room room;
+        room.glowing({24, 10, 24}, {10, 0, -5}, 60.0f);
+        CaptureSettings settings{.width = kSmall.width, .height = kSmall.height, .samples = 64, .bounces = 1};
+        const std::vector<uint32_t> captured = capture(context, room.world, settings);
+        const auto* bytes = reinterpret_cast<const uint8_t*>(captured.data());
+        Session session(context, kSmall);
+        session.settings = settings.render;
+        session.settings.automaticScale = false;
+        session.settings.bounces = 1;
+        session.settings.historyFrames = 0;
+        const double difference = largestDifference({bytes, bytes + captured.size() * 4}, session.image(room.world, 64), 30);
+        CHECK_MSG(difference < 2.0, "{}", difference);
+
+        // With the full range, glowing voxels are as bright as their material says.
+        settings.format = CaptureFormat::Hdr;
+        settings.samples = 4;
+        const std::vector<uint32_t> bright = capture(context, room.world, settings);
+        const uint32_t pixel = bright[45 * kSmall.width + 95];
+        const float red = (float(pixel & 255u) + 0.5f) * std::ldexp(1.0f, int(pixel >> 24) - 136);
+        CHECK_MSG(std::abs(red - 60.0f) < 2.0f, "{}", red);
     });
 }

@@ -2,6 +2,7 @@
 // flag in options.cpp and a construction call here.
 #include "app/windowed.h"
 
+#include "app/capture_job.h"
 #include "app/game.h"
 #include "app/gui_test.h"
 #include "app/paths.h"
@@ -163,6 +164,8 @@ private:
     // Phase 1 only: the renderer goes away together with the project it shows.
     void setSession(std::unique_ptr<Session> session) {
         context_.waitIdle();
+        if (renderer_) capture_.stop(*renderer_);
+        captureFolder_.clear();
         stopPlaying();
         lastConsole_.clear();
         library_.reset();
@@ -428,6 +431,10 @@ private:
                                                       settings_.dropCustomSize();
                                                   },
                                               .play = [&](bool wanted) { wanted ? play() : stopPlaying(); },
+                                              .capture = [&](bool wanted) {
+                                                  if (!wanted) return capture_.stop(*renderer_);
+                                                  capture_.start(*renderer_, settings_.current().capture, session_->name());
+                                              },
                                               .game = game_.get()});
             guiTestDone_ = !more;
             running_ = more;
@@ -456,7 +463,7 @@ private:
         if (session_) {
             render::ViewOptions options;
 #if VX_HAS_EDITOR
-            if (!game_) {
+            if (!game_ && !capture_.isRunning()) {
                 const editor::ViewAdditions additions = editor_.additions(session_->world());
                 options = {additions.openGroup, additions.selection, additions.selectionOrigin, {}};
             }
@@ -472,9 +479,7 @@ private:
         gpu::FrameSlot& slot = frames_.waitForSlot();
         if (std::vector<gpu::PassTime> times = timer_.collect(slot.index); !times.empty()) {
             passTimes_ = std::move(times);
-            double total = 0.0;
-            for (const gpu::PassTime& pass : passTimes_) total += pass.ms;
-            if (renderer_) renderer_->addGpuTime(total, window_.refreshRate());
+            if (renderer_) renderer_->addGpuTimes(passTimes_, window_.refreshRate());
         }
         if (renderer_) lastPick_ = renderer_->collectPick(slot.index);
         if (lastPick_ && guiTest_) guiTest_->onPick(*lastPick_);
@@ -534,6 +539,7 @@ private:
         info.isCompiling = renderer_->isCompiling();
         info.customSize = settings_.customSize();
         info.samples = renderer_->samples();
+        fillCaptureInfo();
         info.pick.reset();
         if (lastPick_) info.pick = editor::PickAnswer{lastPick_->request.id, lastPick_->request.pixel, lastPick_->hit, lastPick_->entity, lastPick_->cell, lastPick_->normal};
         info.instancesLeftOut = instancesLeftOut_;
@@ -544,6 +550,32 @@ private:
         info.validationMessages = validation_->messages;
         info.gpuPasses.clear();
         for (const gpu::PassTime& pass : passTimes_) info.gpuPasses.push_back({pass.name, pass.ms});
+    }
+
+    void fillCaptureInfo() {
+        capture_.update(*renderer_, captureFolder());
+        const std::optional<render::Renderer::CaptureProgress> progress = capture_.progress();
+        const CaptureSettings& wanted = settings_.current().capture;
+        frameInfo_.capture = {.isRunning = capture_.isRunning(), .isPreparing = !progress || progress->isPreparing, .isDone = progress && progress->isDone,
+                              .isSaving = capture_.isSaving(), .samples = progress ? progress->samples : 0, .wanted = progress ? progress->wanted : 0,
+                              .part = progress ? progress->part : 0.0, .seconds = capture_.seconds(), .secondsLeft = capture_.secondsLeft(),
+                              .folder = captureFolder().string(), .savedAs = capture_.savedAs(), .problem = capture_.problem(),
+                              .bytesNeeded = render::Renderer::captureMemory({wanted.width, wanted.height})};
+    }
+    // The one of the project, unless the user has chosen another one.
+    fs::path captureFolder() const {
+        if (!captureFolder_.empty()) return captureFolder_;
+        if (!session_->folder().empty()) return session_->folder() / "captures";
+        const char* const home = std::getenv("HOME");
+        return (home ? fs::path(home) : fs::current_path()) / "captures";
+    }
+    void handleCapture(editor::CaptureRequest request) {
+        switch (request) {
+        case editor::CaptureRequest::Start: capture_.start(*renderer_, settings_.current().capture, session_->name()); break;
+        case editor::CaptureRequest::Save: capture_.save(*renderer_, captureFolder()); break;
+        case editor::CaptureRequest::Continue: capture_.goOn(*renderer_); break;
+        case editor::CaptureRequest::Stop: capture_.stop(*renderer_); break;
+        }
     }
 
     editor::Output editorUi(std::vector<Edit>& edits, std::optional<render::PickRequest>& pick) {
@@ -558,14 +590,17 @@ private:
             GraphicsSettings kept = settings_.current(); // those of the display are the user's, also now
             kept.display = ui.settings->display;
             kept.presets = ui.settings->presets;
+            kept.capture = ui.settings->capture;
             settings_.change(kept);
         } else if (ui.settings) settings_.change(*ui.settings);
         if (ui.cameraMove && playState_ == PlayState::Paused) game_->moveFreeCamera(*ui.cameraMove);
         else if (ui.cameraMove && game_) game_->moveCamera(*ui.cameraMove);
         if (ui.resolutionPicked) settings_.dropCustomSize();
         if (ui.giveInputToGame) window_.giveInputToGame(true);
-        if (ui.previewWaves) moveWaves(session_->world(), ImGui::GetIO().DeltaTime);
-        else stopWaves(session_->world());
+        if (!capture_.isRunning()) { // then they stay where they are
+            if (ui.previewWaves) moveWaves(session_->world(), ImGui::GetIO().DeltaTime);
+            else stopWaves(session_->world());
+        }
         return ui;
     }
 
@@ -576,6 +611,7 @@ private:
                                     request == editor::Request::Play;
             if (isAllDone || !needsEdits) handle(request); // otherwise the user is told why it was not possible
         }
+        if (ui.capture) handleCapture(*ui.capture);
         if (ui.createScript) createScript(*ui.createScript);
         if (ui.openScript) openScript(*ui.openScript);
         if (!isAllDone) return;
@@ -617,6 +653,9 @@ private:
         case editor::Request::BrowseForPreset:
             if (fileDialog_.chooseFile(window_.handle(), "Graphics presets", "json"))
                 dialogAnswer_ = [this](const std::string& path) { importPreset(path); };
+            break;
+        case editor::Request::BrowseForCaptures:
+            if (fileDialog_.chooseFolder(window_.handle())) dialogAnswer_ = [this](const std::string& path) { captureFolder_ = path; };
             break;
         case editor::Request::Play: play(); break;
         case editor::Request::Pause:
@@ -805,6 +844,8 @@ private:
     std::deque<ConsoleLine> lastConsole_; // of the last game
     uint64_t lastLines_ = 0, linesBefore_ = 0;
     std::unique_ptr<render::Renderer> renderer_; // exists exactly while a session does
+    CaptureJob capture_;
+    fs::path captureFolder_; // that the user has chosen
     std::unique_ptr<GuiTest> guiTest_;
 
     ImTextureID sceneTexture_ = ImTextureID_Invalid;

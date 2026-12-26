@@ -1,0 +1,15 @@
+// Adds one sample of a part of a captured picture to the sum of all of them (design v4 4).
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "include/image_pass.glsl"
+
+layout(set = 1, binding = 0, rgba16f) uniform readonly image2D colorImage;
+layout(set = 1, binding = 1, rgba32f) uniform image2D sumImage;     // a: how many samples
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, ivec2(frame.renderSize)))) return;
+    const ivec2 place = pixel + ivec2(frame.origin);
+    const vec4 before = step_.stillSamples > 1u ? imageLoad(sumImage, place) : vec4(0.0);
+    imageStore(sumImage, place, before + vec4(imageLoad(colorImage, pixel).rgb, 1.0));
+}

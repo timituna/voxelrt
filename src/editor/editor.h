@@ -41,6 +41,19 @@ struct PickQuestion {
     glm::uvec2 pixel{0};
 };
 
+// A large still picture that is being made (design v4 4).
+struct CaptureInfo {
+    bool isRunning = false;          // from Start to Stop, also when it is finished
+    bool isPreparing = false, isDone = false, isSaving = false;
+    uint32_t samples = 0, wanted = 0; // of each pixel; 0: until the user stops it
+    double part = 0.0;               // from 0 to 1
+    double seconds = 0.0;            // so far
+    std::optional<double> secondsLeft;
+    std::string folder, savedAs, problem;
+    uint64_t bytesNeeded = 0;        // on the GPU, for the size that is chosen now
+};
+enum class CaptureRequest { Start, Save, Continue, Stop };
+
 // Facts from the other modules.
 struct FrameInfo {
     ProjectInfo project;
@@ -62,6 +75,8 @@ struct FrameInfo {
     };
     std::vector<Pass> gpuPasses;
 
+    CaptureInfo capture;
+
     PlayState play = PlayState::Edit;      // unless Edit, the World is the running copy of the scene (design v3 3)
     double playTime = 0.0;                 // seconds
     bool gameHasInput = false;             // the keyboard and the mouse belong to the game at the moment
@@ -79,7 +94,7 @@ struct FrameInfo {
     uint32_t validationMessages = 0;
 };
 
-enum class Request { Undo, Redo, Save, CloseProject, Quit, BrowseForProject, BrowseForVoxFile, BrowseForImage, Play, Pause, Step, Stop, BrowseForPreset };
+enum class Request { Undo, Redo, Save, CloseProject, Quit, BrowseForProject, BrowseForVoxFile, BrowseForImage, Play, Pause, Step, Stop, BrowseForPreset, BrowseForCaptures };
 enum class UnsavedAnswer { Save, Discard, Cancel };
 
 struct ImageChoice { // a file for one side of a material
@@ -98,6 +113,7 @@ struct Output {
     std::optional<GraphicsSettings> settings;    // not part of the World, not undoable
     bool resolutionPicked = false;               // drop customSize
     std::optional<UserPreset> exportPreset;      // as a file: the user chooses the folder
+    std::optional<CaptureRequest> capture;
     std::optional<PickQuestion> pick;
     std::optional<Transform> cameraMove;         // during play, by flying around
     bool previewWaves = false;                   // the water moves, also while the scene is edited

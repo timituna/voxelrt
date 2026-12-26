@@ -191,6 +191,7 @@ struct Editor::State {
     MaterialNumber newMaterial = kAir;      // becomes the active one as soon as it exists
     MaterialNumber materialToDelete = kAir; // it is in use, so the user is asked
     bool openDeleteMaterial = false;
+    bool openCapture = false;
     Uuid blueprintToDelete;
     bool openDeleteBlueprint = false;
     AssetRename assetRename;
@@ -263,6 +264,7 @@ void drawNewScriptDialog(const PanelContext& c);
 
 void drawMenuBar(const PanelContext& c);
 void drawDialogs(const PanelContext& c);
+void drawCaptureDialog(const PanelContext& c);
 void drawDeleteMaterialDialog(const PanelContext& c);
 void drawDeleteBlueprintDialog(const PanelContext& c);
 

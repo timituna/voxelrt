@@ -30,5 +30,6 @@ private:
 
 // Settings for a run without a window: the built-in defaults plus flags, never the user's file.
 RenderSettings headlessSettings(const Options& flags);
+CaptureSettings headlessCapture(const Options& flags); // for --capture
 
 } // namespace vx::app

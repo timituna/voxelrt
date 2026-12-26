@@ -37,7 +37,8 @@ struct Options {
     std::optional<Preset> preset;
     std::vector<std::pair<std::string, std::string>> settings; // --set NAME=VALUE
     std::optional<CameraPose> camera;        // headless
-    uint32_t samples = 16;                   // headless: accumulated frames
+    bool capture = false;                    // headless: make a picture of any size in pieces
+    std::optional<uint32_t> samples;         // headless: accumulated frames, or samples of each pixel
     uint32_t frames = 0;                     // windowed: quit after this many; 0 = run until closed
     uint32_t playFrames = 0;                 // headless: play so many frames first
     gpu::Validation validation;              // default depends on the build type

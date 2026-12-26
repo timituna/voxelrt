@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <format>
 #include <fstream>
 #include <iterator>
@@ -42,6 +43,25 @@ void writePng(const std::filesystem::path& path, const ImageRgba8& image) {
     const bool encoded = stbi_write_png_to_func(sink, &file, width, height, 4, image.pixels.data(), width * 4) != 0;
     file.close();
     if (!encoded || !file) throw std::runtime_error(std::format("writing {} failed", path.string()));
+}
+
+void writeCapturedPng(const std::filesystem::path& path, uint32_t width, uint32_t height, std::span<const uint32_t> rgba) {
+    const auto bytes = std::as_bytes(rgba);
+    ImageRgba8 image{width, height, {}};
+    image.pixels.resize(bytes.size());
+    std::memcpy(image.pixels.data(), bytes.data(), bytes.size());
+    writePng(path, image);
+}
+
+void writeCapturedHdr(const std::filesystem::path& path, uint32_t width, uint32_t height, std::span<const uint32_t> rgbe) {
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    if (!file) throw std::runtime_error(std::format("cannot write {}", path.string()));
+    // Without compression, which every program reads.
+    file << "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y " << height << " +X " << width << "\n";
+    const auto bytes = std::as_bytes(rgbe);
+    file.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+    file.close();
+    if (!file) throw std::runtime_error(std::format("writing {} failed", path.string()));
 }
 
 std::vector<std::byte> encodePng(const ImageRgba8& image) {

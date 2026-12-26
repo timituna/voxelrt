@@ -106,6 +106,10 @@ Options parseOptions(int argc, const char* const* argv) {
         else if (flag == "--headless") {
             options.mode = Mode::Headless;
             options.headlessOutput = value();
+        } else if (flag == "--capture") {
+            options.mode = Mode::Headless;
+            options.capture = true;
+            options.headlessOutput = value();
         } else if (flag == "--scene") {
             const std::string_view name = value();
             if (name == "default") options.scene = SceneKind::Default;
@@ -157,6 +161,8 @@ std::string usage() {
            "\n"
            "Modes\n"
            "  --headless FILE.png   render without a window and write a PNG; prints GPU times\n"
+           "  --capture FILE        the same with path tracing and no limit for the size, which can be up to 8K:\n"
+           "                        a .png, or a .hdr with the full range of brightness\n"
            "  --self-test           report Vulkan devices, render a test image and compare it\n"
            "  --version, --help\n"
            "\n"
@@ -168,7 +174,8 @@ std::string usage() {
            "                        Headless starts from the defaults with a fixed render scale of 100 %\n"
            "  --camera X,Y,Z,YAW,PITCH[,FOV]\n"
            "                        headless: look from there instead, in voxels and degrees\n"
-           "  --samples N           headless: frames to accumulate (default 16)\n"
+           "  --samples N           headless: frames to accumulate (default 16). Capture: samples of each\n"
+           "                        pixel (default 64)\n"
            "  --play N              headless: play the project for N frames of 1/60 s first; prints what the\n"
            "                        scripts write. A script error makes the run fail\n"
            "  --reflections         the same as --set reflections=on\n"

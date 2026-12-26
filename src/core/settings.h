@@ -54,6 +54,7 @@ struct RenderSettings {
     uint32_t maxLights = 8;  // point lights and spotlights, with the main ones; important ones first, then those near the camera
     uint32_t lightSamples = 1; // for each pixel, if they are chosen at random
     uint32_t bounces = 0;
+    bool guessBounces = true; // what more of them would add
     bool glowLights = false; // voxels with emission light their surroundings
     bool ambientOcclusion = true;
     uint32_t aoDistance = 48; // voxels
@@ -107,6 +108,25 @@ constexpr RenderSettings pathTracedSettings() {
     s.lightCutoff = LightCutoff::Low;
     return s;
 }
+// Large still pictures with many samples (design v4 4).
+enum class CaptureFormat : uint32_t { Png, Hdr };
+inline constexpr const char* kCaptureFormatNames[] = {"PNG", "HDR"};
+constexpr RenderSettings captureSettings() {
+    RenderSettings s = pathTracedSettings();
+    s.limitDots = s.guessBounces = false;
+    s.waterShadows = WaterShadows::All;
+    s.maxTransparentSurfaces = 32;
+    s.maxSteps = 4096;
+    return s;
+}
+struct CaptureSettings {
+    uint32_t width = 1920, height = 1080;
+    uint32_t samples = 512;  // of each pixel; 0: until the user stops it
+    uint32_t bounces = 8;    // instead of those in `render`
+    CaptureFormat format = CaptureFormat::Png;
+    RenderSettings render = captureSettings(); // the parts about light and materials
+    bool operator==(const CaptureSettings&) const = default;
+};
 struct DisplaySettings {
     bool vsync = true;
     bool operator==(const DisplaySettings&) const = default;
@@ -121,6 +141,7 @@ struct GraphicsSettings {
     RenderMode mode = RenderMode::Fast;
     RenderSettings fast, pathTraced = pathTracedSettings(); // each mode remembers its own values
     DisplaySettings display;
+    CaptureSettings capture;
     std::vector<UserPreset> presets;
 
     RenderSettings& of(RenderMode which) { return which == RenderMode::Fast ? fast : pathTraced; }
@@ -147,6 +168,7 @@ template <class V> void visit(RenderSettings& s, V& v) {
     v("maxLights", s.maxLights, Range{1.0f, 64.0f});
     v("lightSamples", s.lightSamples, Range{1.0f, 8.0f});
     v("bounces", s.bounces, Range{0.0f, 8.0f});
+    v("guessBounces", s.guessBounces);
     v("glowLights", s.glowLights);
     v("ambientOcclusion", s.ambientOcclusion);
     v("aoDistance", s.aoDistance, Range{1.0f, 512.0f});
@@ -170,6 +192,13 @@ template <class V> void visit(RenderSettings& s, V& v) {
     v("colourImages", s.colourImages);
     v("maxSteps", s.maxSteps, Range{16.0f, 4096.0f});
     v("lightCutoff", s.lightCutoff, Choices{kLightCutoffNames});
+}
+template <class V> void visit(CaptureSettings& s, V& v) {
+    v("width", s.width, Range{16.0f, 7680.0f});
+    v("height", s.height, Range{16.0f, 7680.0f});
+    v("samples", s.samples, Range{0.0f, 1000000.0f});
+    v("bounces", s.bounces, Range{0.0f, 32.0f});
+    v("format", s.format, Choices{kCaptureFormatNames});
 }
 template <class V> void visit(DisplaySettings& s, V& v) {
     v("vsync", s.vsync);

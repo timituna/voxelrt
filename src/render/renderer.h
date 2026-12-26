@@ -11,6 +11,9 @@
 
 #include <array>
 #include <chrono>
+#include <functional>
+#include <memory>
+#include <span>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -42,8 +45,8 @@ public:
     void apply(const RenderSettings& settings);
     bool isCompiling() const { return isCompiling_; }
 
-    // How long the GPU has taken for a frame, for the automatic render scale. `refreshRate` is that of the display, or 0.
-    void addGpuTime(double ms, float refreshRate = 0.0f);
+    // What the GPU has done for a frame, for the automatic render scale. `refreshRate` is that of the display, or 0.
+    void addGpuTimes(std::span<const gpu::PassTime> passes, float refreshRate = 0.0f);
 
     // The random numbers and everything that depends on earlier frames start again, so that the next pictures are those of a
     // new renderer. For tests.
@@ -66,6 +69,28 @@ public:
     // The tone-mapped image, always in VK_IMAGE_LAYOUT_GENERAL and ready for fragment shader reads.
     const gpu::Image& output() const { return output_.image; }
 
+    // Capture (design v4 4): a still picture of any size with many samples, a small piece in every frame. From start to stop,
+    // the frames show how far it is, and the scene has to stay as it is. Path traced in any case.
+    struct CaptureDesc {
+        glm::uvec2 size{1920, 1080};
+        uint32_t samples = 512; // for each pixel; 0: until stopCapture()
+        uint32_t bounces = 8;
+        RenderSettings settings; // the parts about light and materials
+    };
+    struct CaptureProgress {
+        bool isPreparing = false, isDone = false;
+        uint32_t samples = 0, wanted = 0; // that every pixel has, and will have; 0: no end
+        double part = 0.0;       // from 0 to 1; 0 if there is no end
+    };
+    static uint64_t captureMemory(glm::uvec2 size); // on the GPU, in bytes
+    void startCapture(const CaptureDesc& desc);     // throws gpu::Error if there is not enough memory
+    void extendCapture(uint32_t samples); // to so many for each pixel
+    void stopCapture();
+    std::optional<CaptureProgress> captureProgress() const; // nothing: there is none
+    // The picture as it is now, in 32 bits per pixel: RGBA, or RGB with a common exponent. Some rows at a time, because the
+    // whole of it can be large. Waits for the GPU.
+    void readCapture(bool fullRange, const std::function<void(std::span<const uint32_t> rows)>& take);
+
     uint32_t samples() const { return stillSamples_; } // since anything has changed
     const std::string& problem() const { return scene_.problem(); } // non-empty: why something is not shown
     bool isMemoryFull() const { return scene_.isMemoryFull(); }     // that is why
@@ -84,29 +109,46 @@ private:
         bool followsPaths = false; // other passes light the scene then (ADR-0047)
         bool operator==(const Plan&) const = default;
     };
+    struct Images;
     struct Images { // of the render resolution; those that the plan does not need are empty
         RenderImage radiance, ambient, throughput, position, surface, front, motion;
         std::array<RenderImage, 3> signal; // as traced; the filter goes back and forth between the others
         std::array<RenderImage, 3> diffuse, specular; // likewise, of the path tracer
         RenderImage length; // of what is known from earlier frames
         std::array<RenderBuffer, 3> shadows; // of the main lights, see shadow_buffer.glsl
+        uint32_t shadowLights = 0; // that these have room for
         RenderImage color, rawColor;
     };
 
-    Plan planFor(const RenderSettings& settings) const;
+    struct Target { // of the passes that light the scene
+        Images& images;
+        const Plan& plan;
+        glm::uvec2 size; // the part of the images that is used
+    };
+    struct Capture;
+
+    Plan planFor(const RenderSettings& settings, bool followsPaths) const;
     bool request(const Plan& plan); // true: all of its pipelines are ready
-    void createImages(); // those of the plan that are missing
+    void createImage(RenderImage& image, VkExtent2D extent, VkFormat format, const char* name, bool isNeeded = true);
+    void createImages(Images& images, const Plan& plan, VkExtent2D extent);
+    void createImages(); // all that are missing
     void dropImages();
-    void makeRoomForShadows();
+    void makeRoomForShadows(Images& images, const Plan& plan, VkExtent2D extent);
     void prepareScene(const SceneView& view);
     ResolutionScaler::Limits scaleLimits() const;
-    gpu::Frame frameFor(const SceneView& view, uint32_t frameSlot) const;
+    gpu::Frame frameFor(const SceneView& view, uint32_t frameSlot, const RenderSettings& settings, bool followsPaths) const;
+    void waitForLastFrame(VkCommandBuffer cmd);
     void run(VkCommandBuffer cmd, ComputePass& pass, const Variant& variant, std::initializer_list<Use> uses, glm::uvec2 pixels);
-    void recordFast(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer);
-    void recordPaths(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer);
-    LightOptions lightOptions(const SceneView& view) const;
+    void recordScene(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer, const Target& target); // everything before the upscaler
+    void recordFast(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer, const Target& target);
+    void recordPaths(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer, const Target& target);
+    LightOptions lightOptions(const RenderSettings& settings, bool followsPaths, float seconds) const;
     std::vector<ComputePass*> passes();
     void recordSample(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer);
+    // renderer_capture.cpp
+    void prepareCapture(const SceneView& view);
+    void recordCapture(VkCommandBuffer cmd, uint32_t frameSlot, const SceneView& view, gpu::GpuTimer& timer);
+    void addCaptureTimes(std::span<const gpu::PassTime> passes);
 
     gpu::Context& context_;
     GpuScene scene_;
@@ -116,8 +158,8 @@ private:
     Plan plan_;
     bool isReady_ = false, isCompiling_ = false; // is there a plan with pipelines? is there going to be a new one?
 
-    ComputePass pick_, primary_, light_, reflect_, filter_, combine_, grid_, shadows_, paths_, resolve_, upscale_, finish_;
-    uint32_t shadowLights_ = 0; // that images_.shadows has room for
+    ComputePass pick_, primary_, light_, reflect_, filter_, combine_, grid_, shadows_, paths_, resolve_, upscale_, finish_, captureAdd_, captureShow_, captureSave_;
+    std::unique_ptr<Capture> capture_; // while a large picture is made
     std::chrono::steady_clock::time_point nextShaderCheck_{};
 
     Images images_;

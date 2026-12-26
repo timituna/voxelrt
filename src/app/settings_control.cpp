@@ -37,6 +37,7 @@ void SettingsControl::change(const GraphicsSettings& wanted) {
     copyChangedFields(current_.pathTraced, wanted.pathTraced, saved_.pathTraced);
     saved_.presets = wanted.presets;
     copyChangedFields(current_.display, wanted.display, saved_.display);
+    saved_.capture = wanted.capture;
     current_ = wanted;
 }
 
@@ -53,6 +54,19 @@ RenderSettings headlessSettings(const Options& flags) {
     settings.renderScale = 100;
     applyFlags(flags, settings, mode);
     return settings;
+}
+
+CaptureSettings headlessCapture(const Options& flags) {
+    CaptureSettings capture;
+    const glm::uvec2 size = flags.size.value_or(glm::uvec2(1280, 720));
+    capture.width = size.x;
+    capture.height = size.y;
+    capture.samples = flags.samples.value_or(64);
+    capture.format = flags.headlessOutput.ends_with(".hdr") ? CaptureFormat::Hdr : CaptureFormat::Png;
+    capture.render.bounces = 8; // the most that --set accepts
+    applyFlags(flags, capture.render, RenderMode::PathTraced);
+    capture.bounces = capture.render.bounces;
+    return capture;
 }
 
 } // namespace vx::app

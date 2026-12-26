@@ -17,7 +17,7 @@ app::Options flags(std::initializer_list<const char*> list) {
     return app::parseOptions(static_cast<int>(argv.size()), argv.data());
 }
 
-const GraphicsSettings kChanged{RenderMode::Fast, {.resolution = RenderResolution::MatchViewport, .samplesPerPixel = 4, .reflections = true, .maxSteps = 300}, {.bounces = 5}, {false}, {{"Mine", RenderMode::Fast, {.maxLights = 3}}}};
+const GraphicsSettings kChanged{RenderMode::Fast, {.resolution = RenderResolution::MatchViewport, .samplesPerPixel = 4, .reflections = true, .maxSteps = 300}, {.bounces = 5}, {false}, {.width = 640, .samples = 9, .render = {.maxLights = 7}}, {{"Mine", RenderMode::Fast, {.maxLights = 3}}}};
 
 } // namespace
 

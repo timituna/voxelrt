@@ -1,5 +1,6 @@
 #include "app/headless.h"
 
+#include "app/capture_job.h"
 #include "core/systems.h"
 #include "gpu/frame_ring.h"
 #include "gpu/gpu_timer.h"
@@ -79,7 +80,9 @@ HeadlessResult renderHeadless(gpu::Context& context, World& world, const Headles
     Statistics statistics, play;
 
     // The same phases as the windowed loop, minus platform, UI and present.
-    for (uint32_t frame = 0; frame < desc.playFrames || renderer.samples() < desc.samples; ++frame) {
+    const auto isDone = [&] { return desc.capture ? renderer.captureProgress() && renderer.captureProgress()->isDone : renderer.samples() >= desc.samples; };
+    for (uint32_t frame = 0; frame < desc.playFrames || !isDone(); ++frame) {
+        if (desc.capture && frame >= desc.playFrames && !renderer.captureProgress()) renderer.startCapture(captureDesc(*desc.capture));
         if (desc.game && frame < desc.playFrames) {
             const auto start = std::chrono::steady_clock::now();
             desc.game->advance(Game::kStep);
@@ -93,7 +96,9 @@ HeadlessResult renderHeadless(gpu::Context& context, World& world, const Headles
         if (renderer.isMemoryFull()) throw gpu::Error(renderer.problem());
 
         gpu::FrameSlot& slot = frames.waitForSlot();
-        statistics.addWithSum(timer.collect(slot.index));
+        const std::vector<gpu::PassTime> times = timer.collect(slot.index);
+        if (renderer.captureProgress()) renderer.addGpuTimes(times);
+        statistics.addWithSum(times);
         frames.begin(slot);
         timer.begin(slot.cmd, slot.index);
         renderer.record(slot.cmd, slot.index, view, timer);
@@ -102,10 +107,14 @@ HeadlessResult renderHeadless(gpu::Context& context, World& world, const Headles
     context.waitIdle();
     for (uint32_t slot = 0; slot < gpu::kFramesInFlight; ++slot) statistics.addWithSum(timer.collect(slot));
 
-    const std::vector<std::byte> bytes = gpu::readImage(context, renderer.output(), 4);
     HeadlessResult result;
-    result.image = {desc.extent.width, desc.extent.height, std::vector<uint8_t>(bytes.size())};
-    std::memcpy(result.image.pixels.data(), bytes.data(), bytes.size());
+    if (desc.capture) {
+        renderer.readCapture(desc.capture->format == CaptureFormat::Hdr, [&](std::span<const uint32_t> rows) { result.captured.insert(result.captured.end(), rows.begin(), rows.end()); });
+    } else {
+        const std::vector<std::byte> bytes = gpu::readImage(context, renderer.output(), 4);
+        result.image = {desc.extent.width, desc.extent.height, std::vector<uint8_t>(bytes.size())};
+        std::memcpy(result.image.pixels.data(), bytes.data(), bytes.size());
+    }
     result.passes = statistics.summarize();
     if (std::vector<PassStatistics> summary = play.summarize(); !summary.empty()) result.play = summary[0];
     return result;

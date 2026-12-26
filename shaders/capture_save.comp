@@ -1,0 +1,33 @@
+// Some rows of a captured picture as they are in the file: 8 bits for each colour, or, with the full range of brightness, three
+// numbers of 8 bits with a common exponent (Radiance's format).
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "include/image_pass.glsl"
+#include "include/tonemap.glsl"
+
+layout(constant_id = 6) const bool FULL_RANGE = false;
+
+layout(set = 1, binding = 0, rgba32f) uniform readonly image2D sumImage;
+layout(set = 1, binding = 1, scalar) writeonly buffer RowBlock { uint rows[]; };
+
+void main() {
+    const uvec2 pixel = gl_GlobalInvocationID.xy, size = uvec2(step_.values.zw);
+    const uint first = uint(step_.values.x);
+    if (pixel.x >= size.x || pixel.y >= uint(step_.values.y)) return;
+    const vec4 sum = imageLoad(sumImage, ivec2(pixel.x, pixel.y + first));
+    const vec3 color = sum.rgb / max(sum.a, 1.0);
+    uint stored;
+    if (FULL_RANGE) {
+        const float most = largest(color);
+        if (most < 1e-32) stored = 0u;
+        else {
+            int exponent;
+            const float scale = frexp(most, exponent) * 256.0 / most;
+            const uvec3 parts = min(uvec3(max(color, vec3(0.0)) * scale), uvec3(255u));
+            stored = parts.r | parts.g << 8 | parts.b << 16 | uint(exponent + 128) << 24;
+        }
+    } else {
+        stored = packUnorm4x8(vec4(srgbEncode(toneMap(color * frame.exposure)), 1.0));
+    }
+    rows[pixel.x + size.x * pixel.y] = stored;
+}
