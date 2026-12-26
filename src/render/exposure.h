@@ -1,7 +1,7 @@
 // The exposure of the picture, which can follow its brightness as an eye does (design v4 10).
 #pragma once
 
-#include "core/components.h"
+#include "core/camera_effects.h"
 
 #include <span>
 #include <vector>

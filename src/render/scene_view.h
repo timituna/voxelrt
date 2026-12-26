@@ -1,7 +1,7 @@
 // What the renderer sees of the world: plain data, rebuilt every frame by extract (design 4.1).
 #pragma once
 
-#include "core/components.h"
+#include "core/camera_effects.h"
 #include "core/gpu_shared.h"
 #include "core/particle.h"
 #include "core/uuid.h"

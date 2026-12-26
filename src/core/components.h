@@ -3,6 +3,7 @@
 // in reflect.h + an entry in AnyComponent.
 #pragma once
 
+#include "core/camera_effects.h"
 #include "core/script_value.h"
 #include "core/uuid.h"
 
@@ -178,21 +179,6 @@ struct ParticleEmitter { // makes small coloured cubes during play: smoke, spark
     ParticleContact contact = ParticleContact::PassThrough;
     bool operator==(const ParticleEmitter&) const = default;
 };
-
-struct CameraEffects { // on cameras: what an eye or a lens adds to the picture
-    // The picture is this many times brighter. If it is automatic, after everything else.
-    float exposure = 1.0f;
-    bool automaticExposure = false;
-    float exposureSpeed = 1.0f;
-    float lowestExposure = 0.25f, highestExposure = 4.0f; // of the automatic one, so that a night stays dark
-    float glow = 0.0f;      // how much light spreads around what is bright, 0 to 1
-    float glowSize = 0.6f;  // how far, 0 to 1
-    float blur = 0.0f;      // of what is nearer or farther than the focus, 0 to 1
-    float focusDistance = 0.0f; // in voxels. 0: what is in the middle of the picture is sharp
-    bool operator==(const CameraEffects&) const = default;
-};
-// What a new camera gets. Those of old projects have no such component, and look as they always did.
-inline constexpr CameraEffects kNewCameraEffects{.automaticExposure = true, .glow = 0.25f};
 
 // The component types that are saved, undoable and shown in the inspector.
 using AnyComponent = std::variant<Name, Transform, Disabled, GroupRef, Camera, ActiveCamera, SunLight, PointLight, Environment,
