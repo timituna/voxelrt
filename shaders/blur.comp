@@ -1,0 +1,102 @@
+// What is nearer or farther than the focus of the camera becomes blurred (design v4 10). In real time this happens to the
+// finished picture: each pixel collects the light of those around it whose blur reaches it. A capture has a real lens instead,
+// see camera.glsl.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "include/image_pass.glsl"
+#include "include/camera.glsl"
+
+// 0: a picture of half the size, with the radius of the blur in its alpha; 1: how far blur reaches in each part of that; 2: the
+// blurred picture, in alpha how much of it lies in front of what is sharp; 3: over the picture itself.
+layout(constant_id = 6) const uint PART = 0u;
+
+layout(set = 1, binding = 0) uniform sampler2D fromImage;
+layout(set = 1, binding = 1, rgba16f) uniform readonly image2D motionImage;   // z: how far away it is
+layout(set = 1, binding = 2) uniform sampler2D reachImage;
+layout(set = 1, binding = 3, rgba16f) uniform image2D toImage;
+
+// step_.values: the size of the image it reads, and of the one it writes.
+const float kMostBlur = 0.1;    // radius, as a part of the height of the picture
+const int kPart = 16;           // edge of the parts of 1
+const uint kRings = 8u;
+
+// The radius of the blur at this place of the picture, as a part of its height. Less than 0: nearer than the focus.
+float blurAt(vec2 uv) {
+    const float distance = imageLoad(motionImage, clamp(ivec2(uv * vec2(frame.renderSize)), ivec2(0), ivec2(frame.renderSize) - 1)).z;
+    const float depth = max(distance * dot(rayThrough(uv).dir, frame.camera.forward), 0.1);
+    return clamp(frame.lensRadius * (1.0 / frame.focus - 1.0 / depth) / (2.0 * frame.camera.tanHalfFovY), -kMostBlur, kMostBlur);
+}
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    const vec2 fromSize = step_.values.xy, toSize = step_.values.zw;
+    if (any(greaterThanEqual(pixel, ivec2(toSize)))) return;
+    const vec2 uv = (vec2(pixel) + 0.5) / toSize;
+
+    if (PART == 0u) {
+        vec3 colors[4];
+        float blurs[4], most = 0.0;
+        for (int i = 0; i < 4; ++i) {
+            const ivec2 other = min(2 * pixel + ivec2(i & 1, i >> 1), ivec2(fromSize) - 1);
+            colors[i] = texelFetch(fromImage, other, 0).rgb;
+            blurs[i] = blurAt((vec2(other) + 0.5) / fromSize) * toSize.y;
+            if (abs(blurs[i]) > abs(most)) most = blurs[i];
+        }
+        // Not what is sharp together with what is blurred, or it would have a glowing edge.
+        vec4 sum = vec4(0.0);
+        for (int i = 0; i < 4; ++i)
+            if (abs(blurs[i] - most) <= 1.0) sum += vec4(colors[i], 1.0);
+        imageStore(toImage, pixel, vec4(sum.rgb / sum.a, most));
+        return;
+    }
+    if (PART == 1u) {
+        const vec2 middle = (vec2(pixel) + 0.5) * float(kPart);
+        const int reach = int(ceil(kMostBlur * fromSize.y)) + kPart / 2;
+        float most = 0.0;
+        for (int y = -reach; y <= reach; y += 3)
+            for (int x = -reach; x <= reach; x += 3) {
+                const ivec2 place = ivec2(middle) + ivec2(x, y);
+                if (any(lessThan(place, ivec2(0))) || any(greaterThanEqual(place, ivec2(fromSize)))) continue;
+                const float blur = abs(texelFetch(fromImage, place, 0).a);
+                const vec2 away = max(abs(vec2(x, y)) - 0.5 * float(kPart) - 3.0, 0.0);
+                if (blur * blur >= dot(away, away)) most = max(most, blur);
+            }
+        imageStore(toImage, pixel, vec4(most));
+        return;
+    }
+    if (PART == 2u) {
+        const vec4 own = texelFetch(fromImage, pixel, 0);
+        const float reach = texelFetch(reachImage, pixel / kPart, 0).r;
+        if (reach < 0.5) {
+            imageStore(toImage, pixel, vec4(own.rgb, 0.0));
+            return;
+        }
+        const uint rings = min(uint(ceil(reach / 1.5)), kRings);
+        const float spacing = reach / float(rings);
+        vec3 sum = own.rgb;
+        float count = 1.0, before = own.a < -1.0 ? 1.0 : 0.0;
+        for (uint ring = 1u; ring <= rings; ++ring) {
+            const uint places = 6u * ring;
+            const float away = float(ring) * spacing;
+            for (uint i = 0u; i < places; ++i) {
+                const float angle = 2.0 * PI * (float(i) + 0.5 * float(ring & 1u)) / float(places);
+                const vec4 other = textureLod(fromImage, uv + away * vec2(cos(angle), sin(angle)) / fromSize, 0.0);
+                // What is behind this pixel must not run over its edge. But through a blurred edge, one sees what is behind it.
+                float size = abs(other.a);
+                if (other.a > own.a) size = own.a < 0.0 ? -own.a : min(size, 2.0 * own.a);
+                const float part = smoothstep(away - spacing, away + 0.1, size);
+                sum += mix(sum / count, other.rgb, part);
+                count += 1.0;
+                if (other.a < min(own.a, -1.0)) before += part;
+            }
+        }
+        imageStore(toImage, pixel, vec4(sum / count, before / count));
+        return;
+    }
+    const vec2 d = 0.5 / fromSize;
+    const vec4 blurred = 0.25 * (textureLod(fromImage, uv + vec2(-d.x, -d.y), 0.0) + textureLod(fromImage, uv + vec2(d.x, -d.y), 0.0) +
+                                 textureLod(fromImage, uv + vec2(-d.x, d.y), 0.0) + textureLod(fromImage, uv + d, 0.0));
+    const float own = smoothstep(0.5, 1.5, abs(blurAt(uv)) * toSize.y);
+    const vec4 sharp = imageLoad(toImage, pixel);
+    imageStore(toImage, pixel, vec4(mix(sharp.rgb, blurred.rgb, 1.0 - (1.0 - own) * (1.0 - blurred.a)), sharp.a));
+}

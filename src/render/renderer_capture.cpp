@@ -73,7 +73,10 @@ std::optional<Renderer::CaptureProgress> Renderer::captureProgress() const {
 
 void Renderer::prepareCapture(const SceneView& view) {
     Capture& c = *capture_;
-    if (!c.hasCamera) c.camera = view.camera;
+    if (!c.hasCamera) {
+        c.camera = view.camera;
+        nearFocus_ = view.focus > 0.0f ? 1.0f / view.focus : 0.0f;
+    }
     c.hasCamera = true;
     effects_ = view.effects;
     // Main lamps have their full part at once: nothing fades in a still picture.
@@ -132,6 +135,7 @@ void Renderer::recordCapture(VkCommandBuffer cmd, uint32_t frameSlot, const Scen
     frame.bounces = c.desc.bounces;
     frame.historyFrames = frame.extraPaths = 0;
     frame.sharpness = 0.0f;
+    if (frame.lensRadius > 0.0f) frame.options |= gpu::kHasLens;
     const bool hasWork = !c.isDone();
     if (hasWork) {
         const bool isLast = [&] {

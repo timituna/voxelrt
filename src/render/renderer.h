@@ -105,7 +105,7 @@ public:
 private:
     // Which passes run, and with which pipelines. It follows from the settings and from what is in the scene.
     struct Plan {
-        Variant pick, sky, primary, light, reflect, filter, combine, grid, caustics, shadows, reuse, paths, frontPaths, history, frontHistory, lightFilter, frontFilter, shadowHistory, shadowFilter, resolve, hazeGrid, haze, upscale, glow, meter, finish;
+        Variant pick, sky, primary, light, reflect, filter, combine, grid, caustics, shadows, reuse, paths, frontPaths, history, frontHistory, lightFilter, frontFilter, shadowHistory, shadowFilter, resolve, hazeGrid, haze, upscale, blur, glow, meter, finish;
         glm::uvec3 hazeCells{0}; // of the grid
         bool hasReflections = false;
         bool keepsRaw = false; // the picture that is shown is not the one that the traced light alone would give
@@ -129,6 +129,10 @@ private:
     };
 
     using Glow = std::vector<RenderImage>; // each one half as wide as the one before; empty: not needed
+
+    struct Blur { // see blur.comp
+        RenderImage half, reach, blurred;
+    };
 
     struct Target { // of the passes that light the scene
         Images& images;
@@ -155,6 +159,7 @@ private:
     void recordSky(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer, const Plan& plan);
     void recordHaze(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer, const Target& target);
     void recordGlow(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer, const Variant& down, RenderImage& picture, glm::uvec2 size, Glow& glow);
+    void recordBlur(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer);
     void recordMeter(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer);
     float exposureFor(const RenderSettings& settings) const;
     void recordFast(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer, const Target& target);
@@ -175,7 +180,7 @@ private:
     Plan plan_;
     bool isReady_ = false, isCompiling_ = false; // is there a plan with pipelines? is there going to be a new one?
 
-    ComputePass pick_, sky_, primary_, light_, reflect_, filter_, combine_, grid_, caustics_, shadows_, reuse_, paths_, frontPaths_, lightHistory_, lightFilter_, frontHistory_, frontFilter_, shadowHistory_, shadowFilter_, resolve_, hazeGrid_, haze_, upscale_, glow_, meter_, finish_, captureAdd_, captureShow_, captureSave_;
+    ComputePass pick_, sky_, primary_, light_, reflect_, filter_, combine_, grid_, caustics_, shadows_, reuse_, paths_, frontPaths_, lightHistory_, lightFilter_, frontHistory_, frontFilter_, shadowHistory_, shadowFilter_, resolve_, hazeGrid_, haze_, upscale_, blur_, glow_, meter_, finish_, captureAdd_, captureShow_, captureSave_;
     std::unique_ptr<Capture> capture_; // while a large picture is made
     std::chrono::steady_clock::time_point nextShaderCheck_{};
 
@@ -183,10 +188,13 @@ private:
     std::array<RenderImage, 2> history_; // of the upscaler
     RenderImage still_, picture_, output_;
     Glow glowImages_;
+    Blur blurImages_;
     Barriers barriers_;
     uint32_t historyIndex_ = 0; // the one that was written last
 
     CameraEffects effects_; // of the last view
+    float nearFocus_ = 0.0f; // 1 / the distance that is sharp; it follows that of the view
+    bool hasFocus_ = false;
     AutomaticExposure exposure_;
     std::array<RenderBuffer, gpu::kFramesInFlight> measured_; // see meter.comp
     std::array<bool, gpu::kFramesInFlight> isMeasured_{};     // in these frames

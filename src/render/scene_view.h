@@ -77,6 +77,7 @@ struct SceneView {
     bool hasCamera = false; // false: `camera` is a default and the UI should say so
     CameraView camera;
     CameraEffects effects;
+    float focus = 0.0f; // the distance that is sharp, if something gets blurred. 0: as far as one can see
     gpu::Scene scene{};
     std::vector<gpu::Light> lights; // the most important ones first; the settings say how many are used. exact: 1 = marked as important
     std::vector<Uuid> lightIds;     // whose they are

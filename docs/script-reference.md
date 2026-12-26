@@ -599,6 +599,7 @@ The settings of the Graphics tab. Changes are gone when play stops.
 | `automatic_exposure` | true/false | true | The picture gets brighter in the dark and darker in bright light, if the camera of the scene wants that. |
 | `fixed_exposure` | number | 1 | How bright the picture is instead.; 0.05 to 20 |
 | `glow` | true/false | true | Light spreads around what is very bright, if the camera of the scene wants that. |
+| `background_blur` | true/false | true | What is nearer or farther than the focus gets blurred, if the camera of the scene wants that. |
 | `colour_images` | true/false | true | Draws the images of materials. |
 | `bump_images` | true/false | true | Light falls on fine relief that materials have as an image. |
 | `roughness_images` | true/false | true | Materials can have shiny and dull places. |

@@ -187,6 +187,7 @@ struct Frame {                         // uniform buffer, one per frame in fligh
     uint  historyFrames; uint extraPaths;       // last one are taken to add, as a part of the light of the last one
     uint  causticSize; float hazeFar;           // edge of the maps of caustics.glsl; 0: there are none. hazeFar: where the grid ends
     float glow;        float glowSize;          // how much of the picture is spread light, and how far it goes
+    float lensRadius;  float focus;             // in voxels: of the hole that light comes through, and what distance is sharp
     uvec4 hazeGrid;                             // its cells; in w, in how many frames each of them looks again
 };
 VX_CONST uint kUseColourImages = 1u;
@@ -198,6 +199,7 @@ VX_CONST uint kShowHaze       = 32u;
 VX_CONST uint kUseBumps       = 64u;
 VX_CONST uint kUseRoughness   = 128u;
 VX_CONST uint kUseGlow        = 256u;
+VX_CONST uint kHasLens        = 512u;  // rays of the camera come from all over the lens. Otherwise blur is added to the picture
 
 VX_CONST uint kFirstSample    = 1u;    // of the frame: earlier images are those of the frame before
 VX_CONST uint kForgetHistory  = 2u;    // there are none, or they show something else

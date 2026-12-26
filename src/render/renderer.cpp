@@ -12,6 +12,11 @@
 namespace vx::render {
 namespace {
 
+constexpr uint32_t kBlurParts = 4, kBlurPart = 16; // steps of the pass; edge of the squares that know how far blur reaches there
+Variant blurPart(Variant blur, uint32_t part) {
+    blur.back() = part;
+    return blur;
+}
 Variant backUp(Variant glow) { // the other half of the pass
     glow.back() = true;
     return glow;
@@ -52,6 +57,7 @@ Renderer::Renderer(gpu::Context& context, const RendererDesc& desc)
       haze_(context, scene_.setLayout(), desc.shaderDir, "haze", {As::Read, As::Read, As::Read, As::ReadWrite, As::ReadWrite, As::BufferRead}, true),
       upscale_(context, scene_.setLayout(), desc.shaderDir, "upscaler",
                {As::Read, As::Read, As::Read, As::Sampled, As::Write, As::ReadWrite, As::Write}, false, "upscale"),
+      blur_(context, scene_.setLayout(), desc.shaderDir, "background blur", {As::Sampled, As::Read, As::Sampled, As::ReadWrite}, false, "blur"),
       glow_(context, scene_.setLayout(), desc.shaderDir, "glow", {As::Sampled, As::ReadWrite}, false),
       meter_(context, scene_.setLayout(), desc.shaderDir, "exposure", {As::Sampled, As::BufferWrite}, false, "meter"),
       finish_(context, scene_.setLayout(), desc.shaderDir, "finish", {As::Read, As::Write, As::Sampled}, false),
@@ -90,6 +96,7 @@ Renderer::Plan Renderer::planFor(const RenderSettings& s, bool followsPaths, boo
     plan.pick = with({Transparency, Water});
     const bool glows = s.glow && effects_.glow > 0.0f;
     if (glows) plan.glow = with({}, {false});
+    if (s.backgroundBlur && effects_.blur > 0.0f && !hasTime) plan.blur = with({}, {0u});
     if (s.automaticExposure && effects_.automaticExposure) plan.meter = with({});
     plan.finish = with({}, {glows});
     if (plan.followsPaths) {
@@ -131,7 +138,7 @@ Renderer::Plan Renderer::planFor(const RenderSettings& s, bool followsPaths, boo
 }
 
 std::vector<ComputePass*> Renderer::passes() {
-    return {&pick_, &sky_, &primary_, &light_, &reflect_, &filter_, &combine_, &grid_, &caustics_, &shadows_, &reuse_, &paths_, &frontPaths_, &lightHistory_, &frontHistory_, &lightFilter_, &frontFilter_, &shadowHistory_, &shadowFilter_, &resolve_, &hazeGrid_, &haze_, &upscale_, &glow_, &meter_, &finish_, &captureAdd_, &captureShow_, &captureSave_};
+    return {&pick_, &sky_, &primary_, &light_, &reflect_, &filter_, &combine_, &grid_, &caustics_, &shadows_, &reuse_, &paths_, &frontPaths_, &lightHistory_, &frontHistory_, &lightFilter_, &frontFilter_, &shadowHistory_, &shadowFilter_, &resolve_, &hazeGrid_, &haze_, &upscale_, &blur_, &glow_, &meter_, &finish_, &captureAdd_, &captureShow_, &captureSave_};
 }
 
 bool Renderer::request(const Plan& plan) {
@@ -164,6 +171,8 @@ bool Renderer::request(const Plan& plan) {
         ask(hazeGrid_, plan.hazeGrid);
         ask(haze_, plan.haze);
         ask(upscale_, plan.upscale);
+        if (!plan.blur.empty())
+            for (uint32_t part = 0; part < kBlurParts; ++part) ask(blur_, blurPart(plan.blur, part));
         ask(glow_, plan.glow);
         if (!plan.glow.empty()) ask(glow_, backUp(plan.glow));
         ask(meter_, plan.meter);
@@ -246,6 +255,10 @@ void Renderer::createImages() {
     createImage(still_, extent_, kFloat, "still picture");
     createImage(picture_, extent_, kHalf, "picture");
     createGlow(glowImages_, plan_, {extent_.width, extent_.height});
+    const VkExtent2D half{(extent_.width + 1) / 2, (extent_.height + 1) / 2};
+    createImage(blurImages_.half, half, kHalf, "half size", !plan_.blur.empty());
+    createImage(blurImages_.reach, {(half.width + kBlurPart - 1) / kBlurPart, (half.height + kBlurPart - 1) / kBlurPart}, kHalf, "reach of blur", !plan_.blur.empty());
+    createImage(blurImages_.blurred, half, kHalf, "blurred", !plan_.blur.empty());
 }
 
 void Renderer::createGlow(Glow& glow, const Plan& plan, glm::uvec2 size) {
@@ -306,6 +319,7 @@ void Renderer::setExtent(VkExtent2D extent) {
     picture_ = {};
     output_ = {};
     glowImages_.clear();
+    blurImages_ = {};
     createImages();
     hasChanged_ = forgetHistory_ = true;
 }
@@ -348,6 +362,10 @@ void Renderer::prepareScene(const SceneView& view) {
     hasChanged_ |= scene_.prepare(view, lights);
     causticsAreOld_ |= hasChanged_;
     effects_ = view.effects;
+    // Like a lens that turns, not at once. By 1 / distance, because that is what blur depends on.
+    const float focus = view.focus > 0.0f ? 1.0f / view.focus : 0.0f;
+    nearFocus_ = hasFocus_ ? std::lerp(nearFocus_, focus, 1.0f - std::exp(-8.0f * std::max(view.seconds, 0.0f))) : focus;
+    hasFocus_ = view.effects.blur > 0.0f;
     skyIsOld_ |= hasChanged_;
 
     const Plan plan = planFor(wanted_, wanted_.usesPaths());
@@ -403,6 +421,9 @@ gpu::Frame Renderer::frameFor(const SceneView& view, uint32_t frameSlot, const R
     frame.options = (s.colourImages ? gpu::kUseColourImages : 0u) | (s.bumpImages ? gpu::kUseBumps : 0u) | (s.roughnessImages ? gpu::kUseRoughness : 0u) | (s.glowImages ? gpu::kUseGlow : 0u) | (s.bending ? gpu::kBendLight : 0u) |
                     (s.frosting ? gpu::kFrostGlass : 0u) | (s.ripples ? gpu::kShowRipples : 0u) |
                     (s.glassWays == GlassWays::One ? gpu::kOneWay : 0u) | (s.haze && scene_.scene().cameraMedium == gpu::kNone ? gpu::kShowHaze : 0u);
+    frame.focus = 1.0f / std::max(nearFocus_, 1e-4f);
+    // The hole of a lens does not get larger for things that are far away, so then less gets blurred, as in photographs.
+    if (s.backgroundBlur) frame.lensRadius = 0.1f * effects_.blur * frame.camera.tanHalfFovY * std::min(frame.focus, 100.0f);
     frame.hazeGrid = {hazeGridSize(s.hazeGrid), s.hazeFrames};
     frame.hazeFar = scene_.scene().hazeDensity > 0.0f ? std::clamp(3.912f / scene_.scene().hazeDensity, 200.0f, 1500.0f) : 400.0f;
     frame.pictureSize = renderSize_;
@@ -619,6 +640,23 @@ float Renderer::exposureFor(const RenderSettings& s) const {
     return effects_.exposure * (s.automaticExposure ? exposure_.value() : s.fixedExposure);
 }
 
+void Renderer::recordBlur(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer) {
+    const gpu::Step before = step_;
+    const glm::vec2 whole(extent_.width, extent_.height), half = glm::ceil(whole / 2.0f), parts = glm::ceil(half / float(kBlurPart));
+    Blur& b = blurImages_;
+    RenderImage& motion = images_.motion;
+    const auto part = [&](uint32_t number, RenderImage& from, glm::vec2 fromSize, RenderImage& reach, RenderImage& to, glm::vec2 toSize) {
+        step_.values = {fromSize, toSize};
+        run(cmd, blur_, blurPart(plan_.blur, number), {{from, As::Sampled}, {motion, As::Read}, {reach, As::Sampled}, {to, As::ReadWrite}}, glm::uvec2(toSize));
+    };
+    part(0, picture_, whole, picture_, b.half, half);
+    part(1, b.half, half, b.half, b.reach, parts);
+    part(2, b.half, half, b.reach, b.blurred, half);
+    part(3, b.blurred, half, b.blurred, picture_, whole);
+    step_ = before;
+    timer.endPass(cmd, frameSlot, blur_.name());
+}
+
 void Renderer::recordMeter(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer) {
     run(cmd, meter_, plan_.meter, {{picture_, As::Sampled}, {measured_[frameSlot], As::BufferWrite}}, gpu::kMeterSize);
     gpu::memoryBarrier(cmd, kComputeWrite, kHostRead);
@@ -701,6 +739,7 @@ void Renderer::record(VkCommandBuffer cmd, uint32_t frameSlot, const SceneView& 
         lastJitter_ = step_.jitter;
         lastSize_ = renderSize_;
     }
+    if (!plan_.blur.empty()) recordBlur(cmd, frameSlot, timer);
     if (!plan_.meter.empty()) recordMeter(cmd, frameSlot, timer);
     if (!plan_.glow.empty()) recordGlow(cmd, frameSlot, timer, plan_.glow, picture_, output, glowImages_);
     run(cmd, finish_, plan_.finish, {{picture_, As::Read}, {output_, As::Write}, {plan_.glow.empty() ? picture_ : glowImages_.front(), As::Sampled}}, output);

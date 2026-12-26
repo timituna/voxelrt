@@ -2,6 +2,8 @@
 #ifndef VX_CAMERA_GLSL
 #define VX_CAMERA_GLSL
 
+#include "rng.glsl"
+
 // Through a place in the picture, from 0 to 1.
 Ray rayThrough(vec2 place) {
     const vec2 uv = place * 2.0 - 1.0;
@@ -9,9 +11,17 @@ Ray rayThrough(vec2 place) {
     return Ray(frame.camera.position, normalize(frame.camera.forward + offset.x * frame.camera.right + offset.y * frame.camera.up));
 }
 
-// Through the middle of this pixel of the part that is rendered now.
+// Through the middle of this pixel of the part that is rendered now. With a lens, from another place on it for each sample:
+// all of these rays meet at the distance that is sharp. All passes get the same one.
 Ray cameraRay(vec2 pixel) {
-    return rayThrough((pixel + vec2(frame.origin) + 0.5) / vec2(frame.pictureSize));
+    Ray ray = rayThrough((pixel + vec2(frame.origin) + 0.5) / vec2(frame.pictureSize));
+    if ((frame.options & kHasLens) != 0u) {
+        const vec2 random = sampleFor(gl_GlobalInvocationID.xy + frame.origin, 500u);
+        const float r = frame.lensRadius * sqrt(random.x), phi = 2.0 * PI * random.y;
+        const vec3 sharp = ray.dir * (frame.focus / dot(ray.dir, frame.camera.forward)), offset = r * (cos(phi) * frame.camera.right + sin(phi) * frame.camera.up);
+        ray = Ray(ray.origin + offset, normalize(sharp - offset));
+    }
+    return ray;
 }
 
 // Where something in this direction is on the picture, from 0 to 1. Far outside if it is behind the camera.

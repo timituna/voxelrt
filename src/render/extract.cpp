@@ -1,5 +1,6 @@
 #include "render/extract.h"
 
+#include "core/raycast.h"
 #include "core/sky.h"
 #include "core/systems.h"
 #include "core/voxel_ops.h"
@@ -237,6 +238,19 @@ void extractVolumes(World& world, const ViewOptions& options, SceneView& view) {
     }
 }
 
+
+// As the automatic focus of a camera: on what is in the middle of the picture. Water does not count.
+float distanceInTheMiddle(const SceneView& view) {
+    const Ray ray{view.camera.position, view.camera.forward};
+    float nearest = 0.0f;
+    for (const InstanceView& instance : view.instances) {
+        const glm::mat4 localFromWorld = glm::inverse(instance.worldFromLocal);
+        const Ray local{glm::vec3(localFromWorld * glm::vec4(ray.origin, 1.0f)), glm::normalize(glm::mat3(localFromWorld) * ray.direction)};
+        const std::optional<VoxelHit> hit = raycast(*view.volumes[instance.volume].volume, local);
+        if (hit && hit->distance > 0.0f && (nearest == 0.0f || hit->distance < nearest)) nearest = hit->distance;
+    }
+    return nearest < view.camera.maxDistance ? nearest : 0.0f;
+}
 } // namespace
 
 SceneView extract(World& world, const ViewOptions& options) {
@@ -248,6 +262,7 @@ SceneView extract(World& world, const ViewOptions& options) {
     extractMaterials(world, view);
     extractWater(world, options, view);
     extractVolumes(world, options, view);
+    if (view.effects.blur > 0.0f) view.focus = view.effects.focusDistance > 0.0f ? view.effects.focusDistance : distanceInTheMiddle(view);
     view.particles = options.particles.first(std::min(options.particles.size(), kMostParticles));
     view.mayHaveParticles = !view.particles.empty() || !world.registry().view<const ParticleEmitter>().empty();
     return view;

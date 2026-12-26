@@ -44,19 +44,22 @@ uvec2 sobol(uint index) {
     return uvec2(bitfieldReverse(index), bitfieldReverse(y));
 }
 
-uint noiseAt(uint shift) {
-    const uvec2 place = (rngPixel + uvec2(shift, shift >> 8)) % kBlueNoiseSize;
+uint noiseAt(uvec2 pixel, uint shift) {
+    const uvec2 place = (pixel + uvec2(shift, shift >> 8)) % kBlueNoiseSize;
     return blueNoise[place.x + kBlueNoiseSize * place.y] << 20;
 }
 
-// The next point of this pixel, in the unit square.
-vec2 nextSample2D() {
-    const uint seed = pcgHash(rngUse);
-    ++rngUse;
+// The point of a pixel for a certain use, in the unit square.
+vec2 sampleFor(uvec2 pixel, uint use) {
+    const uint seed = pcgHash(use);
     const uvec2 point = sobol(owenScramble(step_.sampleIndex, seed));
     const uint other = pcgHash(seed);
-    return vec2(toUnitFloat(owenScramble(point.x, other) + noiseAt(other >> 16)),
-                toUnitFloat(owenScramble(point.y, pcgHash(other)) + noiseAt(other)));
+    return vec2(toUnitFloat(owenScramble(point.x, other) + noiseAt(pixel, other >> 16)),
+                toUnitFloat(owenScramble(point.y, pcgHash(other)) + noiseAt(pixel, other)));
+}
+// The next point of the pixel that seedRng() has set.
+vec2 nextSample2D() {
+    return sampleFor(rngPixel, rngUse++);
 }
 
 #endif

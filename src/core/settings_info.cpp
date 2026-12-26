@@ -58,6 +58,7 @@ constexpr SettingInfo kInfos[]{
     {"automaticExposure", "Camera", "Automatic exposure", "The picture gets brighter in the dark and darker in bright light, if the camera of the scene wants that.", "exposure", true},
     {"fixedExposure", "Camera", "Fixed exposure", "How bright the picture is instead."},
     {"glow", "Camera", "Glow", "Light spreads around what is very bright, if the camera of the scene wants that.", "glow", true},
+    {"backgroundBlur", "Camera", "Background blur", "What is nearer or farther than the focus gets blurred, if the camera of the scene wants that.", "background blur", true},
     {"colourImages", "Surface detail", "Colour images", "Draws the images of materials."},
     {"bumpImages", "Surface detail", "Bump images", "Light falls on fine relief that materials have as an image."},
     {"roughnessImages", "Surface detail", "Roughness images", "Materials can have shiny and dull places."},
@@ -179,6 +180,7 @@ RenderSettings pathTracedPreset(Preset preset) {
         s.waterShadows = WaterShadows::None;
         s.reflectionRoughness = 0.5f;
         s.hazeGrid = HazeGrid::Coarse;
+        s.backgroundBlur = false;
         s.maxSteps = 384;
         s.lightCutoff = LightCutoff::Medium;
         break;
@@ -219,6 +221,7 @@ RenderSettings presetOf(RenderMode mode, Preset preset) {
         s.maxLights = 4;
         s.filterStrength = 3;
         s.maxTransparentSurfaces = 4;
+        s.backgroundBlur = false;
         s.hazeFrames = 16;
         s.maxSteps = 384;
         s.lightCutoff = LightCutoff::High;

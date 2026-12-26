@@ -95,6 +95,7 @@ struct RenderSettings {
     bool automaticExposure = true;
     float fixedExposure = 1.0f; // instead of it
     bool glow = true;
+    bool backgroundBlur = true;
 
     bool colourImages = true;
     bool bumpImages = true;
@@ -220,6 +221,7 @@ template <class V> void visit(RenderSettings& s, V& v) {
     v("automaticExposure", s.automaticExposure);
     v("fixedExposure", s.fixedExposure, Range{0.05f, 20.0f});
     v("glow", s.glow);
+    v("backgroundBlur", s.backgroundBlur);
     v("colourImages", s.colourImages);
     v("bumpImages", s.bumpImages);
     v("roughnessImages", s.roughnessImages);

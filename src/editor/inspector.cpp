@@ -230,11 +230,13 @@ void drawEffects(const PanelContext& c, CameraEffects& effects, FieldEditor& fie
         {"exposure", "How many times brighter the picture is"},
         {"automaticExposure", "The picture gets brighter in the dark and darker in bright light, as if an eye got used to it"},
         {"exposureSpeed", "How fast it does that"}, {"lowestExposure", "It does not get darker than that"}, {"highestExposure", "It does not get brighter than that, so that a night stays dark"},
-        {"glow", "Light spreads around what is very bright"}, {"glowSize", "How far it spreads"}};
-    static const std::string kNotAutomatic = "Only if the exposure is automatic", kNoGlow = "Needs glow";
+        {"glow", "Light spreads around what is very bright"}, {"glowSize", "How far it spreads"},
+        {"blur", "What is nearer or farther than the focus gets blurred, as in a photograph"}, {"focusDistance", "How many voxels away things are sharp. 0: whatever is in the middle of the picture"}};
+    static const std::string kNotAutomatic = "Only if the exposure is automatic", kNoGlow = "Needs glow", kNoBlur = "Needs blur";
     FieldEditor::Unavailable unavailable;
     if (!effects.automaticExposure) unavailable = {{"exposureSpeed", kNotAutomatic}, {"lowestExposure", kNotAutomatic}, {"highestExposure", kNotAutomatic}};
     if (effects.glow == 0.0f) unavailable["glowSize"] = kNoGlow;
+    if (effects.blur == 0.0f) unavailable["focusDistance"] = kNoBlur;
     fields.help = &kHelp;
     fields.unavailable = &unavailable;
     visit(effects, fields);
