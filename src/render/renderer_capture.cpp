@@ -29,7 +29,7 @@ Variant cleanVariant() {
 } // namespace
 
 uint64_t Renderer::captureMemory(glm::uvec2 size, bool denoise) {
-    const uint64_t perPixel = 4 * sizeof(float) + (denoise ? 4 * 8 + sizeof(float) : 0);
+    const uint64_t perPixel = 4 * sizeof(float) + (denoise ? 4 * 8 + 2 * sizeof(float) : 0);
     return uint64_t(size.x) * size.y * perPixel + uint64_t(kLargestTile) * kLargestTile * 128 + uint64_t(size.x) * kRowsAtOnce * 4 +
            uint64_t(photonCellsFor(captureSettings().photons)) * GpuScene::kPhotonCellBytes;
 }
@@ -56,6 +56,7 @@ void Renderer::startCapture(const CaptureDesc& desc) {
         createImage(capture_->colourSeen, whole, kHalf, "colours in the captured picture");
         createImage(capture_->placeSeen, whole, kHalf, "places in the captured picture");
         createImage(capture_->squares, whole, VK_FORMAT_R32_SFLOAT, "squares of the captured picture");
+        createImage(capture_->distances, whole, VK_FORMAT_R32_SFLOAT, "distances in the captured picture");
         for (RenderImage& image : capture_->clean) createImage(image, whole, kHalf, "picture without grain");
     }
     context_.submitImmediate([&](VkCommandBuffer cmd) { // it is shown before all of it has been written
@@ -182,7 +183,7 @@ void Renderer::recordCapture(VkCommandBuffer cmd, uint32_t frameSlot, const Scen
             timer.endPass(cmd, frameSlot, captureAdd_.name());
             if (!c.desc.denoise) continue;
             run(cmd, captureTraits_, traitsVariant(c.plan.resolve), {{c.images.color, As::Read}, {c.images.throughput, As::Read}, {c.images.position, As::Read}, {c.images.surface, As::Read},
-                                                                     {c.colourSeen, As::ReadWrite}, {c.placeSeen, As::ReadWrite}, {c.squares, As::ReadWrite}}, frame.renderSize);
+                                                                     {c.colourSeen, As::ReadWrite}, {c.placeSeen, As::ReadWrite}, {c.squares, As::ReadWrite}, {c.distances, As::ReadWrite}}, frame.renderSize);
             timer.endPass(cmd, frameSlot, captureTraits_.name());
         }
         samples = double(frame.renderSize.x) * frame.renderSize.y * c.perPass;
@@ -217,7 +218,7 @@ void Renderer::cleanCapture() {
             waitForLastFrame(cmd);
             step_ = {};
             step_.pass = number;
-            run(cmd, captureClean_, cleanVariant(), {{c.sum, As::Read}, {c.squares, As::Read}, {c.colourSeen, As::Read}, {c.placeSeen, As::Read}, {from, As::Read}, {to, As::Write}}, c.desc.size);
+            run(cmd, captureClean_, cleanVariant(), {{c.sum, As::Read}, {c.squares, As::Read}, {c.colourSeen, As::Read}, {c.placeSeen, As::Read}, {from, As::Read}, {to, As::Write}, {c.distances, As::Read}}, c.desc.size);
         });
     };
     static_assert(kCleanPasses % 2 == 1); // so that the first image has the result

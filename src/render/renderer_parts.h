@@ -74,7 +74,7 @@ struct Renderer::Capture {
     bool hasGlow = false; // there is something in it
     RenderImage sum;
     // For taking the grain out at the end, only if that is wanted: see capture_traits.comp and capture_clean.comp.
-    RenderImage colourSeen, placeSeen, squares;
+    RenderImage colourSeen, placeSeen, squares, distances;
     std::array<RenderImage, 2> clean;
     bool isClean = false; // the first of them is the picture as it is now
     CameraView camera;

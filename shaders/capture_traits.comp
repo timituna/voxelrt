@@ -11,7 +11,9 @@ layout(set = 1, binding = 3, rgba32ui) uniform readonly uimage2D surfaceImage;
 layout(set = 1, binding = 4, rgba16f) uniform image2D colourSeenImage;  // rgb: of the surface; a: how much of it is seen in a mirror or through something that bends light
 layout(set = 1, binding = 5, rgba16f) uniform image2D placeSeenImage;   // rgb: its normal; a: how far away it is
 layout(set = 1, binding = 6, r32f) uniform image2D squaresImage;        // the sum of the squares of the brightness
+layout(set = 1, binding = 7, r32f) uniform image2D distancesImage;      // how much the distance varies behind glass and water: the square of its standard deviation
 
+// As in capture_clean.comp.
 const uint kEnough = 256u;   // more samples do not change what is seen
 
 void main() {
@@ -33,10 +35,15 @@ void main() {
         colour = vec4(imageLoad(throughputImage, pixel).rgb * (surface.diffuse + share), (seen.x & kMirrored) != 0u ? 1.0 : 0.0);
         where = vec4(hit.normal, min(position.w, frame.camera.maxDistance));
     }
+    float variance = 0.0;
     if (n > 1u) {
+        const vec4 before = imageLoad(placeSeenImage, place), now = mix(before, where, 1.0 / float(n));
+        if ((seen.x & kHasFront) != 0u) variance = (where.a - before.a) * (where.a - now.a);
+        variance = mix(imageLoad(distancesImage, place).r, variance, 1.0 / float(n));
         colour = mix(imageLoad(colourSeenImage, place), colour, 1.0 / float(n));
-        where = mix(imageLoad(placeSeenImage, place), where, 1.0 / float(n));
+        where = now;
     }
     imageStore(colourSeenImage, place, colour);
     imageStore(placeSeenImage, place, where);
+    imageStore(distancesImage, place, vec4(variance));
 }

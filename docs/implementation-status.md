@@ -407,7 +407,8 @@ than documentation: Ubuntu 24.04 with GCC and Clang, Fedora 45 with GCC in dev a
 - A new component: a struct in `components.h`, `visit()` and `componentName()` in `reflect.h`, an entry at the **end** of
   `AnyComponent` (see V3-7).
 - The shader compiler copies all of the ray walk into every place that traces a ray. A small addition to `dda.glsl` can make
-  compiling much slower. The CI test `gpu_assisted` shows it first: its limit is 300 s, and it takes about 80 s now on 4 cores. A function that
+  compiling much slower. The CI tests `gpu_assisted.*` show it first: their
+  limit is 600 s each. Both together took 100 to 150 s on usual machines of GitHub, and more than 300 s on a slow one. A function that
   is long and used in several places, such as the sky, should be called in one place only.
 - Two values from one random generator as arguments of one call: GCC and Clang take them in different order.
 - Reading a field of a buffer inside of a loop that also traces rays crashed the program on lavapipe (LLVM 20). Read it before

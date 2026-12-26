@@ -63,8 +63,8 @@ Renderer::Renderer(gpu::Context& context, const RendererDesc& desc)
       meter_(context, scene_.setLayout(), desc.shaderDir, "exposure", {As::Sampled, As::BufferWrite}, false, "meter"),
       finish_(context, scene_.setLayout(), desc.shaderDir, "finish", {As::Read, As::Write, As::Sampled}, false),
       captureAdd_(context, scene_.setLayout(), desc.shaderDir, "capture sum", {As::Read, As::ReadWrite}, false, "capture_add"),
-      captureTraits_(context, scene_.setLayout(), desc.shaderDir, "capture traits", {As::Read, As::Read, As::Read, As::Read, As::ReadWrite, As::ReadWrite, As::ReadWrite}, true, "capture_traits"),
-      captureClean_(context, scene_.setLayout(), desc.shaderDir, "capture denoiser", {As::Read, As::Read, As::Read, As::Read, As::Read, As::Write}, true, "capture_clean"),
+      captureTraits_(context, scene_.setLayout(), desc.shaderDir, "capture traits", {As::Read, As::Read, As::Read, As::Read, As::ReadWrite, As::ReadWrite, As::ReadWrite, As::ReadWrite}, true, "capture_traits"),
+      captureClean_(context, scene_.setLayout(), desc.shaderDir, "capture denoiser", {As::Read, As::Read, As::Read, As::Read, As::Read, As::Write, As::Read}, true, "capture_clean"),
       captureShow_(context, scene_.setLayout(), desc.shaderDir, "capture view", {As::Sampled, As::Write, As::Sampled}, false, "capture_show"),
       captureSave_(context, scene_.setLayout(), desc.shaderDir, "capture file", {As::Sampled, As::BufferWrite, As::Sampled}, false, "capture_save") {
     for (RenderBuffer& buffer : measured_)

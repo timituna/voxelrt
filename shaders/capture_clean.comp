@@ -17,6 +17,10 @@ layout(set = 1, binding = 3, rgba16f) uniform readonly image2D placeSeenImage;
 layout(set = 1, binding = 4, rgba16f) uniform readonly image2D sourceImage;
 layout(set = 1, binding = 5, rgba16f) uniform writeonly image2D targetImage;   // a: standard deviation of the brightness
 
+layout(set = 1, binding = 6, r32f) uniform readonly image2D distancesImage;
+
+const uint kEnough = 256u;   // samples that the traits are the mean of, at most
+
 vec3 colourAt(ivec2 pixel) { return max(imageLoad(colourSeenImage, pixel).rgb, vec3(0.02)); }
 
 vec4 prepared(ivec2 pixel) {
@@ -30,6 +34,14 @@ vec4 prepared(ivec2 pixel) {
 }
 
 vec3 placeOf(ivec2 pixel, float distance) { return rayThrough((vec2(pixel) + 0.5) / vec2(frame.pictureSize)).dir * distance; }
+
+// Behind glass, a pixel can show one thing in one sample and another one in the next. Then what it shows on the mean has grain, too.
+// Returns how uncertain the distance is, and how uncertain numbers from 0 to 1 are.
+vec2 uncertaintyAt(ivec2 pixel, float distance) {
+    const float n = clamp(imageLoad(sumImage, pixel).a, 1.0, float(kEnough));
+    const float deviation = sqrt(max(imageLoad(distancesImage, pixel).r, 0.0));
+    return vec2(deviation, 0.5 * smoothstep(0.02, 0.1, deviation / (distance + 1.0))) / sqrt(n);
+}
 
 void main() {
     const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy), size = ivec2(frame.pictureSize);
@@ -54,6 +66,8 @@ void main() {
     const vec3 place = placeOf(pixel, seen.a);
     const float pixelSize = frame.footprint * seen.a, isMirrored = colour.a;
 
+    const vec2 uncertain = uncertaintyAt(pixel, seen.a);
+
     vec3 sum = own.rgb;
     float total = 1.0, variances = own.a * own.a;
     for (int y = -2; y <= 2; ++y)
@@ -61,14 +75,15 @@ void main() {
             const ivec2 other = pixel + ivec2(x, y) * spacing;
             if ((x == 0 && y == 0) || any(lessThan(other, ivec2(0))) || any(greaterThanEqual(other, size))) continue;
             const vec4 light = imageLoad(sourceImage, other), otherColour = imageLoad(colourSeenImage, other), otherSeen = imageLoad(placeSeenImage, other);
-            const vec3 turned = otherSeen.xyz - seen.xyz, painted = otherColour.rgb - colour.rgb;
+            const vec2 allowed = 2.0 * max(uncertain, uncertaintyAt(other, otherSeen.a));
+            const float turned = max(length(otherSeen.xyz - seen.xyz) - 2.0 * allowed.y, 0.0), painted = max(length(otherColour.rgb - colour.rgb) - allowed.y, 0.0);
             // How far the other place is in front of this surface or behind it. What a mirror shows is not where it seems to be, so there
             // only the distance counts.
-            const float apart = mix(abs(dot(placeOf(other, otherSeen.a) - place, seen.xyz)) / (1.0 + 2.0 * pixelSize),
-                                    abs(otherSeen.a - seen.a) / (1.0 + 0.1 * seen.a), isMirrored);
+            const float apart = mix(max(abs(dot(placeOf(other, otherSeen.a) - place, seen.xyz)) - allowed.x, 0.0) / (1.0 + 2.0 * pixelSize),
+                                    max(abs(otherSeen.a - seen.a) - allowed.x, 0.0) / (1.0 + 0.1 * seen.a), isMirrored);
             const float weight = weights[abs(x)] * weights[abs(y)] *
-                                 exp(-abs(luminance(light.rgb) - brightness) / unsure - 20.0 * dot(turned, turned) - 10.0 * dot(painted, painted) - apart -
-                                     10.0 * abs(otherColour.a - colour.a));
+                                 exp(-abs(luminance(light.rgb) - brightness) / unsure - 20.0 * turned * turned - 10.0 * painted * painted - apart -
+                                     10.0 * max(abs(otherColour.a - colour.a) - allowed.y, 0.0));
             sum += weight * light.rgb;
             variances += weight * weight * light.a * light.a;
             total += weight;

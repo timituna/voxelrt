@@ -19,7 +19,7 @@ jobs:
     name: ${{ matrix.image }} ${{ matrix.compiler }} ${{ matrix.preset }}
     runs-on: ubuntu-latest
     container: ${{ matrix.image }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:

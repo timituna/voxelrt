@@ -348,6 +348,8 @@ right now. A setting that has no effect at the moment is grey, and its text says
 
 ### Capture: large still pictures
 
+![The lighthouse of the example at night, with both beams of its lamp: a capture](docs/lighthouse-night.jpg)
+
 **File → Capture...** makes a picture of what you see, up to 8K, in the quality of *Path traced* and better. You see it getting
 clearer, can save it at any time, and continue when it is finished. The scene stays as it is meanwhile. It also works while a game is
 paused.
