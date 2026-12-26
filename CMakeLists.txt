@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.28)
 
 project(voxel_app
-    VERSION 0.6.0
+    VERSION 0.7.0
     DESCRIPTION "Voxel ray-tracing renderer (Vulkan compute, EnTT world, Dear ImGui editor)"
     LANGUAGES C CXX)
 

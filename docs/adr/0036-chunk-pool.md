@@ -36,3 +36,5 @@ images. A GPU may cache images better, but on the RTX 4080 the village takes 3.8
 - A chunk that is not all one material takes 64 KiB, however little is in it. See the
   [notes](../v3-notes.md#known-limits).
 - Needs 8 storage buffers in one shader stage. Every desktop GPU with Vulkan 1.3 has them.
+- **Since 0.7.0**, empty blocks also know how far the space around them is empty ([ADR-0057](0057-empty-distances.md)), and the tree over
+  the groups is built better and walked from near to far ([ADR-0054](0054-ray-tracing-hardware.md)).

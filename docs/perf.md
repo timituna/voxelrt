@@ -2,6 +2,43 @@
 
 GPU timestamps, release build, default camera of a built-in scene.
 
+## Version 0.7.0: path tracing, haze and sky
+
+**Not measured on a real GPU yet.** On lavapipe with 4 cores, 640 × 360, 24 frames, 2026-12-26, median in ms for a whole frame.
+Default settings, all pixels:
+
+| View | 0.6.0, *Fast* | 0.7.0, *Fast* | 0.7.0, *Path traced* |
+|---|---|---|---|
+| Default | 243 | 303 | 1353 |
+| Out to sea | 281 | 271 | 1911 |
+| Low over the sea | 367 | 340 | 2446 |
+| Straight down | 345 | 338 | 1789 |
+| Inside of the tower | 398 | 397 | 972 |
+| Night | 209 | 258 | 1142 |
+| `village` | 282 | 224 | 1058 |
+| Landscape | 197 | 161 | 743 |
+
+The example does more now than in 0.6.0: a calculated sky, haze, two beams, exposure and glow. The last two views have nothing new in
+them and show what the faster search brings. *Path traced* takes 2.5 to 7 times as long as *Fast*, and the sea is the slowest. The first
+frame takes much longer in all of them, because the driver prepares the shaders.
+
+Where the time goes inside of the tower, *Path traced*: paths 442 ms, shadow filter 136, haze grid 84, filter 77, first surfaces
+62, earlier frames 30, haze 27, reflections of glass 24, shadows 21, sky 14, upscaler 14, resolve 12, exposure, glow and finish 15.
+
+**Empty distances** ([ADR-0057](adr/0057-empty-distances.md)). The same picture bit by bit, median in ms:
+
+| Scene | Pass | Before | After |
+|---|---|---|---|
+| `default` | First surfaces | 131 | 95 |
+| `village` | First surfaces | 238 | 180 |
+| `village` | Whole frame, *Fast* | 552 | 479 |
+| Example | Paths | 685 | 590 |
+| Example | Whole frame, *Path traced* | 1680 | 1478 |
+| Example | Whole frame, *Fast* | 610 | 520 |
+
+**A better tree over the groups** ([ADR-0054](adr/0054-ray-tracing-hardware.md)). `village` with 500 groups, *Path traced*, 640 × 360:
+first surfaces from about 140 to about 80 ms, paths from about 980 to between 610 and 770 ms. The picture is the same bit by bit.
+
 ## Version 0.6.0: the eight views
 
 Since 0.6, every version is measured from eight places: how the example starts, out to sea, low over the sea, straight down,

@@ -2,7 +2,7 @@
 
 A voxel scene editor for Linux with a ray-traced view. You draw voxels with the mouse, group them into
 objects, give them materials such as metal, light or glass, and bring them to life with small scripts: press
-**Play** and walk around in your scene. The image is traced by a Vulkan 1.3 compute shader while you work.
+**Play** and walk around in your scene. The image is traced by Vulkan 1.3 compute shaders while you work.
 
 ![The example project while it is played: a lighthouse by the sea, and the script that turns its lamp](docs/screenshot.jpg)
 
@@ -10,8 +10,11 @@ objects, give them materials such as metal, light or glass, and bring them to li
 - **Drawing anywhere** in one large voxel grid: place, erase, paint, fill boxes
 - **Groups** made from any voxels you select, to move, copy, nest, open and take apart again. Linked copies change
   together
-- **Materials** shared by the whole project: colour, images for each side, roughness, metal, emission and tinted
-  glass that casts coloured shadows
+- **Materials** shared by the whole project: colour, relief and other images for each side, roughness, metal, light, and glass
+  that is clear, tinted or frosted and bends what is behind it
+- **Light like in the real world**, if you want it: the *Path traced* mode follows light from surface to surface, with soft
+  shadows, blurry reflections and voxels that light a room. **Capture** makes still pictures up to 8K
+- **Air and sky:** haze, fog and beams of light, the time of day with sunset and stars, or a panorama of your own
 - **Play** at any time: scripts in Lua, characters that walk and climb stairs, doors and lifts, water with waves,
   particles. **Stop** brings the scene back exactly as it was
 - **Import** of MagicaVoxel `.vox` files
@@ -170,6 +173,9 @@ Press **Play** and click the image. Walk with `W` `A` `S` `D`, look around with 
 `Space`. Follow the path to the door, which opens when you come near. Climb the stairs or stand on the round lift in the
 middle. Dig in the sand of the beach with `E`. `Esc` gives the mouse back, and `F5` stops.
 
+A day passes in four minutes, so wait for the night and look at the beams. For the best picture, choose the mode
+*Path traced* in the **Settings** panel. For the dancing light under water, switch *Caustics* on there, too.
+
 ### First steps
 
 1. Start the app. The launcher opens. Enter a name under **New project** and choose **Create project**.
@@ -275,6 +281,9 @@ lifts, digging and more. The [reference](docs/script-reference.md) describes eve
 | Somebody who walks around | Group a figure, then **Add component → Character**. A script tells it where to go |
 | A camera that follows | Select the camera, then **Add component → Follow camera** |
 | A sea or a pool | **Add → Water** in the Scene panel. Voxels are always in front of it, so it fits any shore |
+| Another sky, or another time of day | Select the scene settings and choose the kind of *Sky*: *simple* with two colours, *image* with a panorama (PNG, JPEG or `.hdr`), or *realistic*, where the sun, its colour and the stars follow the *Time of day* |
+| Haze, fog and beams | In the scene settings, *Visibility* says how far one can see, and *Fog strength* adds fog near the ground. The sun and spotlights with *Important* show their beams in it |
+| A camera with glow and blur | Select the camera, then **Add component → Camera effects**: exposure by itself or fixed, glow, and what is sharp |
 | Smoke, sparks or spray | **Add → Particles**. With the source *Shore*, they come from where waves meet the land |
 | A light like a torch | **Add → Spotlight**. *Important* keeps it on when there are more lights than the settings allow |
 | A group to walk through | **Add component → Collision** and switch *Solid* off |
@@ -292,7 +301,10 @@ somebody you do not know like a program from them: this reduces the risk, but do
   selected group a copy. Deleting one gives its voxels the *Default* material. For glass, raise *Transmission*;
   *Tint distance* is the thickness, in voxels, at which the glass has its full colour.
   A material can have an *Image* (PNG or JPEG), or with another *Layout* several ones, such as grass above and earth at
-  the sides. *Image size* says how many voxels it covers.
+  the sides. *Image size* says how many voxels it covers. Below, there is room for images of *Bumps* (a normal map), *Roughness* and
+  *Glow*.
+  *Bending* is how strongly glass and water bend light: 1.33 for water, 1.5 for glass. *Frosting* makes glass milky. A material that
+  glows lights what is around it if *Lights its surroundings* is on. All of this shows in the *Path traced* mode.
 - **Blueprints:** groups to use again. Drag one into the image to place a linked copy.
 - **Voxels:** what new voxels belong to, which materials are in there, and editing by coordinates.
 - **Settings:** how the picture is made, see [below](#picture-quality-and-speed). They belong to you, not to the project,
@@ -314,7 +326,11 @@ about ten pictures per second.
 
 ### Picture quality and speed
 
-The **Settings** panel begins with four presets: *Low*, *Medium*, *High* and *Ultra*. Everything that they change is in the
+The **Settings** panel begins with the mode. **Fast** is the default: hard shadows, and an even light from the sky. **Path traced**
+follows light from surface to surface. It looks much better, above all indoors, and needs several times as long. Each mode has its
+own settings.
+
+Below are four presets: *Low*, *Medium*, *High* and *Ultra*. Everything that they change is in the
 groups below them, where you can also switch each part off. The time next to a setting is what that part needs on your GPU
 right now. A setting that has no effect at the moment is grey, and its text says why.
 
@@ -323,8 +339,23 @@ right now. A setting that has no effect at the moment is grey, and its text says
   frames before to bring the detail back.
 - **Grain** in dark corners is filtered away while something moves. While nothing moves, the picture gets better by itself
   for a few seconds, until it needs no filter.
+- *Bounces* and *Reflections* are what costs most in the *Path traced* mode. Inside of buildings, more *Bounces* make the light
+  brighter and softer.
+- *Caustics* are the patterns of light under rippled water. *Caustics of glass and metal* is an experiment: it needs a good card, and a
+  material with a bump image.
 - *Samples per pixel* does all the work several times for each frame. It is the most expensive setting.
 - **Your presets** keeps your settings under a name. With *Export...* and *Import...* you can share them as a file.
+
+### Capture: large still pictures
+
+**File → Capture...** makes a picture of what you see, up to 8K, in the quality of *Path traced* and better. You see it getting
+clearer, can save it at any time, and continue when it is finished. The scene stays as it is meanwhile. It also works while a game is
+paused.
+
+- *Quality* is the number of samples for each pixel. *Good* is enough for most places. Rooms with a small window need more, or
+  switch *Denoise* on, which smooths the grain that is left at the end.
+- *HDR* keeps the full range of brightness, for programs that edit pictures.
+- *Light and materials* has settings of its own. *Match real time* takes those of the *Path traced* mode.
 
 ### Projects
 
@@ -338,8 +369,9 @@ project in the list has moved.
   becomes a group. There is no export.
 - **Limits:** the world has 8192 × 8192 voxels and is 2048 high; the editor shows its end when you come near. A project
   can have 4096 materials. The nearest 4096 groups are drawn; the Stats panel tells you when some are left out.
-- **Older projects** open as before. The first save converts them, and versions before 0.5 cannot open them afterwards.
-  The old files are kept in the project's folder, in `backup of version 1`, `2` or `3`. Delete that when
+- **Older projects** open as before. The first save converts them, and versions before 0.7 cannot open them afterwards.
+  They look as before: haze, ripples and everything else that is new is off in them until you want it.
+  The old files are kept in the project's folder, in `backup of version 1`, `2`, `3` or `4`. Delete that when
   you no longer need it. In projects from version 0.2, the ground is a group: select it and press `Ctrl+Shift+G` to draw
   on it freely.
 - **Images** are copied into the project when you choose them, and **scripts** are in its folder `scripts`.
@@ -356,18 +388,20 @@ project in the list has moved.
 | `--project FOLDER` | Opens this project instead of the launcher |
 | `--scene NAME` | A built-in scene to try things: `default` (a landscape 512 voxels wide), `test`, `models` (19 groups on some ground), `glass` or `village` (500 groups on 1024 × 1024 voxels) |
 | `--headless FILE.png` | Renders an image without a window, for example on a server |
+| `--capture FILE.png` or `FILE.hdr` | The same as **File → Capture...** without a window. `--denoise` smooths the grain that is left |
+| `--mode fast` or `"path traced"` | One of the modes, for this run only |
 | `--play N` | Headless: plays the project for N frames of 1/60 second first |
 | `--size 720p`, `1080p`, `WxH` or `viewport` | Render resolution, for this run only |
 | `--samples N` | Headless: how many samples per pixel |
 | `--preset low`, `medium`, `high` or `ultra` | One of the presets, for this run only |
 | `--set NAME=VALUE` | Any graphics setting, for this run only, such as `--set reflections=on`. The names are those in the [reference](docs/script-reference.md) |
-| `--camera X,Y,Z,YAW,PITCH` | Headless: looks from there instead of through the camera of the scene. Yaw 0 looks north, 90 west |
+| `--camera X,Y,Z,YAW,PITCH` | Headless and capture: looks from there instead of through the camera of the scene. Yaw 0 looks north, 90 west |
 | `--device N` or `NAME` | Chooses a GPU. `--self-test` lists them |
 
 `--help` lists the rest. For example, a finished picture of a project:
 
 ```bash
-./build/release/bin/voxel-app --project ~/voxels/village --headless village.png --size 1080p --samples 64 --set reflections=on
+./build/release/bin/voxel-app --project ~/voxels/village --capture village.png --size 4k --samples 512
 ```
 
 ## Developing
@@ -489,6 +523,12 @@ added to its name.
 
 **The picture is slow.** Choose the preset *Low* in the **Settings** panel, or a lower *Lowest scale*. The times next to the
 settings show what is worth switching off.
+
+**The *Path traced* mode is grainy or slow.** Choose its preset *Low*. A lower *Render scale* helps most, then fewer *Bounces* and
+*Reflections* switched off. Water and glass cost more than anything else in it.
+
+**Voxels that glow light nothing in an old project.** In projects from before version 0.7, *Lights its surroundings* is off
+for all materials, because there is often a lamp beside them. Switch it on in the **Materials** panel, and remove the lamp.
 
 **The picture is blurred while something moves.** The GPU does not reach the *Frame rate*, so fewer pixels are calculated. Raise
 *Lowest scale*, or lower the frame rate.

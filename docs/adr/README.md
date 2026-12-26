@@ -29,7 +29,11 @@ One page per decision that changes or adds to the design. 0001 to 0024 are liste
 | [0046](0046-saving-after-damage.md) | Saving goes by what was loaded, and never loses what could not be read |
 | [0047](0047-two-modes.md) | Two real-time modes, and Capture as the reference |
 | [0048](0048-pass-list.md) | A list of passes with automatic barriers |
+| [0049](0049-main-lights.md) | Main lights are calculated exactly, all others are chosen at random |
+| [0050](0050-glowing-voxels.md) | Voxels that glow are lights, one for each brick |
+| [0051](0051-denoiser.md) | A denoiser of our own that knows the faces of the voxels |
 | [0052](0052-resolution-and-upscaler.md) | Automatic resolution, and an upscaler of our own |
+| [0053](0053-haze-and-beams.md) | Beams are calculated for each pixel, and only their shadows come from a grid |
 | [0054](0054-ray-tracing-hardware.md) | No ray tracing hardware for now: the search for objects is faster on every card instead |
 | [0055](0055-caustics.md) | Caustics: a map that repeats for water, photons for glass and metal |
 | [0056](0056-water.md) | Water is cheaper: coarser levels, and light on its surface |

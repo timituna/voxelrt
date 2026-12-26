@@ -17,7 +17,7 @@ out=${1:-views}
 [ $# -gt 0 ] && shift
 mkdir -p "$out"
 
-# The example by night: the same project with the sun off and a dark sky.
+# The example by night: the same project an hour after midnight.
 night=$(mktemp -d)
 trap 'rm -rf "$night"' EXIT
 cp -r "$root/examples/lighthouse" "$night/project"
@@ -25,9 +25,7 @@ python3 - "$night/project/scenes/main.vxscene" <<'END'
 import json, sys
 scene = json.load(open(sys.argv[1]))
 for entity in scene["entities"]:
-    parts = entity["components"]
-    if "SunLight" in parts: parts["SunLight"]["intensity"] = 0.0
-    if "Environment" in parts: parts["Environment"].update(skyTop=[0.005, 0.008, 0.02], skyBottom=[0.012, 0.016, 0.03])
+    if "Environment" in entity["components"]: entity["components"]["Environment"]["timeOfDay"] = 1.0
 json.dump(scene, open(sys.argv[1], "w"))
 END
 

@@ -231,7 +231,7 @@ MaterialNumber towerAt(glm::ivec3 c, const Look& look) {
     }
     if (c.y < kRoof + 2) return r < 26.0f ? look.slabs : kAir;
     if (c.y < kRoof + 34) { // the lantern
-        if (r >= 13.0f && r < 15.0f && std::fmod(angle + 4.0f, 45.0f) < 8.0f) return look.metal;
+        if (r >= 13.0f && r < 15.0f && std::fmod(angle + 26.5f, 45.0f) < 8.0f) return look.metal; // not in front of the lamp while it stands still
         return r >= 13.0f && r < 14.0f ? look.glass : kAir;
     }
     const int up = c.y - (kRoof + 34);
@@ -364,7 +364,7 @@ void buildLighthouse(World& world) {
     const int startX = int(9.0f * std::sin(float(beach) / 28.0f));
     apply(SetComponent{walker, Character{.width = 6.0f, .height = 18.0f, .jumpHeight = 12.0f, .stepHeight = 2.0f}, walker});
     apply(SetComponent{walker, Scripts{{{playerScript, {{"dust", id(407)}}}}}, walker});
-    Water sea{.width = 1024, .length = 1024, .depth = 32, .material = world.materialId(water), .rippleStrength = 0.35f, .rippleSize = 18.0f};
+    Water sea{.width = 1024, .length = 1024, .depth = 32, .material = world.materialId(water), .rippleStrength = 0.35f, .rippleSize = 9.0f};
     sea.waves[0] = {3.0f, 95.0f, 15.0f, glm::radians(-15.0f)};
     sea.waves[1] = {1.6f, 41.0f, 10.0f, glm::radians(28.0f)};
     sea.waves[2] = {1.0f, 23.0f, 7.0f, glm::radians(-50.0f)};

@@ -6,7 +6,7 @@ the program works.
 
 | | |
 |---|---|
-| Describes | Version **0.6.0**, branch `dev-tuna-claude`, 2026-12-26 |
+| Describes | Version **0.7.0**, branch `dev-tuna-claude`, 2026-12-26 |
 | If `HEAD` is newer | `git log --oneline -- docs/implementation-status.md` shows the last change of this file. Later commits are not in it. Update it with every new version |
 | Written from | The five design documents, compared with the code, the notes, the decision records, the history, and the owner's decisions |
 
@@ -54,7 +54,7 @@ press Play. C++20, Vulkan 1.3 compute (no hardware ray tracing, no graphics pipe
 | — | None. Three answers of the owner | 0.3.0 | Replaced by 0.4.0 | — |
 | v2.5 | [design-v2.5.md](design-v2.5.md) draft 0.2 | 0.4.0, corrected in 0.4.1 | [v2.5-notes](v2.5-notes.md) | 0032 to 0037 |
 | v3 | [design-v3.md](design-v3.md) draft 0.2 | 0.5.0, corrected in 0.5.1 and 0.5.2 | [v3-notes](v3-notes.md) | 0038 to 0046 |
-| v4 | [design-v4.md](design-v4.md), approved 2026-12-26 | From 0.6.0 on, one version for each step | [v4-notes](v4-notes.md) | 0047 to 0058 |
+| v4 | [design-v4.md](design-v4.md), approved 2026-12-26 | 0.6.0 (step 0) and 0.7.0 (steps A to F) | [v4-notes](v4-notes.md) | 0047 to 0058 |
 
 **Branches**
 
@@ -62,7 +62,7 @@ press Play. C++20, Vulkan 1.3 compute (no hardware ray tracing, no graphics pipe
 |---|---|---|
 | `main` | 0.4.1 | Pull requests [1](https://github.com/timituna/voxelrt/pull/1) (0.1.0) and [2](https://github.com/timituna/voxelrt/pull/2) (0.4.1), both squashed |
 | `dev-tuna-main` | 0.5.1 | Made on 2026-12-24. Pull request [5](https://github.com/timituna/voxelrt/pull/5) merged `dev-tuna-claude` into it |
-| `dev-tuna-claude` | **0.6.0** | Where work happens |
+| `dev-tuna-claude` | **0.7.0** | Where work happens |
 | `dev-tuna-claude-testing` | 0.5.1 | The version that was tested for 0.5.2 |
 | `claude/upbeat-keller-kfggs3` | An experiment with the validation layer | Not needed for anything |
 | `dev/erkut`, `newErkut`, `voxel-app-berkan` | Not part of this implementation | Leave them alone |
@@ -97,6 +97,7 @@ and `core` headers.
 | 0.5.1 | `29baac6` to `acb1aec` | Ten corrections, [listed with their tests](v3-notes.md#corrections-in-051) | Eight bugs found by the owner in 0.4.1. All of them were still in 0.5.0 |
 | 0.5.2 | after `a121764` | Seven corrections and faster views across water, [listed with their tests](v3-notes.md#corrections-in-052) | A test of 0.5.1 by the owner's agents |
 | 0.6.0 | after `6c1f9ac` | The renderer as a list of passes, filter, automatic scale, upscalers, presets, a setting for every pass | design-v4.md, step 0 |
+| 0.7.0 | after `70b90d3` | Path tracing, Capture, refraction, frosted glass, ripples, caustics, haze and beams, skies, camera effects, bump, roughness and glow images, a faster search for rays | design-v4.md, steps A to F. The owner asked for all of it at once |
 
 ## 5. How it works now
 
@@ -131,7 +132,7 @@ groups, transforms, water) → `extract` → render.
   material number for all of them. Chunks never change; an edit replaces them. Copies share them.
 - **Cell:** a material number that means the same everywhere in the project. 0 is air, 1 is *Default*.
 - **Units:** all positions and distances are stored in voxels. The size of a voxel in metres is one number per project.
-- **Components:** 16 types in `AnyComponent` (`src/core/components.h`). Their `visit()` lists in `src/core/reflect.h` drive
+- **Components:** 17 types in `AnyComponent` (`src/core/components.h`). Their `visit()` lists in `src/core/reflect.h` drive
   the Inspector, the files and the fields for scripts.
 - **Copies of groups:** `expandGroups` makes derived entities for what is inside of each copy. They are never saved, and
   commands cannot name them.
@@ -146,14 +147,17 @@ groups, transforms, water) → `extract` → render.
 
 - A list of compute passes ([ADR-0048](adr/0048-pass-list.md)), each a file in `shaders/`: `primary` (first surfaces, and
   what is behind glass), `light` (sun, lamps, ambient occlusion), `reflect`, `filter`, `combine`, `upscale`, `finish`
-  (exposure, tone mapping, sharpening), and `pick` when something was clicked. `Renderer` owns the list and the images,
-  `GpuScene` the scene on the GPU, `Barriers` decides where a barrier is needed.
+  (exposure, tone mapping, sharpening), and `pick` when something was clicked. In *Path traced* mode, other passes stand between
+  `primary` and `upscale`: `light_grid`, `caustics`, `photons`, `shadows`, `reuse`, `paths`, the histories and filters, and `resolve`.
+  Both modes can have `sky`, `haze_grid`, `haze`, `blur`, `meter` and `glow`. `capture_*` belong to Capture. `Renderer` owns the list and the images,
+  `GpuScene` the scene on the GPU, `MainLamps` decides which lamps are main lights, `Barriers` decides where a barrier is needed.
 - Variants are made with specialization constants: the same ones for all passes (`shaders/include/common.glsl`), and some for
   each. In the window they are compiled in the background.
 - Images have the size of the output. With a lower scale, only a part of them is used.
 - The random numbers depend on the number of the frame, which never starts again, except with `restartSequence()`.
 - All chunks are in one storage buffer. A ray walks a BVH over the visible volumes, then regions of 8³ chunks, chunks, bricks
-  of 8³ cells, the empty part of a brick beside its voxels, and cells.
+  of 8³ cells, the empty part of a brick beside its voxels, and cells. The BVH is there 8 times, once for each octant that a ray can
+  point to, and empty regions, chunks and bricks know how far the space around them is empty.
 - Where several volumes have a voxel in one cell, the one with the highest priority is seen: the open group, then later
   entries of the Scene panel, then loose voxels, then water.
 - Volumes on the grid are traced in cells of the world, so equal faces have exactly equal distances. Faces at the same
@@ -161,7 +165,7 @@ groups, transforms, water) → `extract` → render.
 
 ### 5.6 Files
 
-A project is a folder, format **4** (0.5.0 and 0.5.1). Formats 1 to 3 are converted when saved, after a copy of the old files
+A project is a folder, format **5** (0.7.0). Formats 1 to 4 are converted when saved, after a copy of the old files
 was put into `backup of version N`. `.vxm` files have their own format, **3**.
 
 ```
@@ -182,7 +186,7 @@ scripts/*.lua                              edited by the user
 | Visible groups | 4096, the nearest | `gpu::kMaxInstances` |
 | Groups in groups | 256 levels | `kMostLevels` |
 | Entries in the Scene panel, with contents of all copies | 200,000 | `SceneTree::kMaxNodes` |
-| Materials, images per project | 4096, 256 | `kMaxMaterials`, `kMaxImages` |
+| Materials, images per project | 4096, 1024, or less if the graphics card cannot have so many | `kMaxMaterials`, `kMaxImages` |
 | One box tool | 16,384 chunks | `kMaxBoxChunks` |
 | Undo | 512 MiB, oldest first | `UndoStack` |
 | Scripts | 100 ms per call, 256 MiB together; 64 MiB for the values of one call and for all waiting messages | `ScriptLimits` |
@@ -190,6 +194,9 @@ scripts/*.lua                              edited by the user
 | Chunks that scripts can fill | 49,152 (3 GiB), with those being changed | `change()` in `api_voxels.cpp` |
 | Particles, shore contacts | 16,384; 256 per water and frame | `kMostParticles`, `kMostContacts` |
 | Water | 2048 × 2048 columns each | `visit(Water)` |
+| Main lights | The sun and 16 lamps | `gpu::kMaxMainLights` |
+| Bricks with voxels that glow and light other things | 60,000; rays that bounce still find the others | `kMostGlow` |
+| Capture | 7680 × 7680 pixels, if the graphics memory is enough | `visit(CaptureSettings)` |
 
 ## 6. Differences from the design documents
 
@@ -268,6 +275,10 @@ V3-7 is easy to miss: which types belong to the definition is decided by their *
 | ID | Design | Program | Reason | Mark |
 |---|---|---|---|---|
 | V4-1 | §7.5: Arm ASR, or FSR 3.1 if it does not work | An upscaler of our own | Neither works on Linux without changes, and what cannot run on lavapipe cannot be tested: tried before anything was built | recorded, [ADR-0052](adr/0052-resolution-and-upscaler.md) |
+| V4-2 | §11.2: ray tracing hardware as a switch | Not built | Measured: it could save 10 to 20 % with 500 groups. A better tree helps every card | recorded, [ADR-0054](adr/0054-ray-tracing-hardware.md) |
+| V4-3 | §6.4: photons for water in Capture | The map of the real-time mode | It has no grain already | recorded, [ADR-0055](adr/0055-caustics.md) |
+| V4-4 | §15: a version for each step | 0.6.0 is step 0, 0.7.0 all others | They share one new project format | recorded |
+| V4-5 | Many smaller ones | The table in the [notes](v4-notes.md) | | recorded |
 
 ### 6.6 Not differences: what a later document replaced
 
@@ -302,7 +313,7 @@ design:
 
 ## 8. Not built, and not verified
 
-**Not built, as the designs say:** refraction, frosted glass, path tracing, denoising, visible light beams, sound, animation,
+**Not built, as the designs say:** clouds, a calculated moon, shaders of the user, video export, sound, animation,
 network, falling and tumbling objects, menus in games, games without the editor, tools written as scripts, languages other than
 Lua, turning, mirroring and scaling groups in the editor, resampling, export, several scenes in the interface (the format
 allows them), Windows (only an unused CMake preset).
@@ -312,6 +323,7 @@ allows them), Windows (only an unused CMake preset).
 | What | State |
 |---|---|
 | Speed of 0.5.1 and 0.5.2 on the RTX 4080 | Not measured. On the software renderer, 0.5.1 is not slower than 0.5.0, and 0.5.2 needs 14 to 49 % less time for views across the sea |
+| Everything of 0.6.0 and 0.7.0 on a real GPU: speed, memory, how it looks in motion | Never tried. All numbers and tests are from lavapipe. The guide values of v4 (60 and 30 fps) are estimates |
 | Speed with reflections on a real GPU | Never recorded |
 | Any GPU other than the RTX 4080 laptop and lavapipe | No results, also none for AMD and Intel |
 | Ubuntu on a real computer | Only in CI containers |
@@ -332,10 +344,10 @@ allows them), Windows (only an unused CMake preset).
 
 **Open, for the owner to decide**
 
-1. Whether and when 0.5.2 goes to `main`.
+1. Whether and when 0.7.0 goes to `main`.
 2. **Thin floors:** a chunk that is not all one material takes 64 KiB, however little is in it. 2048 × 2048 × 1 voxels take
    256 MiB, both in RAM and on the GPU. This was reported by the owner and left alone in 0.5.1, because it needs another way
-   to store voxels. A candidate for 0.6.0. Until then, a floor 32 voxels thick with its top at a multiple of 32 takes almost
+   to store voxels. A candidate for a later version. Until then, a floor 32 voxels thick with its top at a multiple of 32 takes almost
    nothing.
 3. The name of the project (design.md O1).
 
@@ -349,6 +361,7 @@ allows them), Windows (only an unused CMake preset).
 - Water fills everything hollow below its level. Groups that move or are made during play have no shore.
 - Characters are upright boxes, also on ground that tilts.
 - Particles change from their first colour to their last, but do not glow and are never transparent.
+- In real time, glass behind glass mirrors only the sky, and beams are not seen in mirrors or through glass.
 - After a group was moved, ungrouping it can shift the images on it (v3 §6.2 accepts this).
 
 ## 10. Working on it
@@ -368,7 +381,7 @@ ctest --preset dev
 ```
 
 The `dev` preset treats warnings as errors and runs with synchronization validation: any validation message is a bug. One test
-alone: `./build/dev/tests/vx_tests <prefix of its name>`. There are 273 tests, which `ctest` runs in 27 groups. CI runs them on every push that changes more
+alone: `./build/dev/tests/vx_tests <prefix of its name>`. There are 338 tests, which `ctest` runs in 34 groups. CI runs them on every push that changes more
 than documentation: Ubuntu 24.04 with GCC and Clang, Fedora 45 with GCC in dev and release, all on lavapipe.
 
 **Keep these true**
@@ -394,7 +407,8 @@ than documentation: Ubuntu 24.04 with GCC and Clang, Fedora 45 with GCC in dev a
 - A new component: a struct in `components.h`, `visit()` and `componentName()` in `reflect.h`, an entry at the **end** of
   `AnyComponent` (see V3-7).
 - The shader compiler copies all of the ray walk into every place that traces a ray. A small addition to `dda.glsl` can make
-  compiling much slower. The CI test `gpu_assisted` shows it first: its limit is 300 s, and it takes about 110 s now on 4 cores.
+  compiling much slower. The CI test `gpu_assisted` shows it first: its limit is 300 s, and it takes about 80 s now on 4 cores. A function that
+  is long and used in several places, such as the sky, should be called in one place only.
 - Two values from one random generator as arguments of one call: GCC and Clang take them in different order.
 - Reading a field of a buffer inside of a loop that also traces rays crashed the program on lavapipe (LLVM 20). Read it before
   the loop, as `lightCount` in `integrator.glsl`.
