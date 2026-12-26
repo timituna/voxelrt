@@ -122,7 +122,9 @@ void extractWater(const World& world, const ViewOptions& options, SceneView& vie
         const WaterSurface* const surface = world.registry().try_get<WaterSurface>(world.find(id));
         if (!surface || surface->highest == 0 || view.waters.size() == kMost) continue;
         const MaterialNumber number = world.materialNumber(surface->water.material);
-        view.waters.push_back({id, surface, number, options.openGroup.isNull() ? 0u : gpu::kDimmed});
+        const WaterMotion* const motion = world.registry().try_get<WaterMotion>(world.find(id));
+        const glm::vec3 ripples(surface->water.rippleStrength, surface->water.rippleSize, motion ? motion->ripples : 0.0);
+        view.waters.push_back({id, surface, number, options.openGroup.isNull() ? 0u : gpu::kDimmed, ripples});
         const glm::ivec3 cell(glm::floor(glm::clamp(camera, -1e6f, 1e6f)));
         const gpu::Material& look = view.materials[number];
         if (look.transmission > 0.0f && look.metallic < 1.0f && surface->has({cell.x, cell.z}) && cell.y >= surface->corner.y && cell.y < surface->top({cell.x, cell.z}))

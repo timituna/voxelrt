@@ -298,6 +298,9 @@ On water. Every setting can change while the scene runs, for example to begin a 
 | `wave4_length` | number | 32 | likewise; 2 to 10000 |
 | `wave4_speed` | number | 8 | likewise; 0 to 1000 |
 | `wave4_direction` | number | 0 | likewise; -360 to 360 degrees |
+| `ripple_strength` | number | 0 | of small waves that only bend and mirror light; 0: there are none; 0 to 1 |
+| `ripple_size` | number | 16 | from one of the largest to the next, in voxels; 4 to 64 |
+| `ripple_speed` | number | 1 | 1: as fast as real water; 0 to 10 |
 
 ### object.particles
 
@@ -538,6 +541,7 @@ The settings of the Graphics tab. Changes are gone when play stops.
 | `max_lights` | number | 8 | How many point lights and spotlights are used: first those that are marked as important, then the ones nearest to the camera. Each one costs a ray per pixel.; 1 to 64 |
 | `light_samples` | number | 1 | How many of the other lights are chosen for each pixel. More means less grain.; 1 to 8 |
 | `bounces` | number | 0 | How often light goes on from one surface to the next. 0: light from the sky is only guessed. Each bounce costs about two rays per pixel.; 0 to 8 |
+| `guess_bounces` | true/false | true | Adds a little light in place of the bounces that are not followed. Off: closed rooms are darker. |
 | `glow_lights` | true/false | false | Voxels that glow light their surroundings, if their material says so. |
 | `ambient_occlusion` | true/false | true | Corners and narrow places get less light from the sky. One ray per pixel. |
 | `ao_distance` | number | 48 | How far away something can still darken a place, in voxels.; 1 to 512 |
@@ -554,6 +558,8 @@ The settings of the Graphics tab. Changes are gone when play stops.
 | `ripples` | true/false | false | Small waves on the surface of water. |
 | `glass_ways` | text | "one" | One: each pixel shows either what is reflected or what is behind the glass, in turns, and the filter joins them. Both: slower, with less grain.; "one", "both" |
 | `water_shadows` | text | "none" | Shadows of highlights on the surface of glass and water. Light that falls through them has shadows in any case.; "none", "one light", "all lights" |
+| `caustics` | true/false | false | Ripples gather the light of the sun and of main lamps into bright patterns on what is under water. |
+| `caustic_size` | number | 256 | How sharp these patterns can be.; 128, 256 or 512 |
 | `max_transparent_surfaces` | number | 8 | How many transparent surfaces a ray passes through. Behind that, glass is drawn as opaque.; 1 to 32 |
 | `reflections` | true/false | false | Surfaces show what is around them. Without it, they reflect only the colour of the sky. |
 | `blurry_reflections` | true/false | false | Rough surfaces reflect in many directions. It looks grainy while something moves. |

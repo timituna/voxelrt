@@ -52,6 +52,7 @@ struct WaterView { // the water of one entity
     const WaterSurface* surface = nullptr; // valid until the World changes
     MaterialNumber material = kDefaultNumber;
     uint32_t flags = 0; // gpu::kDimmed
+    glm::vec3 ripples{0.0f}; // strength, size, time
 };
 
 struct ViewOptions {

@@ -64,6 +64,7 @@ public:
     uint32_t mainLamps() const { return mainLampCount_; } // that have a part in the main lights: the first ones in the list
     uint32_t directLamps() const { return directLamps_; } // that come after them and get a ray each
     uint32_t entryCount() const { return static_cast<uint32_t>(entries_.contents.size()); } // of all other lights
+    uint32_t causticWaters() const { return causticWaters_; } // that have maps of caustics
     const MainLamps& lamps() const { return lamps_; }
 
     const std::string& problem() const { return problem_; } // non-empty: why something is not shown
@@ -137,7 +138,7 @@ private:
     void release(const Entry& entry);
     bool updateChunks(const SceneView& view); // true if the chunk tables have to change
     void updateTables(const SceneView& view, bool chunksChanged);
-    void updateInstances(const SceneView& view, gpu::Scene& scene);
+    void updateInstances(const SceneView& view, uint32_t causticSize, gpu::Scene& scene);
     void updateTextures(const SceneView& view);
     void updateGlow(const SceneView& view, const LightOptions& options);
     void updateLights(const SceneView& view, const LightOptions& options, gpu::Scene& scene);
@@ -175,7 +176,8 @@ private:
     gpu::Buffer frames_; // one gpu::Frame for each frame in flight
     VkDeviceSize frameStride_ = 0;
     gpu::Buffer water_;
-    gpu::Buffer lightGrid_; // written by a pass
+    gpu::Buffer lightGrid_, caustics_; // written by passes
+    uint32_t causticWaters_ = 0;
     std::vector<uint32_t> waterWords_;     // what is in it, see gpu::kWater
     std::vector<WaterPlace> waterPlaces_;  // of each one in SceneView::waters
     std::vector<uint64_t> waterRevisions_; // likewise

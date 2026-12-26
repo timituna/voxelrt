@@ -135,6 +135,10 @@ struct Water { // of an entity of the scene itself: a sea or a pool, blocky but 
     uint32_t width = 256, length = 256, depth = 32; // along x, along z, and down. Its position is the middle of its surface
     Uuid material; // null, or one that is gone: the Default material
     std::array<Wave, kWaves> waves{{{3.0f, 90.0f, 14.0f, 0.349066f}, {2.0f, 47.0f, 10.0f, 1.134464f}, {1.0f, 23.0f, 7.0f, 5.759587f}, {}}};
+    // Smaller than a voxel: they only change how light is bent and mirrored.
+    float rippleStrength = 0.0f; // 0: none, as in projects from before version 5
+    float rippleSize = 16.0f;    // from one of the largest to the next, in voxels
+    float rippleSpeed = 1.0f;
     bool operator==(const Water&) const = default;
 };
 

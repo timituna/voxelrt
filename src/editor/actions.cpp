@@ -840,11 +840,11 @@ Plan createMaterial(const World& world, const std::string& name, const MaterialA
 
 Plan newWater(const World& world) {
     const char* const kName = "Water";
-    Water water;
+    Water water{.rippleStrength = 0.3f};
     Plan plan;
     water.material = world.materialNamed(kName);
     if (water.material.isNull()) {
-        plan = createMaterial(world, kName, {.albedo = {0.08f, 0.36f, 0.42f}, .roughness = 0.1f, .transmission = 0.85f, .tintDistance = 24.0f});
+        plan = createMaterial(world, kName, {.albedo = {0.08f, 0.36f, 0.42f}, .roughness = 0.1f, .transmission = 0.85f, .tintDistance = 24.0f, .bending = 1.33f});
         if (!plan.problem.empty()) return plan;
         water.material = std::get<CreateMaterial>(plan.commands[0]).id;
     }

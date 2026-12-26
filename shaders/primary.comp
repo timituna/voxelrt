@@ -60,7 +60,8 @@ void main() {
             Surface none;
             none.f0 = none.diffuse = none.emission = vec3(0.0);
             none.alpha = 0.0;
-            passSurface(path, throughput, hit, hit.normal, none, 1.0, true, vec3(SPLITS_GLASS ? 0.999999 : nextSample2D().x, 0.0, 0.0));
+            const vec3 facing = facingOf(hit, path.ray.dir, frame.camera.maxDistance - path.distance + hit.t, none);
+            passSurface(path, throughput, hit, facing, none, 1.0, true, vec3(SPLITS_GLASS ? 0.999999 : nextSample2D().x, 0.0, 0.0));
             seen.x |= kMirrored;
             continue;
         }
@@ -79,8 +80,10 @@ void main() {
         surface.diffuse *= 1.0 - transmission; // what passes through a transparent surface does not light it
         radiance += throughput * surface.emission;
         bool isSeen = transmission == 0.0;
+        Hit shaded = hit;
+        if (FOLLOWS_PATHS && !isSeen) shaded.normal = facingOf(hit, path.ray.dir, travelled, surface);
         if (FOLLOWS_PATHS && SPLITS_GLASS && !isSeen) {
-            const vec3 fresnel = fresnelSchlick(bentF0(surface.f0, hit), max(dot(hit.normal, v), 0.0));
+            const vec3 fresnel = fresnelSchlick(bentF0(surface.f0, hit), max(dot(shaded.normal, v), 0.0));
             surface.diffuse *= 1.0 - fresnel;
             if ((seen.x & (kHasFront | kMirrored)) == 0u) {
                 seen.x |= kHasFront;
@@ -93,24 +96,24 @@ void main() {
                     break;
                 }
             } else {   // no ray for the second one: it mirrors the sky
-                radiance += throughput * sunAndLights(hit, surface, v, throughput, SURFACE_SHADOWS);
-                radiance += throughput * scene.ambient * (surface.diffuse * skyGradient(hit.normal) + (1.0 - surface.alpha) * fresnel * skyGradient(reflect(path.ray.dir, hit.normal)));
+                radiance += throughput * sunAndLights(shaded, surface, v, throughput, SURFACE_SHADOWS);
+                radiance += throughput * scene.ambient * (surface.diffuse * skyGradient(hit.normal) + (1.0 - surface.alpha) * fresnel * skyGradient(reflect(path.ray.dir, shaded.normal)));
             }
             throughput *= transmission * (1.0 - fresnel);
-            goThrough(path, hit, hit.normal, nextSample2D());
+            goThrough(path, hit, shaded.normal, nextSample2D());
             if (bends(hit.material)) seen.x |= kMirrored;
             continue;
         }
         if (FOLLOWS_PATHS && !isSeen) {
             Surface mirror = surface;
             mirror.diffuse = vec3(0.0);
-            radiance += throughput * sunAndLights(hit, mirror, v, throughput, SURFACE_SHADOWS);
+            radiance += throughput * sunAndLights(shaded, mirror, v, throughput, SURFACE_SHADOWS);
             if ((seen.x & (kHasFront | kMirrored)) == 0u) {
                 seen.x |= kHasFront;
                 front = uvec4(floatBitsToUint(travelled), hit.instance | (faceOf(hit.localNormal) << 12), packPlane(hit), packMaterial(hit));
                 if (WATER && (flags & kWater) != 0u) unsteady = 0.5;
             }
-            const uint way = passSurface(path, throughput, hit, hit.normal, surface, transmission, REFLECTIONS, vec3(nextSample2D().x, nextSample2D()));
+            const uint way = passSurface(path, throughput, hit, shaded.normal, surface, transmission, REFLECTIONS, vec3(nextSample2D().x, nextSample2D()));
             if (way == kReflected) isMirrored = true;
             if (way == kReflected || bends(hit.material)) seen.x |= kMirrored;
             if (way != kScattered) continue;

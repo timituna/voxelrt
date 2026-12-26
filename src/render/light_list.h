@@ -17,6 +17,7 @@ struct LightOptions {          // what the settings say about lights
     uint32_t directLamps = 8;  // so many lamps after them get a ray each
     bool choosesAtRandom = false; // from the list, with the lamps after the direct ones
     bool usesGlow = false;     // the list has what glows
+    uint32_t causticSize = 0;  // of the maps of caustics; 0: there are none
     float seconds = 1.0f / 60.0f; // since the last frame
     bool operator==(const LightOptions&) const = default;
 };

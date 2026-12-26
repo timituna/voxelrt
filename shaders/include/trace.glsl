@@ -9,6 +9,7 @@
 #include "brdf.glsl"
 #include "images.glsl"
 #include "transparency.glsl"
+#include "caustics.glsl"
 #include "integrator.glsl"
 #include "choose_light.glsl"
 #include "camera.glsl"

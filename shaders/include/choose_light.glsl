@@ -116,8 +116,8 @@ ivec3 gridBase() {
 }
 
 // Chooses among all lights that are no main lights, and among these, too, if `withMain`. False: there is none that matters.
-// `diffuseShare`, `specularShare`: how likely a ray that bounces next takes the one or the other kind of reflection.
-bool chooseLight(vec3 origin, vec3 normal, vec3 v, Surface surface, bool withMain, float diffuseShare, float specularShare, out LightRay ray) {
+// `medium`: what the place is in. `diffuseShare`, `specularShare`: how likely a ray that bounces next takes the one or the other kind of reflection.
+bool chooseLight(vec3 origin, uint medium, vec3 normal, vec3 v, Surface surface, bool withMain, float diffuseShare, float specularShare, out LightRay ray) {
     const float random = nextSample2D().x;
     float u = random, total = 0.0, best = 0.0;
     uint chosen = kNone;           // of lightEntries, or a main light with this added:
@@ -174,6 +174,7 @@ bool chooseLight(vec3 origin, vec3 normal, vec3 v, Surface surface, bool withMai
         const uint i = (chosen & kMain) != 0u ? chosen & 0xFFFFu : lightEntries[chosen].light + 1u;
         light = lightFrom(i, origin, ray.direction, ray.distance);
         if (i > 0u) light *= (chosen & kMain) != 0u ? lights[i - 1u].exact : 1.0 - lights[i - 1u].exact;
+        if ((chosen & kMain) != 0u) light *= focusOf(i, medium, origin, ray.direction);
     } else {
         if (!sampleGlow(lightEntries[chosen], origin, ray.direction, ray.distance, light)) return false;
         glow = glowPdf(ray.distance);

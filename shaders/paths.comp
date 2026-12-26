@@ -27,7 +27,9 @@ void main() {
 
     const uvec4 seen = imageLoad(surfaceImage, pixel);
     const vec4 position = imageLoad(positionImage, pixel);
-    if (FRONT ? (seen.x & kHasFront) == 0u || ((frame.options & kOneWay) != 0u && ((uint(pixel.x + pixel.y) + step_.sampleIndex) & 1u) != 0u) : (seen.x & kSeen) == 0u) {
+    // Far under water, nothing arrives any more.
+    const bool isDark = !FRONT && largest(imageLoad(throughputImage, pixel).rgb) * frame.exposure < frame.unseen;
+    if (FRONT ? (seen.x & kHasFront) == 0u || ((frame.options & kOneWay) != 0u && ((uint(pixel.x + pixel.y) + step_.sampleIndex) & 1u) != 0u) : (seen.x & kSeen) == 0u || isDark) {
         imageStore(diffuseImage, pixel, vec4(vec3(0.0), FRONT ? -1.0 : 0.0));
         if (!FRONT) imageStore(specularImage, pixel, vec4(0.0));
         return;
@@ -123,7 +125,7 @@ void main() {
                     isUseful = largest(ray.diffuse) + largest(ray.specular) > 0.0;
                     if (isUseful && frame.shadows == kShadowsSoft) softenShadow(lamp, hit.rayOrigin, ray.direction, ray.distance);
                 } else if (scene.entryCount > 0u || !isFirst || FRONT) {
-                    isUseful = chooseLight(hit.rayOrigin, hit.normal, v, surface, !isFirst || FRONT, canGoOn ? diffuseShare : 0.0, canGoOn ? specularShare : 0.0, ray);
+                    isUseful = chooseLight(hit.rayOrigin, hit.medium, hit.normal, v, surface, !isFirst || FRONT, canGoOn ? diffuseShare : 0.0, canGoOn ? specularShare : 0.0, ray);
                     if (isFirst) {
                         const float count = float(frame.lightSamples * (FRONT ? paths : 1u));   // each path asks again
                         ray.diffuse /= count;
@@ -260,7 +262,8 @@ void main() {
             Surface none;
             none.f0 = none.diffuse = none.emission = vec3(0.0);
             none.alpha = 0.0;
-            passSurface(path, light, next, next.normal, none, 1.0, true, vec3(nextSample2D().x, 0.0, 0.0));
+            const vec3 facing = facingOf(next, path.ray.dir, start.t + travelled, none);
+            passSurface(path, light, next, facing, none, 1.0, true, vec3(nextSample2D().x, 0.0, 0.0));
             if (transparent++ < 2u * frame.maxTransparentSurfaces) continue;
             isLost = true;
         }
@@ -289,17 +292,18 @@ void main() {
         }
         if (transmission > 0.0) {
             ++transparent;
+            const vec3 facing = facingOf(next, path.ray.dir, start.t + travelled, reached);
             LightRay highlight;
             bool hasHighlight = false;
             if (showsMirrored > 0.0 && frame.shadows != kShadowsOff) {
                 Surface shiny = reached;
                 shiny.diffuse = vec3(0.0);
                 shiny.f0 = bentF0(reached.f0, next);
-                hasHighlight = chooseLight(next.rayOrigin, next.normal, -path.ray.dir, shiny, true, 0.0, 1.0, highlight);
+                hasHighlight = chooseLight(next.rayOrigin, next.medium, facing, -path.ray.dir, shiny, true, 0.0, 1.0, highlight);
                 highlight.specular *= showsMirrored * throughput * light;
                 hasHighlight = hasHighlight && largest(highlight.specular) * frame.exposure > 1e-3;
             }
-            const uint way = passSurface(path, light, next, next.normal, reached, transmission, REFLECTIONS, vec3(nextSample2D().x, nextSample2D()));
+            const uint way = passSurface(path, light, next, facing, reached, transmission, REFLECTIONS, vec3(nextSample2D().x, nextSample2D()));
             if (way != kScattered) {
                 if (hasHighlight) {
                     waiting = path;

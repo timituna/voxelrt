@@ -24,6 +24,7 @@ Renderer::Renderer(gpu::Context& context, const RendererDesc& desc)
       combine_(context, scene_.setLayout(), desc.shaderDir, "combine",
                {As::Read, As::Read, As::Read, As::Read, As::Read, As::Write, As::Write}, false),
       grid_(context, scene_.setLayout(), desc.shaderDir, "light grid", {}, false, "light_grid"),
+      caustics_(context, scene_.setLayout(), desc.shaderDir, "caustics", {}, true),
       shadows_(context, scene_.setLayout(), desc.shaderDir, "shadows", {As::Read, As::Read, As::Read, As::BufferWrite}, true),
       reuse_(context, scene_.setLayout(), desc.shaderDir, "history", {As::Read, As::Read, As::Read, As::Read, As::Read, As::Write, As::Write}, false, "reuse"),
       paths_(context, scene_.setLayout(), desc.shaderDir, "paths", {As::Read, As::Read, As::Read, As::Write, As::Write, As::Read, As::Read}, true),
@@ -66,6 +67,7 @@ Renderer::Plan Renderer::planFor(const RenderSettings& s, bool followsPaths) con
     plan.pick = with({Transparency, Water});
     if (plan.followsPaths) {
         plan.grid = with({});
+        if (scene_.causticWaters() > 0) plan.caustics = with({Transparency, Water});
         plan.shadows = with({Transparency, Water, Particles});
         plan.paths = with({Transparency, Water, Particles, Reflections, BlurryReflections}, {s.bounces > 0, s.ambientOcclusion, false});
         const bool filtersLight = s.filterLight, filtersMirrored = s.filterReflections && plan.paths[std::size_t(BlurryReflections)] != 0;
@@ -102,7 +104,7 @@ Renderer::Plan Renderer::planFor(const RenderSettings& s, bool followsPaths) con
 }
 
 std::vector<ComputePass*> Renderer::passes() {
-    return {&pick_, &primary_, &light_, &reflect_, &filter_, &combine_, &grid_, &shadows_, &reuse_, &paths_, &frontPaths_, &lightHistory_, &frontHistory_, &lightFilter_, &frontFilter_, &shadowHistory_, &shadowFilter_, &resolve_, &upscale_, &finish_, &captureAdd_, &captureShow_, &captureSave_};
+    return {&pick_, &primary_, &light_, &reflect_, &filter_, &combine_, &grid_, &caustics_, &shadows_, &reuse_, &paths_, &frontPaths_, &lightHistory_, &frontHistory_, &lightFilter_, &frontFilter_, &shadowHistory_, &shadowFilter_, &resolve_, &upscale_, &finish_, &captureAdd_, &captureShow_, &captureSave_};
 }
 
 bool Renderer::request(const Plan& plan) {
@@ -119,6 +121,7 @@ bool Renderer::request(const Plan& plan) {
         ask(filter_, plan.filter);
         ask(combine_, plan.combine);
         ask(grid_, plan.grid);
+        ask(caustics_, plan.caustics);
         ask(shadows_, plan.shadows);
         ask(reuse_, plan.reuse);
         ask(paths_, plan.paths);
@@ -235,6 +238,7 @@ LightOptions Renderer::lightOptions(const RenderSettings& s, bool followsPaths, 
     options.choosesAtRandom = s.otherLights == OtherLights::Random;
     options.directLamps = options.choosesAtRandom ? 0 : s.maxLights - std::min(s.maxLights, s.mainLamps);
     options.usesGlow = s.glowLights;
+    options.causticSize = s.caustics && s.ripples && s.bending ? s.causticSize : 0;
     return options;
 }
 
@@ -292,6 +296,7 @@ void Renderer::prepare(const SceneView& view) {
 void Renderer::prepareScene(const SceneView& view) {
     const LightOptions lights = lightOptions(settings_, settings_.usesPaths(), view.seconds);
     hasChanged_ |= scene_.prepare(view, lights);
+    causticsAreOld_ |= hasChanged_;
 
     const Plan plan = planFor(wanted_, wanted_.usesPaths());
     if (isReady_ && wanted_ == settings_ && plan == plan_) {
@@ -309,7 +314,7 @@ void Renderer::prepareScene(const SceneView& view) {
         forgetHistory_ = true;
     }
     settings_ = wanted_;
-    hasChanged_ = true;
+    hasChanged_ = causticsAreOld_ = true;
     LightOptions wantedLights = lightOptions(settings_, settings_.usesPaths(), view.seconds);
     if (wantedLights != lights) {   // its lists were made for the old settings
         wantedLights.seconds = 0.0f;
@@ -351,6 +356,7 @@ gpu::Frame Renderer::frameFor(const SceneView& view, uint32_t frameSlot, const R
     frame.bounces = s.bounces;
     frame.brightestDot = s.limitDots ? kBrightestDot : 1e20f;
     frame.restOfBounces = s.guessBounces ? kRestOfBounces : 0.0f;
+    frame.causticSize = followsPaths && scene_.causticWaters() > 0 ? s.causticSize : 0;
     frame.historyFrames = s.historyFrames;
     frame.extraPaths = s.historyFrames > 0 ? s.extraPaths : 0;
     return frame;
@@ -372,6 +378,19 @@ void Renderer::recordPaths(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTime
         run(cmd, grid_, plan.grid, {}, {512, kSlots / 512});
         gpu::memoryBarrier(cmd, kComputeWrite, {kComputeWrite.stage, VK_ACCESS_2_SHADER_STORAGE_READ_BIT});
         timer.endPass(cmd, frameSlot, grid_.name());
+    }
+    if (!plan.caustics.empty() && std::exchange(causticsAreOld_, false)) {
+        const uint32_t points = 2 * settings.causticSize; // see caustics.comp
+        const auto step = [&](uint32_t pass, glm::uvec2 area) {
+            gpu::memoryBarrier(cmd, {kComputeWrite.stage, kComputeWrite.access | VK_ACCESS_2_SHADER_STORAGE_READ_BIT}, {kComputeWrite.stage, kComputeWrite.access | VK_ACCESS_2_SHADER_STORAGE_READ_BIT});
+            step_.pass = pass;
+            for (step_.groupIndex = 0; step_.groupIndex < 2 * scene_.causticWaters(); ++step_.groupIndex) run(cmd, caustics_, plan.caustics, {}, area);
+        };
+        step(0, {settings.causticSize, settings.causticSize * gpu::kCausticMaps});
+        step(1, {points, points});
+        gpu::memoryBarrier(cmd, kComputeWrite, {kComputeWrite.stage, VK_ACCESS_2_SHADER_STORAGE_READ_BIT});
+        step_.pass = step_.groupIndex = 0;
+        timer.endPass(cmd, frameSlot, caustics_.name());
     }
     run(cmd, shadows_, plan.shadows, {{i.throughput, As::Read}, {i.position, As::Read}, {i.surface, As::Read}, {i.shadows[Images::kTraced], As::BufferWrite}}, size);
     timer.endPass(cmd, frameSlot, shadows_.name());

@@ -17,6 +17,7 @@ using WavePhases = std::array<double, kWaves>; // how far each wave has gone, in
 
 struct WaterMotion { // derived: of water that is not still. Kept as angles, so that a change of speed does not make it jump
     WavePhases phases{};
+    double ripples = 0.0; // how far they are, in seconds at their normal speed
 };
 
 struct WaterSurface { // derived: a column of water for each place, from the bottom up

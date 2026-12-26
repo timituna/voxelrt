@@ -144,6 +144,16 @@ void drawWater(const PanelContext& c, Water& water, FieldEditor& fields) {
         visit(water.waves[i], fields);
         ImGui::PopID();
     }
+    static const std::map<std::string, std::string, std::less<>> kRippleHelp{
+        {"strength", "How steep they are. They bend and mirror light, and the surface stays blocky. Only seen with \"Ripples\" in the graphics settings"},
+        {"size", "From one of the largest to the next, in voxels"}, {"speed", "1: as fast as real water"}};
+    fields.help = &kRippleHelp;
+    ImGui::PushID("ripples");
+    ImGui::SeparatorText("Ripples");
+    fields("strength", water.rippleStrength, Range{0.0f, 1.0f});
+    fields("size", water.rippleSize, Range{4.0f, 64.0f});
+    fields("speed", water.rippleSpeed, Range{0.0f, 10.0f});
+    ImGui::PopID();
     fields.help = nullptr;
     if (c.isPlaying()) return;
     ImGui::Separator();

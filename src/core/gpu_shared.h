@@ -63,7 +63,8 @@ struct Scene {                         // uniform buffer, 96 B. What belongs to 
     uint dimSky;       uint  hides;    // while a group is open, everything outside of it is dimmed. hides: something
                                        // has kNotForCamera
     uint cameraMedium; uint particleNodes;     // what the camera is in: the material of water, or kNone
-    uint entryCount;   float sunSize;   uint _r2;       uint _r3; // of lightEntries; half of the angle of the sun
+    uint entryCount;   float sunSize;   uint firstWater; uint waterCount; // of lightEntries; half of the angle of the sun; which
+                                       // of the instances are water
 };
 
 // What a chunk that is not all one material has in it, so that a ray can cross the empty parts in few steps.
@@ -95,7 +96,9 @@ VX_CONST uint kMayBeCovered   = 32u;   // something transparent with a higher pr
 // seen then.
 struct VolumeInstance {                // 252 B
     mat4  localFromWorld; mat4 worldFromLocal;
-    vec4  previous[3];                          // the rows of worldFromLocal in the last frame
+    vec4  previous[3];                          // the rows of worldFromLocal in the last frame. Of water: its ripples,
+                                                // the strength, size and time, see ripples.glsl, and
+                                                // the height of its calm surface and the place of its caustics, or -1
     ivec3 regionMin;      uint directory;       // where it begins; it covers regionDims regions from this one on
     uvec3 regionDims;     uint priority;
     ivec3 boxLo;          uint flags;           // all of its voxels are in [boxLo, boxHi), in its own cells
@@ -119,6 +122,11 @@ struct PickResult {                    // what the ray through the cursor pixel 
 };
 
 VX_CONST uint kBlueNoiseSize  = 64u;   // edge of the pattern of blue_noise.h
+
+VX_CONST uint kRippleTile     = 64u;   // voxels after which the ripples of water repeat, see ripples.glsl
+VX_CONST float kRipplePeriod  = 256.0f; // and seconds
+VX_CONST uint kCausticMaps    = 6u;    // depths, see caustics.glsl
+VX_CONST uint kCausticWaters  = 4u;    // so many waters can have caustics at once
 
 // Around the camera, each region has some of the lights, those that matter there more often (ADR-0049).
 VX_CONST uint kGridCell       = 32u;   // edge of a region, in voxels
@@ -152,6 +160,7 @@ struct Frame {                         // uniform buffer, one per frame in fligh
     uint  lightSamples; uint bounces;           // rays to other lights, chosen at random
     float brightestDot; float restOfBounces;    // light of a path beyond the first is cut off there; what the bounces after the
     uint  historyFrames; uint extraPaths;       // last one are taken to add, as a part of the light of the last one
+    uint  causticSize; uint _r0;                // edge of the maps of caustics.glsl; 0: there are none
 };
 VX_CONST uint kUseColourImages = 1u;
 VX_CONST uint kBendLight      = 2u;

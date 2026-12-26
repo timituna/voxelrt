@@ -25,6 +25,7 @@ Front frontAt(ivec2 pixel, uvec4 stored) {
     front.surface = surfaceOf(seenMaterial(front.hit, ray.dir, distance));
     front.transmission = transmissionOf(materialOf(front.hit));
     front.surface.f0 = bentF0(front.surface.f0, front.hit);
+    front.hit.normal = facingOf(front.hit, ray.dir, distance, front.surface);
     front.surface.diffuse *= (1.0 - front.transmission) * (1.0 - fresnelSchlick(front.surface.f0, max(dot(front.hit.normal, -ray.dir), 0.0)));
     front.throughput = scene.cameraMedium != kAir ? tint(scene.cameraMedium, distance) : vec3(1.0);
     return front;

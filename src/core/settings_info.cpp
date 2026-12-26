@@ -45,6 +45,8 @@ constexpr SettingInfo kInfos[]{
     {"ripples", "Glass and water", "Ripples", "Small waves on the surface of water."},
     {"glassWays", "Glass and water", "Ways per pixel", "One: each pixel shows either what is reflected or what is behind the glass, in turns, and the filter joins them. Both: slower, with less grain."},
     {"waterShadows", "Glass and water", "Surface shadows", "Shadows of highlights on the surface of glass and water. Light that falls through them has shadows in any case.", "first surfaces", true},
+    {"caustics", "Glass and water", "Caustics", "Ripples gather the light of the sun and of main lamps into bright patterns on what is under water.", "caustics", true},
+    {"causticSize", "Glass and water", "Caustics detail", "How sharp these patterns can be.", "caustics"},
     {"maxTransparentSurfaces", "Glass and water", "Surfaces per ray", "How many transparent surfaces a ray passes through. Behind that, glass is drawn as opaque.", "first surfaces"},
     {"reflections", "Reflections", "Reflections", "Surfaces show what is around them. Without it, they reflect only the colour of the sky.", "reflections", true},
     {"blurryReflections", "Reflections", "Blurry", "Rough surfaces reflect in many directions. It looks grainy while something moves.", "reflections", true},
@@ -133,8 +135,10 @@ std::string whyUnused(const RenderSettings& s, std::string_view field) {
     if (isOneOf({"ambientOcclusion", "aoDistance", "aoStrength"}) && s.bounces > 0) return "Bounced light does this already.";
     if (field == "filterLight" && !s.ambientOcclusion && !usesPaths) return "There is nothing to smooth without \"Ambient occlusion\".";
     if (field == "filterStrength" && (!s.filterLight || (!s.ambientOcclusion && !usesPaths))) return "Needs \"Filter light\".";
-    if (isOneOf({"filterReflections", "filterShadows", "historyFrames", "extraPaths", "limitDots", "lightSamples", "glassWays", "bending", "frosting", "ripples"}) && !usesPaths)
+    if (isOneOf({"filterReflections", "filterShadows", "historyFrames", "extraPaths", "limitDots", "lightSamples", "glassWays", "bending", "frosting", "ripples", "caustics"}) && !usesPaths)
         return "Needs \"Bounces\", \"Glowing voxels\" or lights that are chosen at random.";
+    if (field == "caustics" && (!s.bending || !s.ripples)) return "Needs \"Bending\" and \"Ripples\".";
+    if (field == "causticSize" && !s.caustics) return "Needs \"Caustics\".";
     if (field == "guessBounces" && s.bounces == 0) return "Needs \"Bounces\".";
     if (field == "lightSamples" && s.otherLights == OtherLights::All) return "Needs \"Other lights\" to be chosen at random.";
     if (field == "maxLights" && s.otherLights == OtherLights::Random) return "All lights are used.";

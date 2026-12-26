@@ -3,6 +3,8 @@
 #ifndef VX_TRANSPARENCY_GLSL
 #define VX_TRANSPARENCY_GLSL
 
+#include "ripples.glsl"
+
 struct Path {
     Ray ray;
     uint medium;       // kAir, or the material that the ray is in
@@ -95,6 +97,15 @@ float reflectedPart(float cosine, float eta) {
     const float t = sqrt(beyond);
     const float a = (eta * cosine - t) / (eta * cosine + t), b = (cosine - eta * t) / (cosine + eta * t);
     return 0.5 * (a * a + b * b);
+}
+
+// Which way the surface of a transparent material faces for light. `distance`: how far away it is on the way to the camera.
+// Ripples that are too small to be seen make it rougher.
+vec3 facingOf(Hit hit, vec3 dir, float distance, inout Surface surface) {
+    float unseen;
+    const vec3 normal = rippledNormal(hit.material == kAir ? hit.medium : hit.material, hit.position, hit.normal, dir, distance, unseen);
+    if (unseen > 0.0) surface.alpha = sqrt(surface.alpha * surface.alpha + unseen);
+    return normal;
 }
 
 // What is reflected head-on where light bends, instead of `f0`.

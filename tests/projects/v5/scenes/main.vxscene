@@ -229,7 +229,10 @@
           "wave4Height": 1.0,
           "wave4Length": 13.0,
           "wave4Speed": 0.0,
-          "wave4Direction": -1.0
+          "wave4Direction": -1.0,
+          "rippleStrength": 0.4000000059604645,
+          "rippleSize": 20.0,
+          "rippleSpeed": 1.5
         }
       }
     },

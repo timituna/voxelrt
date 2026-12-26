@@ -293,13 +293,13 @@ void buildLighthouse(World& world) {
     look.sand = textured("Sand", glm::vec3(1.0f), 0.95f, sandImage);
     look.planks = textured("Planks", glm::vec3(1.0f), 0.7f, plankImage);
     look.metal = material("Metal", {.albedo = {0.12f, 0.13f, 0.15f}, .roughness = 0.4f, .metallic = 0.6f});
-    look.glass = material("Glass", {.albedo = {0.85f, 0.95f, 0.95f}, .roughness = 0.05f, .transmission = 0.92f, .tintDistance = 20.0f});
+    look.glass = material("Glass", {.albedo = {0.85f, 0.95f, 0.95f}, .roughness = 0.05f, .transmission = 0.92f, .tintDistance = 20.0f, .bending = 1.5f, .castsCaustics = false});
     look.lamp = material("Lamp", {.albedo = {1.0f, 0.88f, 0.6f}, .roughness = 0.4f, .emission = 6.0f});
     look.coat = material("Coat", {.albedo = {0.9f, 0.62f, 0.06f}, .roughness = 0.6f});
     look.skin = material("Skin", {.albedo = {0.8f, 0.55f, 0.42f}, .roughness = 0.7f});
     look.dark = material("Boots", {.albedo = {0.05f, 0.05f, 0.07f}, .roughness = 0.5f});
     look.hat = material("Hat", {.albedo = {0.75f, 0.5f, 0.04f}, .roughness = 0.6f});
-    const MaterialNumber water = material("Water", {.albedo = {0.07f, 0.32f, 0.4f}, .roughness = 0.12f, .transmission = 0.85f, .tintDistance = 26.0f});
+    const MaterialNumber water = material("Water", {.albedo = {0.07f, 0.32f, 0.4f}, .roughness = 0.12f, .transmission = 0.85f, .tintDistance = 26.0f, .bending = 1.33f});
 
     const auto script = [&](uint64_t n, const char* path) {
         apply(CreateScript{id(n), path});
@@ -352,7 +352,7 @@ void buildLighthouse(World& world) {
     const int startX = int(9.0f * std::sin(float(beach) / 28.0f));
     apply(SetComponent{walker, Character{.width = 6.0f, .height = 18.0f, .jumpHeight = 12.0f, .stepHeight = 2.0f}, walker});
     apply(SetComponent{walker, Scripts{{{playerScript, {{"dust", id(407)}}}}}, walker});
-    Water sea{.width = 1024, .length = 1024, .depth = 32, .material = world.materialId(water)};
+    Water sea{.width = 1024, .length = 1024, .depth = 32, .material = world.materialId(water), .rippleStrength = 0.35f, .rippleSize = 18.0f};
     sea.waves[0] = {3.0f, 95.0f, 15.0f, glm::radians(-15.0f)};
     sea.waves[1] = {1.6f, 41.0f, 10.0f, glm::radians(28.0f)};
     sea.waves[2] = {1.0f, 23.0f, 7.0f, glm::radians(-50.0f)};

@@ -22,6 +22,7 @@ void Renderer::startCapture(const CaptureDesc& desc) {
     context_.waitIdle();
     dropImages();
     capture_ = std::make_unique<Capture>();
+    causticsAreOld_ = true;
     capture_->desc = desc;
     // Every sample is one of its own, and all of them count the same.
     RenderSettings& settings = capture_->desc.settings;
@@ -46,7 +47,7 @@ void Renderer::stopCapture() {
     context_.waitIdle();
     dropImages();
     capture_.reset();
-    hasChanged_ = true;
+    hasChanged_ = causticsAreOld_ = true;
 }
 
 std::optional<Renderer::CaptureProgress> Renderer::captureProgress() const {
@@ -65,7 +66,10 @@ void Renderer::prepareCapture(const SceneView& view) {
     if (!c.hasCamera) c.camera = view.camera;
     c.hasCamera = true;
     // Main lamps have their full part at once: nothing fades in a still picture.
-    if (scene_.prepare(view, lightOptions(c.desc.settings, true, 1e3f))) c.restart();
+    if (scene_.prepare(view, lightOptions(c.desc.settings, true, 1e3f))) {
+        causticsAreOld_ = true;
+        c.restart();
+    }
     const Plan plan = planFor(c.desc.settings, true);
     if (!c.isReady || plan != c.plan) {
         c.isReady = request(plan);

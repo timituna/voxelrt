@@ -873,6 +873,11 @@ void buildSampleProject(World& world, int version) { // what it is in memory, wh
     if (version >= 4) apply(SetComponent{id(21), FollowCamera{.target = id(23), .distance = 25.0f, .turnSpeed = 1.0f}});
     if (version >= 4) {
         Water water{.width = 300, .length = 77, .depth = 12, .material = id(3)};
+        if (version >= 5) {
+            water.rippleStrength = 0.4f;
+            water.rippleSize = 20.0f;
+            water.rippleSpeed = 1.5f;
+        }
         water.waves[0] = {2.5f, 90.0f, 11.0f, 0.5f};
         water.waves[3] = {1.0f, 13.0f, 0.0f, -1.0f};
         apply(CreateEntity{id(28), {Name{"Sea"}, at({-40, 2, 9}), water}});

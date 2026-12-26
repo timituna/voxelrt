@@ -48,7 +48,7 @@ void main() {
         for (uint i = 0u; i < count; ++i) {
             vec3 l;
             float distance;
-            const vec3 bright = lightFrom(i, hit.rayOrigin, l, distance) * (i == 0u ? 1.0 : lights[i - 1u].exact);
+            const vec3 bright = lightFrom(i, hit.rayOrigin, l, distance) * (i == 0u ? 1.0 : lights[i - 1u].exact) * focusOf(i, hit.medium, hit.position, l);
             if (largest(bright) <= 0.0) continue;
             const vec3 reflected = bright * evaluateBrdf(surface, hit.normal, v, l);
             light += reflected * unpackShadow(shadows[shadowPlace(pixel, i)]).rgb;

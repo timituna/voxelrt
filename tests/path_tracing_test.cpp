@@ -223,6 +223,66 @@ std::vector<uint32_t> capture(gpu::Context& context, World& world, CaptureSettin
 }
 } // namespace
 
+VX_TEST("paths.caustics_only_move_light") {
+    withGpu([](gpu::Context& context) {
+        Session session(context, kSmall);
+        Room room; // a pool with a lamp above it, seen from under water
+        room.set(room.materials[2], {.albedo = {1.0f, 1.0f, 1.0f}, .roughness = 0.05f, .transmission = 1.0f, .tintDistance = 1e4f, .bending = 1.33f});
+        const Uuid pool = generateUuid();
+        const auto fill = [&](float ripples) {
+            mustApply(room.world, SetComponent{pool, Water{.width = 200, .length = 200, .depth = 90, .material = room.world.materialId(room.materials[2]), .waves = {}, .rippleStrength = ripples, .rippleSize = 24.0f}});
+        };
+        mustApply(room.world, CreateEntity{pool, {Name{"Pool"}, Transform{{0, 30, 0}, {1, 0, 0, 0}}, Water{}}});
+        mustApply(room.world, CreateEntity{generateUuid(), {Name{"Sun"}, Transform{{0, 0, 0}, glm::angleAxis(glm::radians(-80.0f), glm::vec3(1, 0, 0))}, SunLight{{1.0f, 1.0f, 1.0f}, 1.0f}}});
+        session.settings = paths(0);
+        session.settings.reflections = session.settings.glowLights = session.settings.ambientOcclusion = false;
+        session.settings.bending = session.settings.ripples = session.settings.caustics = true;
+        const Part floor{{10, 66}, {150, 90}};
+        const auto spread = [&](const std::vector<uint8_t>& image) {
+            double sum = 0.0;
+            for (uint32_t y = floor.lo.y; y < floor.hi.y; ++y)
+                for (uint32_t x = floor.lo.x; x < floor.hi.x; ++x) sum += std::abs(double(image[4 * (y * kSmall.width + x) + 1]) - mean(image, floor)[1]);
+            return sum / double((floor.hi.x - floor.lo.x) * (floor.hi.y - floor.lo.y));
+        };
+        fill(0.0f);
+        const std::vector<uint8_t> calm = session.image(room.world, 8);
+        fill(0.15f);
+        const std::vector<uint8_t> rippled = session.image(room.world, 8);
+        const double before = mean(calm, floor)[1], after = mean(rippled, floor)[1];
+        CHECK_MSG(before > 60.0 && std::abs(after - before) < 0.06 * before, "{} became {}", before, after);
+        CHECK_MSG(spread(rippled) > spread(calm) + 8.0, "{} became {}", spread(calm), spread(rippled));
+    });
+}
+
+VX_TEST("paths.frosted_glass_blurs_and_keeps_the_light") {
+    withGpu([](gpu::Context& context) {
+        Session session(context, kSmall);
+        Stage stage;
+        stage.place(stage.box({20, 60, 2}, stage.materials[0]), {-10, 0, -30});
+        stage.place(stage.box({20, 60, 2}, stage.materials[1]), {10, 0, -30});
+        const auto glass = [&](float frosting) { stage.set(stage.materials[2], {.albedo = {1.0f, 1.0f, 1.0f}, .roughness = 0.05f, .transmission = 1.0f, .tintDistance = 1e4f, .frosting = frosting}); };
+        glass(0.0f);
+        stage.place(stage.box({60, 40, 2}, stage.materials[2]), {0, 0, 10});
+        session.settings = paths(2);
+        session.settings.frosting = true;
+        const std::vector<uint8_t> clear = session.image(stage.world, 32);
+        glass(0.5f);
+        const std::vector<uint8_t> frosted = session.image(stage.world, 128);
+        // On the red side near the edge there is some green now.
+        const Part red{{72, 40}, {78, 50}}, all{{60, 30}, {100, 60}};
+        CHECK_MSG(mean(frosted, red)[1] > mean(clear, red)[1] + 15.0, "{} became {}", mean(clear, red)[1], mean(frosted, red)[1]);
+        for (int c = 0; c < 2; ++c) CHECK_MSG(std::abs(mean(frosted, all)[c] - mean(clear, all)[c]) < 0.1 * mean(clear, all)[c], "{} became {}", mean(clear, all)[c], mean(frosted, all)[c]);
+        // And the same with filters.
+        session.settings = pathTracedSettings();
+        session.settings.automaticScale = false;
+        session.renderer().apply(session.settings);
+        session.renderer().restartSequence();
+        for (int i = 0; i < 16; ++i) session.frame(stage.world);
+        const double difference = largestDifference(session.shown(), frosted, 30);
+        CHECK_MSG(difference < 12.0, "{}", difference);
+    });
+}
+
 VX_TEST("paths.a_capture_does_not_depend_on_its_pieces") {
     withGpu([](gpu::Context& context) {
         Room room;

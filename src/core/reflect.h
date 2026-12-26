@@ -90,6 +90,9 @@ template <class V> void visit(Water& c, V& v) {
                                                                      {"wave3Height", "wave3Length", "wave3Speed", "wave3Direction"},
                                                                      {"wave4Height", "wave4Length", "wave4Speed", "wave4Direction"}}};
     for (std::size_t i = 0; i < kWaves; ++i) visit(c.waves[i], v, kNames[i]);
+    v("rippleStrength", c.rippleStrength, Range{0.0f, 1.0f});
+    v("rippleSize", c.rippleSize, Range{4.0f, 64.0f});
+    v("rippleSpeed", c.rippleSpeed, Range{0.0f, 10.0f});
 }
 inline constexpr const char* kParticleSourceNames[] = {"Point", "Box", "Shore"};
 inline constexpr const char* kParticleContactNames[] = {"Pass through", "Stop", "Disappear"};

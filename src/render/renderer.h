@@ -104,7 +104,7 @@ public:
 private:
     // Which passes run, and with which pipelines. It follows from the settings and from what is in the scene.
     struct Plan {
-        Variant pick, primary, light, reflect, filter, combine, grid, shadows, reuse, paths, frontPaths, history, frontHistory, lightFilter, frontFilter, shadowHistory, shadowFilter, resolve, upscale, finish;
+        Variant pick, primary, light, reflect, filter, combine, grid, caustics, shadows, reuse, paths, frontPaths, history, frontHistory, lightFilter, frontFilter, shadowHistory, shadowFilter, resolve, upscale, finish;
         bool hasReflections = false;
         bool keepsRaw = false; // the picture that is shown is not the one that the traced light alone would give
         bool followsPaths = false; // other passes light the scene then (ADR-0047)
@@ -164,7 +164,7 @@ private:
     Plan plan_;
     bool isReady_ = false, isCompiling_ = false; // is there a plan with pipelines? is there going to be a new one?
 
-    ComputePass pick_, primary_, light_, reflect_, filter_, combine_, grid_, shadows_, reuse_, paths_, frontPaths_, lightHistory_, lightFilter_, frontHistory_, frontFilter_, shadowHistory_, shadowFilter_, resolve_, upscale_, finish_, captureAdd_, captureShow_, captureSave_;
+    ComputePass pick_, primary_, light_, reflect_, filter_, combine_, grid_, caustics_, shadows_, reuse_, paths_, frontPaths_, lightHistory_, lightFilter_, frontHistory_, frontFilter_, shadowHistory_, shadowFilter_, resolve_, upscale_, finish_, captureAdd_, captureShow_, captureSave_;
     std::unique_ptr<Capture> capture_; // while a large picture is made
     std::chrono::steady_clock::time_point nextShaderCheck_{};
 
@@ -182,6 +182,7 @@ private:
     glm::vec2 lastJitter_{0.0f}, lastSize_{0.0f}; // of the last sample
     std::vector<Uuid> lastMainLamps_;
     bool hasChanged_ = true, forgetHistory_ = true, forgetShadows_ = true;
+    bool causticsAreOld_ = true;
     uint32_t stillSamples_ = 0; // since anything has changed
     uint32_t sampleIndex_ = 0;  // of the random numbers: it never starts again
     uint32_t frameIndex_ = 0;

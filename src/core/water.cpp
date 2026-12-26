@@ -1,5 +1,7 @@
 #include "core/water.h"
 
+#include "core/gpu_shared.h"
+
 #include <algorithm>
 #include <cmath>
 #include <numbers>
@@ -122,11 +124,13 @@ void moveWaves(World& world, float seconds) {
     entt::registry& registry = world.registryForSystems();
     for (const auto [entity, water] : registry.view<const Water>().each()) {
         if (!registry.all_of<WaterMotion>(entity)) registry.emplace<WaterMotion>(entity);
-        WavePhases& phases = registry.get<WaterMotion>(entity).phases;
+        WaterMotion& motion = registry.get<WaterMotion>(entity);
+        WavePhases& phases = motion.phases;
         for (std::size_t i = 0; i < kWaves; ++i) {
             const Wave& wave = water.waves[i];
             phases[i] = std::remainder(phases[i] + double(seconds) * double(wave.speed) * kTurn / double(std::max(wave.length, 1e-3f)), kTurn);
         }
+        motion.ripples = std::fmod(motion.ripples + double(seconds) * double(water.rippleSpeed), double(gpu::kRipplePeriod));
     }
 }
 

@@ -101,6 +101,7 @@ constexpr Binding kBindings[]{
     {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, // 16 bricks that glow
     {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, // 17 all lights except the main ones
     {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, // 18 some of these lights for each region
+    {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, // 19 maps of caustics
 };
 
 template <class T> bool sameBytes(const T& a, const T& b) {
@@ -127,6 +128,7 @@ GpuScene::GpuScene(gpu::Context& context, ImageDecoder decodeImage)
     mirror(glowBricks_, "glowing bricks", 16);
     mirror(entries_, "light entries", 16);
     entries_.contents.clear();
+    caustics_ = gpu::Buffer(context_, {.size = 1024, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, .memory = gpu::Memory::Device, .name = "caustics"});
     lightGrid_ = gpu::Buffer(context_, {.size = VkDeviceSize(gpu::kGridSize.x) * gpu::kGridSize.y * gpu::kGridSize.z * gpu::kGridLights * sizeof(glm::uvec2), .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, .memory = gpu::Memory::Device, .name = "light grid"});
     mirror(tables_, "chunk tables", 1024);
     blueNoise_.name = "blue noise";
@@ -209,7 +211,7 @@ void GpuScene::writeDescriptors() {
     images.push_back({smooth_.get(), VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED});
     std::vector<VkDescriptorBufferInfo> buffers{{frames_.handle(), 0, sizeof(gpu::Frame)}};
     for (const gpu::Buffer* buffer : {&scene_.buffer, &cells_, &bricks_, &blueNoise_.buffer, &lights_.buffer, &instances_.buffer, &materials_.buffer,
-                                      &pickBuffer_, &tables_.buffer, &nodes_.buffer, &water_, &particles_.buffer, &glowBricks_.buffer, &entries_.buffer, &lightGrid_})
+                                      &pickBuffer_, &tables_.buffer, &nodes_.buffer, &water_, &particles_.buffer, &glowBricks_.buffer, &entries_.buffer, &lightGrid_, &caustics_})
         buffers.push_back({buffer->handle(), 0, VK_WHOLE_SIZE});
 
     std::vector<VkWriteDescriptorSet> writes;
@@ -548,7 +550,8 @@ void GpuScene::updateWater(const SceneView& view) {
     writes_.push_back({&water_, 0, size, waterWords_.data()});
 }
 
-void GpuScene::updateInstances(const SceneView& view, gpu::Scene& scene) {
+void GpuScene::updateInstances(const SceneView& view, uint32_t causticSize, gpu::Scene& scene) {
+    causticWaters_ = 0;
     std::vector<gpu::VolumeInstance> instances;
     std::vector<Box> boxes;
     std::vector<uint32_t> covering; // those that are transparent somewhere
@@ -604,7 +607,10 @@ void GpuScene::updateInstances(const SceneView& view, gpu::Scene& scene) {
         const WaterSurface& surface = *water.surface;
         gpu::VolumeInstance out{};
         out.worldFromLocal = out.localFromWorld = glm::mat4(1.0f); // its cells are those of the world
-        for (int row = 0; row < 3; ++row) out.previous[row][row] = 1.0f;
+        out.previous[0] = glm::vec4(water.ripples, 0.0f);
+        const gpu::Material& look = view.materials[water.material];
+        const bool hasCaustics = causticSize > 0 && water.ripples.x > 0.0f && look.bending > 1.0f && (look.flags & gpu::kCastsCaustics) && causticWaters_ < gpu::kCausticWaters;
+        out.previous[1] = {surface.position.y, hasCaustics ? float(causticWaters_++) : -1.0f, 0.0f, 0.0f};
         out.regionMin.x = int(waterPlaces_[i].blocks);
         out.regionMin.y = surface.lowest;
         out.directory = uint32_t(waterPlaces_[i].columns);
@@ -619,6 +625,11 @@ void GpuScene::updateInstances(const SceneView& view, gpu::Scene& scene) {
         hasTransparency_ |= view.materials[water.material].transmission > 0.0f && view.materials[water.material].metallic < 1.0f;
     }
     hasWater_ = !view.waters.empty();
+    if (const VkDeviceSize size = VkDeviceSize(causticWaters_) * 2 * gpu::kCausticMaps * causticSize * causticSize * sizeof(uint32_t); size > caustics_.size()) {
+        waitBeforeChange();
+        caustics_ = {};
+        caustics_ = gpu::Buffer(context_, {.size = size, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, .memory = gpu::Memory::Device, .name = "caustics"});
+    }
     placed_ = std::move(placed);
     if (boxes != boxes_ || view.waters.size() != watersInTree_) {
         boxes_ = std::move(boxes);
@@ -638,6 +649,8 @@ void GpuScene::updateInstances(const SceneView& view, gpu::Scene& scene) {
     };
     const bool isSame = std::ranges::equal(instances, instances_.contents, [&](const auto& a, const auto& b) { return sameBytes(place(a), place(b)); });
     unseenWrites_ = update(instances_, std::move(instances)) && isSame ? 1 : 0;
+    scene.waterCount = uint32_t(view.waters.size());
+    scene.firstWater = uint32_t(boxes_.size()) - scene.waterCount;
     scene.nodeCount = boxes_.empty() ? 0u : static_cast<uint32_t>(nodes_.contents.size());
 }
 
@@ -741,7 +754,7 @@ bool GpuScene::prepare(const SceneView& view, const LightOptions& options) {
     gpu::Scene scene = view.scene;
     updateWater(view);
     updateGlow(view, options);
-    updateInstances(view, scene);
+    updateInstances(view, options.causticSize, scene);
     updateParticles(view, scene);
     updateLights(view, options, scene);
     update(scene_, {scene});
