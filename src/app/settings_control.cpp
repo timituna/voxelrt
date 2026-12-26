@@ -34,6 +34,7 @@ SettingsControl::SettingsControl(std::filesystem::path file, const Options& flag
 void SettingsControl::change(const GraphicsSettings& wanted) {
     if (wanted.mode != current_.mode) saved_.mode = wanted.mode;
     copyChangedFields(current_.fast, wanted.fast, saved_.fast);
+    copyChangedFields(current_.pathTraced, wanted.pathTraced, saved_.pathTraced);
     saved_.presets = wanted.presets;
     copyChangedFields(current_.display, wanted.display, saved_.display);
     current_ = wanted;

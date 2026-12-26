@@ -23,7 +23,7 @@
 namespace vx::io {
 
 // 1: models had a size, and there were no loose voxels. 2: palettes, and entities with parents.
-inline constexpr int kProjectFormatVersion = 4;
+inline constexpr int kProjectFormatVersion = 5;
 inline constexpr const char* kProjectFileName = "project.vxproj";
 
 // What is known about the files of a project. All names are relative to its folder.

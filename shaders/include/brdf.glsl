@@ -68,9 +68,48 @@ vec3 sampleVisibleNormal(vec3 n, vec3 v, float alpha, vec2 u) {
     return normalize(basis * vec3(h.xy * alpha, max(h.z, 1e-6)));
 }
 
+// The same for each kind of reflection alone: x without the colour of the surface, times the cosine, yzw complete.
+void evaluateLobes(Surface s, vec3 n, vec3 v, vec3 l, out float diffuse, out vec3 specular) {
+    diffuse = 0.0;
+    specular = vec3(0.0);
+    const float nl = dot(n, l);
+    if (nl <= 0.0) return;
+    const float nv = max(dot(n, v), 1e-4);
+    const vec3 h = normalize(v + l);
+    const float nh = clamp(dot(n, h), 0.0, 1.0), a2 = s.alpha * s.alpha;
+    const float d = nh * nh * (a2 - 1.0) + 1.0;
+    const float distribution = a2 / (PI * d * d);
+    const float visibility = 0.5 / (nl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(nl * nl * (1.0 - a2) + a2));
+    const vec3 fresnel = fresnelSchlick(s.f0, dot(v, h));
+    diffuse = (1.0 - largest(fresnel)) * nl / PI;
+    specular = distribution * visibility * nl * fresnel;
+}
+
+// The part of light from everywhere that a surface mirrors: Karis' fit, 2014.
+vec3 mirroredShare(Surface s, float nv) {
+    const vec4 r = sqrt(s.alpha) * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
+    const float a = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
+    const vec2 ab = vec2(-1.04, 1.04) * a + r.zw;
+    return max(s.f0 * ab.x + ab.y, vec3(1e-3));
+}
+
 float smithG1(float cosine, float alpha) {
     const float a2 = alpha * alpha;
     return 2.0 * cosine / (cosine + sqrt(a2 + (1.0 - a2) * cosine * cosine));
+}
+
+// How likely sampleVisibleNormal() leads to the direction l, for each unit of solid angle.
+float mirrorPdf(vec3 n, vec3 v, vec3 l, float alpha) {
+    const vec3 h = normalize(v + l);
+    const float nh = clamp(dot(n, h), 0.0, 1.0), nv = max(dot(n, v), 1e-4), a2 = alpha * alpha;
+    const float d = nh * nh * (a2 - 1.0) + 1.0;
+    return smithG1(nv, alpha) * a2 / (PI * d * d) / (4.0 * nv);
+}
+
+// What is left of the light on that way, besides Fresnel's part: the shadowing of both directions, as in evaluateBrdf().
+float mirrorShadowing(float nv, float nl, float alpha) {
+    const float a2 = alpha * alpha, both = nv * sqrt(a2 + (1.0 - a2) * nl * nl) + nl * sqrt(a2 + (1.0 - a2) * nv * nv);
+    return nl * (nv + sqrt(a2 + (1.0 - a2) * nv * nv)) / max(both, 1e-7);
 }
 
 #endif

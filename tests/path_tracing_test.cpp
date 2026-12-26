@@ -1,0 +1,187 @@
+// The path tracer (design v4 5, 13.2): every way to find the light has to lead to the same picture.
+#include "render_stage.h"
+
+#include "core/settings_info.h"
+#include "core/voxel_ops.h"
+
+#include <array>
+#include <cmath>
+
+using namespace vx;
+using namespace vxtest;
+
+namespace {
+
+RenderSettings paths(uint32_t bounces) {
+    RenderSettings settings = app::plainSettings();
+    settings.shadows = Shadows::Hard;
+    settings.otherLights = OtherLights::Random;
+    settings.bounces = bounces;
+    settings.glowLights = true;
+    settings.limitDots = false;
+    settings.reflections = true;
+    settings.historyFrames = 0;
+    settings.extraPaths = 0;
+    return settings;
+}
+
+struct Part { // of a picture of the size kSmall
+    glm::uvec2 lo{0, 0}, hi{kSmall.width, kSmall.height};
+};
+
+std::array<double, 3> mean(const std::vector<uint8_t>& image, Part part = {}) {
+    std::array<double, 3> sum{};
+    for (uint32_t y = part.lo.y; y < part.hi.y; ++y)
+        for (uint32_t x = part.lo.x; x < part.hi.x; ++x)
+            for (uint32_t c = 0; c < 3; ++c) sum[c] += std::pow(image[4 * (y * kSmall.width + x) + c] / 255.0, 2.2);
+    for (double& value : sum) value = 255.0 * std::pow(value / (double(part.hi.x - part.lo.x) * (part.hi.y - part.lo.y)), 1.0 / 2.2);
+    return sum;
+}
+
+// The means of blocks of pixels, so that grain does not count. They are means of light, not of the numbers in the
+// picture, or grain would look like less light.
+double largestDifference(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, uint32_t block = 10) {
+    double most = 0.0;
+    for (uint32_t y = 0; y < kSmall.height; y += block)
+        for (uint32_t x = 0; x < kSmall.width; x += block) {
+            const Part part{{x, y}, glm::min(glm::uvec2(x, y) + block, {kSmall.width, kSmall.height})};
+            const auto left = mean(a, part), right = mean(b, part);
+            for (int c = 0; c < 3; ++c) most = std::max(most, std::abs(left[c] - right[c]));
+        }
+    return most;
+}
+
+// A floor and a wall under a dark sky: only what a test adds lights them.
+struct Room : Stage {
+    Room() {
+        darken();
+        set(materials[0], {.albedo = {0.7f, 0.7f, 0.7f}, .roughness = 0.9f});
+        VoxelVolume room;
+        fillBox(room, {-60, -24, -40}, {60, -20, 50}, materials[0]);
+        fillBox(room, {-60, -20, -40}, {60, 40, -36}, materials[0]);
+        setVoxels(world, {}, allRuns(room));
+    }
+    Uuid glowing(glm::ivec3 size, glm::ivec3 position, float emission, bool lightsSurroundings = true) {
+        set(materials[1], {.albedo = {1.0f, 0.8f, 0.5f}, .emission = emission, .lightsSurroundings = lightsSurroundings});
+        return place(box(size, materials[1]), position);
+    }
+};
+
+} // namespace
+
+VX_TEST("paths.a_white_object_in_even_light_cannot_be_seen") {
+    withGpu([](gpu::Context& context) {
+        Session session(context, kSmall);
+        session.settings = paths(8);
+        for (const MaterialAsset& white : {MaterialAsset{.albedo = {1, 1, 1}, .roughness = 1.0f}, MaterialAsset{.albedo = {1, 1, 1}, .roughness = 0.1f, .metallic = 1.0f}}) {
+            Stage stage;
+            mustApply(stage.world, SetComponent{stage.sky, Environment{{0.4f, 0.4f, 0.4f}, {0.4f, 0.4f, 0.4f}, 1.0f}});
+            stage.set(stage.materials[0], white);
+            stage.place(stage.box({30, 20, 20}, stage.materials[0]), {0, 0, 0});
+            stage.place(stage.box({10, 10, 10}, stage.materials[0]), {5, 0, 15});
+            const std::vector<uint8_t> image = session.image(stage.world, 64);
+            const auto object = mean(image, {{70, 35}, {90, 55}}), sky = mean(image, {{0, 0}, {20, 20}});
+            for (int c = 0; c < 3; ++c) CHECK_MSG(std::abs(object[c] - sky[c]) < 3.0, "{} in front of {}", object[c], sky[c]);
+        }
+    });
+}
+
+VX_TEST("paths.without_bounces_it_looks_like_fast") {
+    withGpu([](gpu::Context& context) {
+        Session session(context, kSmall);
+        Room room;
+        mustApply(room.world, CreateEntity{generateUuid(), {Name{"Lamp"}, Transform{{0, 15, 20}, {1, 0, 0, 0}}, PointLight{{1.0f, 0.8f, 0.6f}, 6.0f, 120.0f}}});
+        room.place(room.box({10, 10, 10}, room.materials[2]), {-10, -8, 0});
+        session.settings = paths(0);
+        session.settings.reflections = session.settings.glowLights = session.settings.ambientOcclusion = false;
+        const std::vector<uint8_t> traced = session.image(room.world, 16);
+        session.settings.otherLights = OtherLights::All;
+        const std::vector<uint8_t> fast = session.image(room.world, 16);
+        CHECK(largestDifference(traced, fast) < 1.0);
+    });
+}
+
+VX_TEST("paths.glowing_voxels_light_the_same_however_they_are_found") {
+    withGpu([](gpu::Context& context) {
+        Session session(context, kSmall);
+        Room room;
+        // Dark, because one of the two ways also finds light that has bounced twice.
+        room.set(room.materials[0], {.albedo = {0.03f, 0.03f, 0.03f}, .roughness = 0.9f});
+        room.glowing({24, 10, 24}, {10, 0, -5}, 60.0f);
+        session.settings = paths(1);
+        const std::vector<uint8_t> chosen = session.image(room.world, 64);
+        session.settings.glowLights = false;
+        const std::vector<uint8_t> found = session.image(room.world, 512);
+        const double difference = largestDifference(chosen, found, 30);
+        CHECK_MSG(difference < 4.0, "{}", difference);
+        CHECK(mean(found, {{20, 70}, {140, 88}})[0] > 30.0);
+
+        room.glowing({24, 10, 24}, {10, 0, -5}, 60.0f, false); // only looks bright
+        const std::vector<uint8_t> dark = session.image(room.world, 16);
+        CHECK(mean(dark, {{0, 70}, {40, 88}})[0] < 1.0);
+    });
+}
+
+VX_TEST("paths.lamps_light_the_same_however_they_are_chosen") {
+    withGpu([](gpu::Context& context) {
+        Session session(context, kSmall);
+        Room room;
+        for (int i = 0; i < 24; ++i) {
+            const glm::vec3 place(-50 + 20 * (i % 6), -10 + 12 * (i / 12), -25 + 25 * (i / 6 % 2));
+            mustApply(room.world, CreateEntity{generateUuid(), {Name{"Lamp"}, Transform{place, {1, 0, 0, 0}},
+                                                                PointLight{{0.5f + 0.02f * float(i), 0.8f, 1.0f - 0.03f * float(i)}, 1.5f, 60.0f, i % 5 == 0, 1.0f, i % 2 ? Falloff::Physical : Falloff::ByRange}}});
+        }
+        session.settings = paths(0);
+        session.settings.maxLights = 64;
+        session.settings.otherLights = OtherLights::All;
+        const std::vector<uint8_t> all = session.image(room.world, 8);
+        CHECK(mean(all)[1] > 30.0);
+        session.settings.otherLights = OtherLights::Random;
+        for (const uint32_t mainLamps : {0u, 3u}) {
+            session.settings.mainLamps = mainLamps;
+            const double difference = largestDifference(session.image(room.world, 256), all);
+            CHECK_MSG(difference < 4.0, "{} main lamps: {}", mainLamps, difference);
+        }
+    });
+}
+
+VX_TEST("paths.a_glowing_voxel_is_as_bright_as_a_physical_lamp") {
+    withGpu([](gpu::Context& context) {
+        Session session(context, kSmall);
+        session.settings = paths(1);
+        const Part below{{75, 69}, {85, 73}}; // the floor at 0, -20, about 0
+        const float emission = 100.0f, range = 50.0f, away = 0.2f * range;
+        Room glowing;
+        glowing.set(glowing.materials[0], {.albedo = {0.1f, 0.1f, 0.1f}, .roughness = 1.0f});
+        glowing.set(glowing.materials[1], {.albedo = {1, 1, 1}, .emission = emission});
+        glowing.place(glowing.box({4, 4, 4}, glowing.materials[1]), {0, 18, 0});
+        const auto a = mean(session.image(glowing.world, 64), below);
+        Room lamp;
+        lamp.set(lamp.materials[0], {.albedo = {0.1f, 0.1f, 0.1f}, .roughness = 1.0f});
+        mustApply(lamp.world, CreateEntity{generateUuid(), {Name{"Lamp"}, Transform{{0, 16, 0}, {1, 0, 0, 0}},
+                                                            PointLight{{1, 1, 1}, emission * 16.0f / (away * away), range, false, 1.0f, Falloff::Physical}}});
+        const auto b = mean(session.image(lamp.world, 64), below);
+        CHECK_MSG(a[0] > 40.0 && std::abs(a[0] - b[0]) < 6.0, "{} and {}", a[0], b[0]);
+    });
+}
+
+VX_TEST("paths.daylight_from_a_window_fills_a_room") {
+    withGpu([](gpu::Context& context) {
+        Session session(context, kSmall);
+        const auto image = [&](bool hasWindow, uint32_t bounces) {
+            Stage stage;
+            stage.set(stage.materials[0], {.albedo = {0.8f, 0.8f, 0.8f}});
+            VoxelVolume room;
+            fillBox(room, {-40, -30, -40}, {40, 30, 70}, stage.materials[0]);
+            fillBox(room, {-36, -26, -36}, {36, 26, 66}, kAir);
+            if (hasWindow) fillBox(room, {36, -5, -20}, {40, 15, 10}, kAir);
+            setVoxels(stage.world, {}, allRuns(room));
+            session.settings = paths(bounces);
+            session.settings.ambientOcclusion = false;
+            return mean(session.image(stage.world, 64));
+        };
+        CHECK(image(false, 4)[0] < 0.5); // nothing leaks in
+        const double one = image(true, 1)[0], four = image(true, 4)[0];
+        CHECK_MSG(one > 10.0 && four > 1.2 * one, "{} and {}", one, four);
+    });
+}

@@ -16,6 +16,8 @@ const uint kSeenParticle = 1u << 16;
 const uint kHasFront    = 1u << 17;
 const uint kAoOfFront   = 1u << 18;   // the ray for ambient occlusion starts at the front surface
 const uint kShownDimmed = 1u << 19;
+const uint kOnlyScatters = 1u << 20;  // only the part of its light that neither passes through nor is mirrored
+const uint kMirrored     = 1u << 21;  // seen in a mirror, or through something that bends light: it seems to be somewhere else
 const uint kHighlightShift = 24u;     // how strongly it is highlighted, 8 bits
 
 uint faceOf(vec3 normal) {

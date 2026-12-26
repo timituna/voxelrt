@@ -82,11 +82,11 @@ private:
         }
         ImGui::SetItemTooltip("It is opened: the voxels that you draw next belong to it.");
         ImGui::Separator();
-        if (ImGui::MenuItem("Point light")) create("Point light", {inFrontOfCamera(c_.world, level, 40.0f), PointLight{glm::vec3(1.0f), 10.0f, 60.0f}});
+        if (ImGui::MenuItem("Point light")) create("Point light", {inFrontOfCamera(c_.world, level, 40.0f), PointLight{.intensity = 10.0f, .range = 60.0f, .falloff = Falloff::Physical}});
         if (ImGui::MenuItem("Spotlight")) {
             Transform pose = inFrontOfCamera(c_.world, level, 0.0f); // it shines where the user looks
             pose.rotation = cameraRotation();
-            create("Spotlight", {pose, SpotLight{.color = glm::vec3(1.0f), .intensity = 40.0f, .range = 200.0f}});
+            create("Spotlight", {pose, SpotLight{.color = glm::vec3(1.0f), .intensity = 40.0f, .range = 200.0f, .falloff = Falloff::Physical}});
         }
         if (ImGui::MenuItem("Sun light")) create("Sun light", {Transform{{}, sunRotation({120.0f, 50.0f})}, SunLight{}});
         if (ImGui::MenuItem("Camera")) {

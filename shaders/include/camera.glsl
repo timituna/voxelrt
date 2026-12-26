@@ -2,11 +2,16 @@
 #ifndef VX_CAMERA_GLSL
 #define VX_CAMERA_GLSL
 
-// Through the sample of this pixel; `offset` is that of the sample from the middle, in pixels.
-Ray cameraRay(vec2 pixel, vec2 size) {
-    const vec2 uv = (pixel + 0.5) / size * 2.0 - 1.0;
+// Through a place in the picture, from 0 to 1.
+Ray rayThrough(vec2 place) {
+    const vec2 uv = place * 2.0 - 1.0;
     const vec2 offset = vec2(uv.x * frame.camera.aspect, -uv.y) * frame.camera.tanHalfFovY;
     return Ray(frame.camera.position, normalize(frame.camera.forward + offset.x * frame.camera.right + offset.y * frame.camera.up));
+}
+
+// Through the middle of this pixel of the part that is rendered now.
+Ray cameraRay(vec2 pixel) {
+    return rayThrough((pixel + vec2(frame.origin) + 0.5) / vec2(frame.pictureSize));
 }
 
 // Where something in this direction is on the picture, from 0 to 1. Far outside if it is behind the camera.

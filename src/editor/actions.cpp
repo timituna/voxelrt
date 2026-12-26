@@ -919,6 +919,9 @@ AnyComponent firstValue(const World& world, Entity entity, std::size_t type) {
         }
         return camera;
     }
+    // Those of old projects do not say it and keep the other one.
+    if (type == componentIndex<PointLight>()) return PointLight{.falloff = Falloff::Physical};
+    if (type == componentIndex<SpotLight>()) return SpotLight{.falloff = Falloff::Physical};
     return defaultComponent(type);
 }
 

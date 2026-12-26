@@ -1,5 +1,5 @@
 {
-  "version": 4,
+  "version": 5,
   "name": "Lamp",
   "savedAsBlueprint": false,
   "imageOffset": [
@@ -47,7 +47,9 @@
           "range": 1100.0,
           "innerAngle": 0.27925267815589905,
           "outerAngle": 0.4712388813495636,
-          "important": true
+          "important": true,
+          "size": 1.0,
+          "falloff": "By range"
         }
       }
     },
@@ -80,7 +82,9 @@
           "range": 1100.0,
           "innerAngle": 0.27925267815589905,
           "outerAngle": 0.4712388813495636,
-          "important": true
+          "important": true,
+          "size": 1.0,
+          "falloff": "By range"
         }
       }
     }

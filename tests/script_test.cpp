@@ -228,7 +228,7 @@ VX_TEST("script.parts_and_graphics") {
             assert(lamp.spotlight.intensity == 5 and lamp.spotlight.inner_angle == 15 and lamp.spotlight.outer_angle == 30)
             assert(lamp.pointlight == nil and scene.find("Bulb").pointlight.range == 10)
             assert(not pcall(function() lamp.spotlight.intensity = -1 end))
-            assert(not pcall(function() lamp.spotlight.size = 1 end))
+            assert(not pcall(function() lamp.spotlight.sizes = 1 end))
             graphics.reflections = true
             graphics.max_lights = 4
             graphics.samples_per_pixel = 8

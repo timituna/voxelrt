@@ -16,6 +16,8 @@ layout(set = 1, binding = 5, rgba32ui) uniform writeonly uimage2D frontImage;
 layout(set = 1, binding = 6, rgba16f) uniform writeonly image2D motionImage;       // to its place in the last frame; distance; how
                                                                                    // little earlier frames say about it
 
+layout(constant_id = 6) const bool FOLLOWS_PATHS = false;   // each pixel follows one way at every transparent surface, and light bends
+
 // Selected voxels shine through in orange, with a line around each while they are large enough on screen.
 float highlight(Hit hit, float pixel) {
     const vec3 inCell = fract(hit.position);
@@ -28,9 +30,9 @@ float highlight(Hit hit, float pixel) {
 void main() {
     const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(pixel, ivec2(frame.renderSize)))) return;
-    seedRng(uvec2(pixel), 0u);
+    seedRng(uvec2(pixel) + frame.origin, 0u);
 
-    const Ray ray = cameraRay(vec2(pixel) + step_.jitter, vec2(frame.renderSize));
+    const Ray ray = cameraRay(vec2(pixel) + step_.jitter);
     vec3 radiance = vec3(0.0), throughput = vec3(1.0), ambientOfFront = vec3(0.0), ambientOfSeen = vec3(0.0);
     vec4 position = vec4(ray.dir, -1.0);
     uvec4 seen = uvec4(0u), front = uvec4(0u);
@@ -39,17 +41,26 @@ void main() {
 
     Path path = Path(ray, WATER && TRANSPARENCY ? scene.cameraMedium : kAir, frame.camera.maxDistance); // it may be under water
     const uint surfaces = TRANSPARENCY ? frame.maxTransparentSurfaces : 0u;
+    bool isMirrored = false;
     for (uint i = 0u; i <= surfaces; ++i) {
         Hit hit;
         isFromCamera = scene.hides != 0u;
         seesParticles = true;
-        const bool isHit = TRANSPARENCY ? nextSurface(path, throughput, 0.0, hit) : traceScene(path.ray, path.distance, kAir, hit);
+        const bool isHit = TRANSPARENCY ? nextSurface(path, throughput, 0.0, FOLLOWS_PATHS, hit) : traceScene(path.ray, path.distance, kAir, hit);
         isFromCamera = false;
         seesParticles = false;
         if (!isHit) {
-            radiance += throughput * sky(path.ray.dir);
+            radiance += throughput * (isMirrored ? skyGradient(path.ray.dir) : sky(path.ray.dir));   // the sun lights the mirror already
             if (i == 0u && scene.dimSky != 0u) seen.x |= kShownDimmed;
             break;
+        }
+        if (FOLLOWS_PATHS && TRANSPARENCY && hit.material == kAir) {   // out of glass or water
+            Surface none;
+            none.f0 = none.diffuse = none.emission = vec3(0.0);
+            none.alpha = 0.0;
+            passSurface(path, throughput, hit, hit.normal, none, 1.0, true, vec3(nextSample2D().x, 0.0, 0.0));
+            seen.x |= kMirrored;
+            continue;
         }
         const bool isParticle = PARTICLES && hit.material == kParticle;
         const uint flags = isParticle ? 0u : instances[hit.instance].flags;
@@ -65,7 +76,25 @@ void main() {
         Surface surface = surfaceOf(seenMaterial(hit, path.ray.dir, travelled));
         surface.diffuse *= 1.0 - transmission; // what passes through a transparent surface does not light it
         radiance += throughput * surface.emission;
-        if (transmission == 0.0) {
+        bool isSeen = transmission == 0.0;
+        if (FOLLOWS_PATHS && !isSeen) {
+            Surface mirror = surface;
+            mirror.diffuse = vec3(0.0);
+            radiance += throughput * sunAndLights(hit, mirror, v, throughput, SURFACE_SHADOWS);
+            if ((seen.x & (kHasFront | kMirrored)) == 0u) {
+                seen.x |= kHasFront;
+                front = uvec4(floatBitsToUint(travelled), hit.instance | (faceOf(hit.localNormal) << 12), packPlane(hit), packMaterial(hit));
+                if (WATER && (flags & kWater) != 0u) unsteady = 0.5;
+            }
+            const uint way = passSurface(path, throughput, hit, hit.normal, surface, transmission, REFLECTIONS, vec3(nextSample2D().x, nextSample2D()));
+            if (way == kReflected) isMirrored = true;
+            if (way == kReflected || bends(hit.material)) seen.x |= kMirrored;
+            if (way != kScattered) continue;
+            isSeen = true;
+            throughput *= 1.0 - transmission;   // the other passes do not know about it
+            seen.x |= kOnlyScatters;
+        }
+        if (isSeen) {
             ambientOfSeen = throughput * ambientLight(hit, surface, v, true);
             position = vec4(hit.position, travelled);
             seen.x |= kSeen | (isParticle ? kSeenParticle : hit.instance) | (faceOf(hit.localNormal) << 12);
@@ -74,6 +103,10 @@ void main() {
             seen.w = packDirection(path.ray.dir);
             offset = hit.position - frame.camera.position;
             offsetBefore = (isParticle ? hit.position : previousPlace(hit.instance, hit.position)) - frame.previous.position;
+            if ((seen.x & kMirrored) != 0u) {   // it seems to be straight ahead, as far away as the light has come
+                offsetBefore = ray.dir * travelled + (frame.camera.position - frame.previous.position) + offsetBefore + frame.previous.position - hit.position;
+                offset = ray.dir * travelled;
+            }
             distance = travelled;
             if (isParticle) unsteady = 1.0;
             break;
@@ -92,7 +125,7 @@ void main() {
 
     // One ray looks how closed in the place is: at the surface that needs it more, or else at the other one.
     const float needOfFront = largest(ambientOfFront), needOfSeen = largest(ambientOfSeen);
-    if (needOfFront > 0.0 && nextSample2D().x * (needOfFront + needOfSeen) < needOfFront) seen.x |= kAoOfFront;
+    if (!FOLLOWS_PATHS && needOfFront > 0.0 && nextSample2D().x * (needOfFront + needOfSeen) < needOfFront) seen.x |= kAoOfFront;
 
     imageStore(radianceImage, pixel, vec4(radiance, 0.0));
     imageStore(ambientImage, pixel, vec4(ambientOfFront + ambientOfSeen, 0.0));

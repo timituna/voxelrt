@@ -18,14 +18,18 @@ enum class RenderResolution : uint32_t { R720p, R1080p, R1440p, R4K, MatchViewpo
 inline constexpr const char* kRenderResolutionNames[] = {"720p", "1080p", "1440p", "4K", "Match viewport"}; // all names are also used in the file
 enum class Upscaler : uint32_t { Simple, Temporal };
 inline constexpr const char* kUpscalerNames[] = {"Simple", "Temporal"};
-enum class Shadows : uint32_t { Off, Hard };
-inline constexpr const char* kShadowsNames[] = {"Off", "Hard"};
+enum class Shadows : uint32_t { Off, Hard, Soft };
+inline constexpr const char* kShadowsNames[] = {"Off", "Hard", "Soft"};
+enum class OtherLights : uint32_t { All, Random };
+inline constexpr const char* kOtherLightsNames[] = {"All, up to a limit", "Chosen at random"};
+enum class GlassWays : uint32_t { One, Both };
+inline constexpr const char* kGlassWaysNames[] = {"One", "Both"};
 enum class WaterShadows : uint32_t { None, One, All };
 inline constexpr const char* kWaterShadowsNames[] = {"None", "One light", "All lights"};
 enum class LightCutoff : uint32_t { Low, Medium, High };
 inline constexpr const char* kLightCutoffNames[] = {"Low", "Medium", "High"};
-enum class RenderMode : uint32_t { Fast };
-inline constexpr const char* kRenderModeNames[] = {"Fast"};
+enum class RenderMode : uint32_t { Fast, PathTraced };
+inline constexpr const char* kRenderModeNames[] = {"Fast", "Path traced"};
 enum class Preset : uint32_t { Low, Medium, High, Ultra };
 inline constexpr const char* kPresetNames[] = {"Low", "Medium", "High", "Ultra"};
 
@@ -45,14 +49,29 @@ struct RenderSettings {
     uint32_t samplesPerPixel = 1; // in every frame. The cost rises in proportion
 
     Shadows shadows = Shadows::Hard;
-    uint32_t maxLights = 8;  // point lights and spotlights; important ones first, then those near the camera
+    uint32_t mainLamps = 3;  // of those that are marked as important: they get a shadow of their own, and show their beam
+    OtherLights otherLights = OtherLights::All;
+    uint32_t maxLights = 8;  // point lights and spotlights, with the main ones; important ones first, then those near the camera
+    uint32_t lightSamples = 1; // for each pixel, if they are chosen at random
+    uint32_t bounces = 0;
+    bool glowLights = false; // voxels with emission light their surroundings
     bool ambientOcclusion = true;
     uint32_t aoDistance = 48; // voxels
     float aoStrength = 1.0f;
 
-    bool filterLight = true;
-    uint32_t filterStrength = 2; // how often: each time reaches twice as far
+    bool limitDots = true;   // of light that bounced
 
+    bool filterLight = true;
+    bool filterReflections = true;
+    bool filterShadows = true;
+    uint32_t filterStrength = 2; // how often: each time reaches twice as far
+    uint32_t historyFrames = 0;  // that are reused at most
+    uint32_t extraPaths = 0;     // where there are none yet
+
+    bool bending = false;
+    bool frosting = false;
+    bool ripples = false;
+    GlassWays glassWays = GlassWays::One;
     WaterShadows waterShadows = WaterShadows::None; // of light on the surface of glass and water
     uint32_t maxTransparentSurfaces = 8; // per ray; the next one is drawn as opaque
 
@@ -64,8 +83,30 @@ struct RenderSettings {
 
     uint32_t maxSteps = 512; // DDA step limit per ray
     LightCutoff lightCutoff = LightCutoff::Medium;
+
+    // Whether light follows paths from surface to surface. Otherwise the quick passes of Fast mode do everything.
+    constexpr bool usesPaths() const { return bounces > 0 || glowLights || otherLights == OtherLights::Random; }
     bool operator==(const RenderSettings&) const = default;
 };
+// What Path traced mode starts with.
+constexpr RenderSettings pathTracedSettings() {
+    RenderSettings s;
+    s.targetFps = 30;
+    s.lowestScale = 50;
+    s.shadows = Shadows::Soft;
+    s.otherLights = OtherLights::Random;
+    s.bounces = 2;
+    s.glowLights = true;
+    s.filterStrength = 4;
+    s.historyFrames = 32;
+    s.extraPaths = 3;
+    s.bending = s.frosting = s.ripples = true;
+    s.waterShadows = WaterShadows::One;
+    s.reflections = s.blurryReflections = true;
+    s.reflectionRoughness = 1.0f;
+    s.lightCutoff = LightCutoff::Low;
+    return s;
+}
 struct DisplaySettings {
     bool vsync = true;
     bool operator==(const DisplaySettings&) const = default;
@@ -78,12 +119,14 @@ struct UserPreset { // that the user has saved under a name
 };
 struct GraphicsSettings {
     RenderMode mode = RenderMode::Fast;
-    RenderSettings fast; // each mode remembers its own values
+    RenderSettings fast, pathTraced = pathTracedSettings(); // each mode remembers its own values
     DisplaySettings display;
     std::vector<UserPreset> presets;
 
-    RenderSettings& render() { return fast; } // of the current mode
-    const RenderSettings& render() const { return fast; }
+    RenderSettings& of(RenderMode which) { return which == RenderMode::Fast ? fast : pathTraced; }
+    const RenderSettings& of(RenderMode which) const { return which == RenderMode::Fast ? fast : pathTraced; }
+    RenderSettings& render() { return of(mode); } // of the current mode
+    const RenderSettings& render() const { return of(mode); }
     bool operator==(const GraphicsSettings&) const = default;
 };
 
@@ -99,12 +142,26 @@ template <class V> void visit(RenderSettings& s, V& v) {
     v("sharpness", s.sharpness, Range{0.0f, 1.0f});
     v("samplesPerPixel", s.samplesPerPixel, OneOf{kSampleCounts});
     v("shadows", s.shadows, Choices{kShadowsNames});
+    v("mainLamps", s.mainLamps, Range{0.0f, 16.0f});
+    v("otherLights", s.otherLights, Choices{kOtherLightsNames});
     v("maxLights", s.maxLights, Range{1.0f, 64.0f});
+    v("lightSamples", s.lightSamples, Range{1.0f, 8.0f});
+    v("bounces", s.bounces, Range{0.0f, 8.0f});
+    v("glowLights", s.glowLights);
     v("ambientOcclusion", s.ambientOcclusion);
     v("aoDistance", s.aoDistance, Range{1.0f, 512.0f});
     v("aoStrength", s.aoStrength, Range{0.0f, 1.0f});
+    v("limitDots", s.limitDots);
     v("filterLight", s.filterLight);
+    v("filterReflections", s.filterReflections);
+    v("filterShadows", s.filterShadows);
     v("filterStrength", s.filterStrength, Range{1.0f, 5.0f});
+    v("historyFrames", s.historyFrames, Range{0.0f, 64.0f});
+    v("extraPaths", s.extraPaths, Range{0.0f, 3.0f});
+    v("bending", s.bending);
+    v("frosting", s.frosting);
+    v("ripples", s.ripples);
+    v("glassWays", s.glassWays, Choices{kGlassWaysNames});
     v("waterShadows", s.waterShadows, Choices{kWaterShadowsNames});
     v("maxTransparentSurfaces", s.maxTransparentSurfaces, Range{1.0f, 32.0f});
     v("reflections", s.reflections);

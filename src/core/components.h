@@ -68,13 +68,19 @@ struct ActiveCamera { // tag; at most one entity, enforced by World::apply
 struct SunLight { // shines along -Z of its WorldTransform
     glm::vec3 color{1.0f};
     float intensity = 3.0f;
+    float size = 0.00925f; // the angle that it covers in the sky: 0.53 degrees. The larger, the softer its shadows
     bool operator==(const SunLight&) const = default;
 };
+// How the light of a lamp gets weaker with the distance. ByRange: it ends at the range. Physical: with the square of the
+// distance and without an end; at a fifth of the range, it is as strong as `intensity` says.
+enum class Falloff : uint32_t { ByRange, Physical };
 struct PointLight {
     glm::vec3 color{1.0f};
     float intensity = 1.0f;
     float range = 10.0f;
     bool important = false; // drawn before all others when there are more lights than the settings allow
+    float size = 1.0f;      // its radius, in voxels. The larger, the softer its shadows
+    Falloff falloff = Falloff::ByRange;
     bool operator==(const PointLight&) const = default;
 };
 struct Environment { // at most one entity ("Scene settings"), enforced by World::apply
@@ -90,6 +96,8 @@ struct SpotLight { // shines along -Z of its WorldTransform
     float innerAngle = 0.349066f; // 20 degrees from the axis: up to here the light is even ...
     float outerAngle = 0.523599f; // ... and from 30 degrees on there is none
     bool important = false;
+    float size = 1.0f;
+    Falloff falloff = Falloff::ByRange;
     bool operator==(const SpotLight&) const = default;
 };
 struct Scripts { // run while the scene is played (design v3 4.2), in this order

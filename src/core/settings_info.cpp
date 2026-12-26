@@ -22,13 +22,27 @@ constexpr SettingInfo kInfos[]{
     {"upscaler", "Resolution", "Upscaler", "Simple: uses only the current frame. Temporal: also uses the frames before it, so that edges are smooth and details stay sharp.", "upscaler", true},
     {"sharpness", "Resolution", "Sharpness", "Sharpens the picture after the upscaler.", "finish"},
     {"samplesPerPixel", "Resolution", "Samples per pixel", "How many rays each pixel gets in every frame. The cost rises in proportion. A picture that stands still becomes smooth by itself."},
-    {"shadows", "Light", "Shadows", "Hard: one ray for each light. Off: light goes through walls.", "light"},
-    {"maxLights", "Light", "Lights", "How many point lights and spotlights are used: first those that are marked as important, then the ones nearest to the camera. Each one costs a ray per pixel.", "light"},
+    {"shadows", "Light", "Shadows", "Hard: one ray for each light. Soft: they get wider with the distance, depending on the size of the light. In Fast mode that is grainy. Off: light goes through walls."},
+    {"mainLamps", "Light", "Main lamps", "How many of the lamps that are marked as important get a shadow of their own, which is never grainy or late, and show their beam in haze. Each one costs a ray per pixel."},
+    {"otherLights", "Light", "Other lights", "All, up to a limit: each one costs a ray per pixel. Chosen at random: the cost is the same with ten lamps and with a thousand."},
+    {"maxLights", "Light", "Lights", "How many point lights and spotlights are used: first those that are marked as important, then the ones nearest to the camera. Each one costs a ray per pixel."},
+    {"lightSamples", "Light", "Random lights", "How many of the other lights are chosen for each pixel. More means less grain."},
+    {"bounces", "Light", "Bounces", "How often light goes on from one surface to the next. 0: light from the sky is only guessed. Each bounce costs about two rays per pixel."},
+    {"glowLights", "Light", "Glowing voxels", "Voxels that glow light their surroundings, if their material says so."},
     {"ambientOcclusion", "Light", "Ambient occlusion", "Corners and narrow places get less light from the sky. One ray per pixel.", "light", true},
     {"aoDistance", "Light", "Occlusion distance", "How far away something can still darken a place, in voxels."},
     {"aoStrength", "Light", "Occlusion strength", "How dark closed in places become."},
-    {"filterLight", "Noise", "Filter light", "Smooths the grain of ambient occlusion across faces, without touching edges and textures.", "filter", true},
+    {"limitDots", "Light", "Limit bright dots", "Cuts off very bright light that random paths find now and then. It loses a little light."},
+    {"filterLight", "Noise", "Filter light", "Smooths the grain of ambient occlusion and bounced light across faces, without touching edges and textures.", "filter", true},
+    {"filterReflections", "Noise", "Filter reflections", "Smooths the grain of blurry reflections.", "filter"},
+    {"filterShadows", "Noise", "Filter shadows", "Smooths the grain of soft shadows.", "shadow filter"},
     {"filterStrength", "Noise", "Filter strength", "Each step reaches twice as far.", "filter"},
+    {"historyFrames", "Noise", "Earlier frames", "How many earlier frames are used again at most. More means less grain, and light that changes more slowly.", "history"},
+    {"extraPaths", "Noise", "Extra paths", "How many more paths a pixel gets where no earlier frame can help, such as behind something that has moved."},
+    {"bending", "Glass and water", "Bending", "Light changes its direction in glass and water, if the material says so."},
+    {"frosting", "Glass and water", "Frosted glass", "Glass with frosting blurs what is behind it."},
+    {"ripples", "Glass and water", "Ripples", "Small waves on the surface of water."},
+    {"glassWays", "Glass and water", "Ways per pixel", "One: each pixel shows either what is reflected or what is behind the glass, in turns, and the filter joins them. Both: slower, with less grain."},
     {"waterShadows", "Glass and water", "Surface shadows", "Shadows of highlights on the surface of glass and water. Light that falls through them has shadows in any case.", "first surfaces", true},
     {"maxTransparentSurfaces", "Glass and water", "Surfaces per ray", "How many transparent surfaces a ray passes through. Behind that, glass is drawn as opaque.", "first surfaces"},
     {"reflections", "Reflections", "Reflections", "Surfaces show what is around them. Without it, they reflect only the colour of the sky.", "reflections", true},
@@ -114,8 +128,17 @@ std::string whyUnused(const RenderSettings& s, std::string_view field) {
     if (isOneOf({"targetFps", "matchRefreshRate", "lowestScale", "highestScale"}) && !s.automaticScale) return "Needs \"Automatic scale\".";
     if (field == "targetFps" && s.matchRefreshRate) return "The display decides, see \"Match display\".";
     if (isOneOf({"aoDistance", "aoStrength"}) && !s.ambientOcclusion) return "Needs \"Ambient occlusion\".";
-    if (field == "filterLight" && !s.ambientOcclusion) return "There is nothing to smooth without \"Ambient occlusion\".";
-    if (field == "filterStrength" && (!s.filterLight || !s.ambientOcclusion)) return "Needs \"Filter light\".";
+    const bool usesPaths = s.usesPaths();
+    if (isOneOf({"ambientOcclusion", "aoDistance", "aoStrength"}) && s.bounces > 0) return "Bounced light does this already.";
+    if (field == "filterLight" && !s.ambientOcclusion && !usesPaths) return "There is nothing to smooth without \"Ambient occlusion\".";
+    if (field == "filterStrength" && (!s.filterLight || (!s.ambientOcclusion && !usesPaths))) return "Needs \"Filter light\".";
+    if (isOneOf({"filterReflections", "filterShadows", "historyFrames", "extraPaths", "limitDots", "lightSamples", "glassWays", "bending", "frosting", "ripples"}) && !usesPaths)
+        return "Needs \"Bounces\", \"Glowing voxels\" or lights that are chosen at random.";
+    if (field == "lightSamples" && s.otherLights == OtherLights::All) return "Needs \"Other lights\" to be chosen at random.";
+    if (field == "maxLights" && s.otherLights == OtherLights::Random) return "All lights are used.";
+    if (field == "filterReflections" && (!s.reflections || !s.blurryReflections)) return "Needs blurry reflections.";
+    if (field == "filterShadows" && s.shadows != Shadows::Soft) return "Only soft shadows have grain.";
+    if (field == "extraPaths" && s.historyFrames == 0) return "Needs \"Earlier frames\".";
     if (field == "waterShadows" && s.shadows == Shadows::Off) return "Needs \"Shadows\".";
     if (isOneOf({"blurryReflections", "reflectionRoughness"}) && !s.reflections) return "Needs \"Reflections\".";
     return {};
@@ -123,7 +146,47 @@ std::string whyUnused(const RenderSettings& s, std::string_view field) {
 
 bool isPartOfPreset(std::string_view field) { return std::ranges::find(Kept::kFields, field) == std::end(Kept::kFields); }
 
-RenderSettings presetOf(RenderMode, Preset preset) {
+namespace {
+RenderSettings pathTracedPreset(Preset preset) {
+    RenderSettings s = pathTracedSettings();
+    switch (preset) {
+    case Preset::Low:
+        s.highestScale = 67;
+        s.mainLamps = 1;
+        s.bounces = 1;
+        s.filterStrength = 5;
+        s.extraPaths = 1;
+        s.maxTransparentSurfaces = 4;
+        s.waterShadows = WaterShadows::None;
+        s.reflectionRoughness = 0.5f;
+        s.maxSteps = 384;
+        s.lightCutoff = LightCutoff::Medium;
+        break;
+    case Preset::Medium: break;
+    case Preset::High:
+        s.lowestScale = 67;
+        s.mainLamps = 4;
+        s.lightSamples = 2;
+        s.bounces = 3;
+        s.maxSteps = 768;
+        break;
+    case Preset::Ultra:
+        s.lowestScale = 100;
+        s.mainLamps = 8;
+        s.lightSamples = 4;
+        s.bounces = 5;
+        s.glassWays = GlassWays::Both;
+        s.waterShadows = WaterShadows::All;
+        s.maxTransparentSurfaces = 16;
+        s.maxSteps = 1024;
+        break;
+    }
+    return s;
+}
+} // namespace
+
+RenderSettings presetOf(RenderMode mode, Preset preset) {
+    if (mode == RenderMode::PathTraced) return pathTracedPreset(preset);
     RenderSettings s;
     switch (preset) {
     case Preset::Low:

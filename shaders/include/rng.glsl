@@ -36,11 +36,11 @@ uint owenScramble(uint v, uint seed) {
 
 uvec2 sobol(uint index) {
     uint y = index;
-    y ^= (y << 16);
-    y ^= (y & 0x00FF00FFu) << 8;
-    y ^= (y & 0x0F0F0F0Fu) << 4;
-    y ^= (y & 0x33333333u) << 2;
-    y ^= (y & 0x55555555u) << 1;
+    y ^= (y >> 16);
+    y ^= (y & 0xFF00FF00u) >> 8;
+    y ^= (y & 0xF0F0F0F0u) >> 4;
+    y ^= (y & 0xCCCCCCCCu) >> 2;
+    y ^= (y & 0xAAAAAAAAu) >> 1;
     return uvec2(bitfieldReverse(index), bitfieldReverse(y));
 }
 

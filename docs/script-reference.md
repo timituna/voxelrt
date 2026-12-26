@@ -161,6 +161,7 @@ On the sun. It shines along the direction in which the object looks.
 |---|---|---|---|
 | `color` | vec3 | vec3(1, 1, 1) | red, green and blue, 0 to 1 each |
 | `intensity` | number | 3 | how bright it is; 0 to 100 |
+| `size` | number | 0.53 | how large it looks in the sky, in degrees; the larger, the softer the shadows; 0 to 45 degrees |
 
 ### object.pointlight
 
@@ -172,6 +173,8 @@ On lights that shine in all directions.
 | `intensity` | number | 1 | how bright it is; 0 to 100 |
 | `range` | number | 10 | how far it reaches, in voxels; 0 to 1000 |
 | `important` | true/false | false | used before all others when there are more lights than the graphics settings allow |
+| `size` | number | 1 | its radius, in voxels; the larger, the softer its shadows; 0 to 100 |
+| `falloff` | text | "by range" | whether its light ends at the range, or gets weaker as real light does; "by range", "physical" |
 
 ### object.spotlight
 
@@ -185,6 +188,8 @@ On lights that shine as a cone, in the direction in which the object looks.
 | `inner_angle` | number | 20 | from the middle up to this angle the light is even; 0 to 89 degrees |
 | `outer_angle` | number | 30 | from this angle on there is no light; 0 to 89 degrees |
 | `important` | true/false | false | used before all others when there are more lights than the graphics settings allow |
+| `size` | number | 1 | its radius, in voxels; the larger, the softer its shadows; 0 to 100 |
+| `falloff` | text | "by range" | whether its light ends at the range, or gets weaker as real light does; "by range", "physical" |
 
 ### object.environment
 
@@ -527,13 +532,27 @@ The settings of the Graphics tab. Changes are gone when play stops.
 | `upscaler` | text | "temporal" | Simple: uses only the current frame. Temporal: also uses the frames before it, so that edges are smooth and details stay sharp.; "simple", "temporal" |
 | `sharpness` | number | 0.3 | Sharpens the picture after the upscaler.; 0 to 1 |
 | `samples_per_pixel` | number | 1 | How many rays each pixel gets in every frame. The cost rises in proportion. A picture that stands still becomes smooth by itself.; 1, 2, 4, 8 or 16 |
-| `shadows` | text | "hard" | Hard: one ray for each light. Off: light goes through walls.; "off", "hard" |
+| `shadows` | text | "hard" | Hard: one ray for each light. Soft: they get wider with the distance, depending on the size of the light. In Fast mode that is grainy. Off: light goes through walls.; "off", "hard", "soft" |
+| `main_lamps` | number | 3 | How many of the lamps that are marked as important get a shadow of their own, which is never grainy or late, and show their beam in haze. Each one costs a ray per pixel.; 0 to 16 |
+| `other_lights` | text | "all, up to a limit" | All, up to a limit: each one costs a ray per pixel. Chosen at random: the cost is the same with ten lamps and with a thousand.; "all, up to a limit", "chosen at random" |
 | `max_lights` | number | 8 | How many point lights and spotlights are used: first those that are marked as important, then the ones nearest to the camera. Each one costs a ray per pixel.; 1 to 64 |
+| `light_samples` | number | 1 | How many of the other lights are chosen for each pixel. More means less grain.; 1 to 8 |
+| `bounces` | number | 0 | How often light goes on from one surface to the next. 0: light from the sky is only guessed. Each bounce costs about two rays per pixel.; 0 to 8 |
+| `glow_lights` | true/false | false | Voxels that glow light their surroundings, if their material says so. |
 | `ambient_occlusion` | true/false | true | Corners and narrow places get less light from the sky. One ray per pixel. |
 | `ao_distance` | number | 48 | How far away something can still darken a place, in voxels.; 1 to 512 |
 | `ao_strength` | number | 1 | How dark closed in places become.; 0 to 1 |
-| `filter_light` | true/false | true | Smooths the grain of ambient occlusion across faces, without touching edges and textures. |
+| `limit_dots` | true/false | true | Cuts off very bright light that random paths find now and then. It loses a little light. |
+| `filter_light` | true/false | true | Smooths the grain of ambient occlusion and bounced light across faces, without touching edges and textures. |
+| `filter_reflections` | true/false | true | Smooths the grain of blurry reflections. |
+| `filter_shadows` | true/false | true | Smooths the grain of soft shadows. |
 | `filter_strength` | number | 2 | Each step reaches twice as far.; 1 to 5 |
+| `history_frames` | number | 0 | How many earlier frames are used again at most. More means less grain, and light that changes more slowly.; 0 to 64 |
+| `extra_paths` | number | 0 | How many more paths a pixel gets where no earlier frame can help, such as behind something that has moved.; 0 to 3 |
+| `bending` | true/false | false | Light changes its direction in glass and water, if the material says so. |
+| `frosting` | true/false | false | Glass with frosting blurs what is behind it. |
+| `ripples` | true/false | false | Small waves on the surface of water. |
+| `glass_ways` | text | "one" | One: each pixel shows either what is reflected or what is behind the glass, in turns, and the filter joins them. Both: slower, with less grain.; "one", "both" |
 | `water_shadows` | text | "none" | Shadows of highlights on the surface of glass and water. Light that falls through them has shadows in any case.; "none", "one light", "all lights" |
 | `max_transparent_surfaces` | number | 8 | How many transparent surfaces a ray passes through. Behind that, glass is drawn as opaque.; 1 to 32 |
 | `reflections` | true/false | false | Surfaces show what is around them. Without it, they reflect only the colour of the sky. |

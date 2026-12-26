@@ -17,6 +17,10 @@ constexpr gpu::Access kClear{VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER
 
 // Light that would add less than this to a pixel is not looked for. The tone mapping shows everything below 1.8e-4 as black.
 constexpr float kLightCutoffs[] = {2e-5f, 1e-3f, 4e-3f};
+// Light that has bounced is cut off there. White paper in the sun is about 1.
+constexpr float kBrightestDot = 16.0f;
+// What the bounces that are not traced add is taken to be this part of the light of the last one, times its colour, and so on.
+constexpr float kRestOfBounces = 0.6f;
 
 // Where inside its pixel the sample number n is, from -0.5 to 0.5: Roberts' R2 sequence, which fills the square evenly at
 // every length. The first one is in the middle.
@@ -51,6 +55,11 @@ Renderer::Renderer(gpu::Context& context, const RendererDesc& desc)
       filter_(context, scene_.setLayout(), desc.shaderDir, "filter", {As::Read, As::Write, As::Read, As::Read}, false),
       combine_(context, scene_.setLayout(), desc.shaderDir, "combine",
                {As::Read, As::Read, As::Read, As::Read, As::Read, As::Write, As::Write}, false),
+      grid_(context, scene_.setLayout(), desc.shaderDir, "light grid", {}, false, "light_grid"),
+      shadows_(context, scene_.setLayout(), desc.shaderDir, "shadows", {As::Read, As::Read, As::Read, As::BufferWrite}, true),
+      paths_(context, scene_.setLayout(), desc.shaderDir, "paths", {As::Read, As::Read, As::Read, As::Write, As::Write, As::Read}, true),
+      resolve_(context, scene_.setLayout(), desc.shaderDir, "resolve",
+               {As::Read, As::Read, As::Read, As::Read, As::Read, As::Read, As::BufferRead, As::Read, As::Read, As::BufferRead, As::Write, As::Write}, true),
       upscale_(context, scene_.setLayout(), desc.shaderDir, "upscaler",
                {As::Read, As::Read, As::Read, As::Sampled, As::Write, As::ReadWrite, As::Write}, false, "upscale"),
       finish_(context, scene_.setLayout(), desc.shaderDir, "finish", {As::Read, As::Write}, false) {
@@ -72,10 +81,20 @@ Renderer::Plan Renderer::planFor(const RenderSettings& s) const {
     };
     using enum SpecId;
     Plan plan;
+    plan.followsPaths = s.usesPaths();
+    plan.pick = with({Transparency, Water});
+    plan.primary = with({Transparency, Water, Particles, Reflections, BlurryReflections, SurfaceShadows}, {plan.followsPaths});
+    if (plan.followsPaths) {
+        plan.grid = with({});
+        plan.shadows = with({Transparency, Water, Particles});
+        plan.paths = with({Transparency, Water, Particles, Reflections, BlurryReflections}, {s.bounces > 0, s.ambientOcclusion});
+        plan.resolve = with({Particles}, {plan.hasFilter});
+        plan.upscale = with({}, {s.upscaler == Upscaler::Temporal, plan.hasFilter});
+        plan.finish = with({});
+        return plan;
+    }
     plan.hasReflections = reflections;
     plan.hasFilter = s.filterLight && s.ambientOcclusion;
-    plan.pick = with({Transparency, Water});
-    plan.primary = with({Transparency, Water, Particles, Reflections, BlurryReflections, SurfaceShadows});
     plan.light = with({Transparency, Water, Particles}, {s.ambientOcclusion});
     if (reflections) plan.reflect = with({Transparency, Water, Particles, Reflections, BlurryReflections});
     if (plan.hasFilter) plan.filter = with({});
@@ -83,6 +102,10 @@ Renderer::Plan Renderer::planFor(const RenderSettings& s) const {
     plan.upscale = with({}, {s.upscaler == Upscaler::Temporal, plan.hasFilter});
     plan.finish = with({});
     return plan;
+}
+
+std::vector<ComputePass*> Renderer::passes() {
+    return {&pick_, &primary_, &light_, &reflect_, &filter_, &combine_, &grid_, &shadows_, &paths_, &resolve_, &upscale_, &finish_};
 }
 
 bool Renderer::request(const Plan& plan) {
@@ -98,10 +121,14 @@ bool Renderer::request(const Plan& plan) {
         ask(reflect_, plan.reflect);
         ask(filter_, plan.filter);
         ask(combine_, plan.combine);
+        ask(grid_, plan.grid);
+        ask(shadows_, plan.shadows);
+        ask(paths_, plan.paths);
+        ask(resolve_, plan.resolve);
         ask(upscale_, plan.upscale);
         ask(finish_, plan.finish);
         if (isReady || compileInBackground_) return isReady;
-        for (ComputePass* pass : {&pick_, &primary_, &light_, &reflect_, &filter_, &combine_, &upscale_, &finish_}) pass->finishCompiling();
+        for (ComputePass* pass : passes()) pass->finishCompiling();
     }
     return isReady;
 }
@@ -135,7 +162,15 @@ void Renderer::createImages() {
     create(images_.surface, kUint, "surface");
     create(images_.front, kUint, "front surface");
     create(images_.motion, kHalf, "motion");
-    create(images_.signal[0], kHalf, "signal");
+    const bool paths = plan_.followsPaths;
+    create(images_.diffuse[0], kHalf, "diffuse light", paths);
+    create(images_.specular[0], kHalf, "mirrored light", paths);
+    create(images_.length, kHalf, "history length", paths);
+    if (!paths) {
+        images_.shadows = {};
+        shadowLights_ = 0;
+    }
+    create(images_.signal[0], kHalf, "signal", !paths);
     create(images_.signal[1], kHalf, "filtered signal 1", plan_.hasFilter);
     create(images_.signal[2], kHalf, "filtered signal 2", plan_.hasFilter);
     create(images_.color, kHalf, "colour");
@@ -146,8 +181,34 @@ void Renderer::createImages() {
     create(picture_, kHalf, "picture");
 }
 
+void Renderer::makeRoomForShadows() {
+    if (!isReady_ || !plan_.followsPaths) return; // the buffer goes with the images when it is not needed
+    const uint32_t lights = scene_.mainLamps() + 1;
+    if (lights <= shadowLights_) return;
+    context_.waitIdle();
+    dropImages();
+    shadowLights_ = lights;
+    const VkDeviceSize size = VkDeviceSize(extent_.width) * extent_.height * lights * sizeof(uint32_t);
+    images_.shadows[0].buffer = {};
+    images_.shadows[0].buffer = gpu::Buffer(context_, {.size = size, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, .memory = gpu::Memory::Device, .name = "shadows"});
+}
+
+LightOptions Renderer::lightOptions(const SceneView& view) const {
+    const RenderSettings& s = settings_;
+    LightOptions options{.mainLamps = s.mainLamps, .seconds = view.seconds};
+    if (!s.usesPaths()) {
+        options.directLamps = s.maxLights;
+        options.mainLamps = std::min(s.mainLamps, s.maxLights);
+        return options;
+    }
+    options.choosesAtRandom = s.otherLights == OtherLights::Random;
+    options.directLamps = options.choosesAtRandom ? 0 : s.maxLights - std::min(s.maxLights, s.mainLamps);
+    options.usesGlow = s.glowLights;
+    return options;
+}
+
 void Renderer::dropImages() {
-    for (ComputePass* pass : {&pick_, &primary_, &light_, &reflect_, &filter_, &combine_, &upscale_, &finish_}) pass->forgetSets();
+    for (ComputePass* pass : passes()) pass->forgetSets();
 }
 
 void Renderer::setExtent(VkExtent2D extent) {
@@ -156,6 +217,7 @@ void Renderer::setExtent(VkExtent2D extent) {
     extent_ = extent;
     dropImages();
     images_ = {};
+    shadowLights_ = 0;
     history_ = {};
     still_ = {};
     picture_ = {};
@@ -184,7 +246,13 @@ void Renderer::restartSequence() {
 }
 
 void Renderer::prepare(const SceneView& view) {
-    hasChanged_ |= scene_.prepare(view);
+    prepareScene(view);
+    makeRoomForShadows();
+}
+
+void Renderer::prepareScene(const SceneView& view) {
+    LightOptions lights = lightOptions(view);
+    hasChanged_ |= scene_.prepare(view, lights);
 
     const Plan plan = planFor(wanted_);
     if (isReady_ && wanted_ == settings_ && plan == plan_) {
@@ -203,6 +271,12 @@ void Renderer::prepare(const SceneView& view) {
     }
     settings_ = wanted_;
     hasChanged_ = true;
+    LightOptions wantedLights = lightOptions(view);
+    if (wantedLights != lights) {   // its lists were made for the old settings
+        wantedLights.seconds = 0.0f;
+        scene_.skip();
+        scene_.prepare(view, wantedLights);
+    }
 }
 
 gpu::Frame Renderer::frameFor(const SceneView& view, uint32_t frameSlot) const {
@@ -216,7 +290,7 @@ gpu::Frame Renderer::frameFor(const SceneView& view, uint32_t frameSlot) const {
     frame.frameIndex = frameIndex_;
     frame.maxSteps = settings_.maxSteps;
     frame.maxTransparentSurfaces = settings_.maxTransparentSurfaces;
-    frame.maxLights = settings_.maxLights;
+    frame.maxLights = settings_.usesPaths() ? scene_.mainLamps() + scene_.directLamps() : settings_.maxLights;
     frame.shadows = static_cast<uint32_t>(settings_.shadows);
     frame.unseen = kLightCutoffs[std::size_t(settings_.lightCutoff)];
     // The temporal upscaler finds details that are smaller than a pixel of the render resolution, so images stay as sharp as
@@ -228,7 +302,17 @@ gpu::Frame Renderer::frameFor(const SceneView& view, uint32_t frameSlot) const {
     frame.reflectionRoughness = settings_.reflectionRoughness;
     frame.sharpness = settings_.upscaler == Upscaler::Temporal || renderSize_ != frame.outputSize ? settings_.sharpness : 0.0f;
     frame.exposure = 1.0f;
-    frame.options = settings_.colourImages ? gpu::kUseColourImages : 0u;
+    frame.options = (settings_.colourImages ? gpu::kUseColourImages : 0u) | (settings_.bending ? gpu::kBendLight : 0u) |
+                    (settings_.frosting ? gpu::kFrostGlass : 0u) | (settings_.ripples ? gpu::kShowRipples : 0u);
+    frame.pictureSize = renderSize_;
+    frame.mainLamps = scene_.mainLamps();
+    frame.directLamps = scene_.directLamps();
+    frame.lightSamples = settings_.lightSamples;
+    frame.bounces = settings_.bounces;
+    frame.brightestDot = settings_.limitDots ? kBrightestDot : 1e20f;
+    frame.restOfBounces = kRestOfBounces;
+    frame.historyFrames = settings_.historyFrames;
+    frame.extraPaths = settings_.historyFrames > 0 ? settings_.extraPaths : 0;
     return frame;
 }
 
@@ -240,12 +324,28 @@ void Renderer::run(VkCommandBuffer cmd, ComputePass& pass, const Variant& varian
     pass.dispatch(cmd, pixels);
 }
 
-void Renderer::recordSample(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer) {
+void Renderer::recordPaths(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer) {
     Images& i = images_;
-    const glm::uvec2 output(extent_.width, extent_.height);
-    run(cmd, primary_, plan_.primary, {{i.radiance, As::Write}, {i.ambient, As::Write}, {i.throughput, As::Write}, {i.position, As::Write},
-                                       {i.surface, As::Write}, {i.front, As::Write}, {i.motion, As::Write}}, renderSize_);
-    timer.endPass(cmd, frameSlot, primary_.name());
+    if (scene_.entryCount() > gpu::kLookAtAll) {
+        constexpr uint32_t kSlots = gpu::kGridSize.x * gpu::kGridSize.y * gpu::kGridSize.z * gpu::kGridLights;
+        gpu::memoryBarrier(cmd, {kComputeWrite.stage, VK_ACCESS_2_SHADER_STORAGE_READ_BIT}, kComputeWrite); // of the sample before
+        run(cmd, grid_, plan_.grid, {}, {512, kSlots / 512});
+        gpu::memoryBarrier(cmd, kComputeWrite, {kComputeWrite.stage, VK_ACCESS_2_SHADER_STORAGE_READ_BIT});
+        timer.endPass(cmd, frameSlot, grid_.name());
+    }
+    run(cmd, shadows_, plan_.shadows, {{i.throughput, As::Read}, {i.position, As::Read}, {i.surface, As::Read}, {i.shadows[0], As::BufferWrite}}, renderSize_);
+    timer.endPass(cmd, frameSlot, shadows_.name());
+    run(cmd, paths_, plan_.paths, {{i.throughput, As::Read}, {i.position, As::Read}, {i.surface, As::Read}, {i.diffuse[0], As::Write}, {i.specular[0], As::Write},
+                                   {i.length, As::Read}}, renderSize_);
+    timer.endPass(cmd, frameSlot, paths_.name());
+    RenderImage& raw = plan_.hasFilter ? i.rawColor : i.color;
+    run(cmd, resolve_, plan_.resolve, {{i.radiance, As::Read}, {i.throughput, As::Read}, {i.position, As::Read}, {i.surface, As::Read}, {i.diffuse[0], As::Read}, {i.specular[0], As::Read},
+                                       {i.shadows[0], As::BufferRead}, {i.diffuse[0], As::Read}, {i.specular[0], As::Read}, {i.shadows[0], As::BufferRead}, {i.color, As::Write}, {raw, As::Write}}, renderSize_);
+    timer.endPass(cmd, frameSlot, resolve_.name());
+}
+
+void Renderer::recordFast(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer) {
+    Images& i = images_;
     run(cmd, light_, plan_.light, {{i.radiance, As::ReadWrite}, {i.ambient, As::Read}, {i.throughput, As::Read}, {i.position, As::Read},
                                    {i.surface, As::Read}, {i.front, As::Read}, {i.signal[0], As::Write}}, renderSize_);
     timer.endPass(cmd, frameSlot, light_.name());
@@ -267,6 +367,17 @@ void Renderer::recordSample(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTim
     run(cmd, combine_, plan_.combine, {{i.radiance, As::Read}, {i.ambient, As::Read}, {i.surface, As::Read}, {i.signal[signal], As::Read}, {i.signal[0], As::Read},
                                        {i.color, As::Write}, {raw, As::Write}}, renderSize_);
     timer.endPass(cmd, frameSlot, combine_.name());
+}
+
+void Renderer::recordSample(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer) {
+    Images& i = images_;
+    const glm::uvec2 output(extent_.width, extent_.height);
+    run(cmd, primary_, plan_.primary, {{i.radiance, As::Write}, {i.ambient, As::Write}, {i.throughput, As::Write}, {i.position, As::Write},
+                                       {i.surface, As::Write}, {i.front, As::Write}, {i.motion, As::Write}}, renderSize_);
+    timer.endPass(cmd, frameSlot, primary_.name());
+    if (plan_.followsPaths) recordPaths(cmd, frameSlot, timer);
+    else recordFast(cmd, frameSlot, timer);
+    RenderImage& raw = plan_.hasFilter ? i.rawColor : i.color;
     RenderImage& before = history_[historyIndex_];
     historyIndex_ ^= 1u;
     run(cmd, upscale_, plan_.upscale, {{i.color, As::Read}, {raw, As::Read}, {i.motion, As::Read}, {before, As::Sampled}, {history_[historyIndex_], As::Write},
@@ -329,7 +440,7 @@ bool Renderer::reloadShaderIfChanged() {
     if (now < nextShaderCheck_) return false;
     nextShaderCheck_ = now + std::chrono::milliseconds(300);
     bool reloaded = false;
-    for (ComputePass* pass : {&pick_, &primary_, &light_, &reflect_, &filter_, &combine_, &upscale_, &finish_}) reloaded |= pass->reloadIfChanged();
+    for (ComputePass* pass : passes()) reloaded |= pass->reloadIfChanged();
     hasChanged_ |= reloaded;
     return reloaded;
 }

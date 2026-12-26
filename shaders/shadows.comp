@@ -1,0 +1,40 @@
+// What arrives from each main light at the seen surface: one ray for each, to somewhere on the light (design v4 5.2). How bright
+// the light is there is calculated later, without any grain.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "include/trace.glsl"
+#include "include/shadow_buffer.glsl"
+
+layout(set = 1, binding = 0, rgba16f) uniform readonly image2D throughputImage;
+layout(set = 1, binding = 1, rgba32f) uniform readonly image2D positionImage;
+layout(set = 1, binding = 2, rgba32ui) uniform readonly uimage2D surfaceImage;
+layout(set = 1, binding = 3, scalar) writeonly buffer ShadowBlock { uint shadows[]; };
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, ivec2(frame.renderSize)))) return;
+    seedRng(uvec2(pixel) + frame.origin, 8u);
+    const uvec4 seen = imageLoad(surfaceImage, pixel);
+    const vec4 position = imageLoad(positionImage, pixel);
+    Hit hit;
+    Surface surface;
+    vec3 v = vec3(0.0);
+    if ((seen.x & kSeen) != 0u) {
+        hit = unpackHit(position.xyz, position.w, seen.x, seen.y, seen.z);
+        surface = surfaceSeen(hit, seen);
+        v = -unpackDirection(seen.w);
+    }
+    const float darkest = frame.unseen / max(largest(imageLoad(throughputImage, pixel).rgb) * frame.exposure, 1e-20);
+    const uint count = frame.mainLamps + 1u;
+    for (uint i = 0u; i < count; ++i) {
+        vec3 l, arrived = vec3(1.0);
+        float distance;
+        if ((seen.x & kSeen) != 0u) {
+            const vec3 light = lightFrom(i, hit.rayOrigin, l, distance);
+            if (frame.shadows == kShadowsSoft) softenShadow(i, hit.rayOrigin, l, distance);
+            if (frame.shadows != kShadowsOff && largest(light) > 0.0 && largest(light * evaluateBrdf(surface, hit.normal, v, l)) > darkest)
+                arrived = lightThrough(hit, l, distance, vec3(1.0), 1e-3);
+        }
+        shadows[shadowPlace(pixel, i)] = packShadow(arrived, 1.0);
+    }
+}

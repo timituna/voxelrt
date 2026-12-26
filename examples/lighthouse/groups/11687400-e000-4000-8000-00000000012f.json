@@ -1,5 +1,5 @@
 {
-  "version": 4,
+  "version": 5,
   "name": "Lighthouse",
   "savedAsBlueprint": false,
   "imageOffset": [
@@ -108,7 +108,9 @@
           ],
           "intensity": 5.0,
           "range": 70.0,
-          "important": false
+          "important": false,
+          "size": 1.0,
+          "falloff": "By range"
         }
       }
     },
@@ -139,7 +141,9 @@
           ],
           "intensity": 5.0,
           "range": 70.0,
-          "important": false
+          "important": false,
+          "size": 1.0,
+          "falloff": "By range"
         }
       }
     },
@@ -170,7 +174,9 @@
           ],
           "intensity": 5.0,
           "range": 70.0,
-          "important": false
+          "important": false,
+          "size": 1.0,
+          "falloff": "By range"
         }
       }
     },
@@ -201,7 +207,9 @@
           ],
           "intensity": 5.0,
           "range": 70.0,
-          "important": false
+          "important": false,
+          "size": 1.0,
+          "falloff": "By range"
         }
       }
     }

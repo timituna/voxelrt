@@ -14,12 +14,16 @@ const std::map<std::string, std::string, std::less<>> kHelp{
     {"albedo", "The colour of the surface."},
     {"roughness", "0 = polished, 1 = matt."},
     {"metallic", "0 = plastic, wood, stone and so on; 1 = metal. Metals look dark while reflections are off."},
-    {"transmission", "0 = opaque, 1 = clear as glass. Light passes straight through and takes the colour of the material."},
+    {"transmission", "0 = opaque, 1 = clear as glass. The light that passes through takes the colour of the material."},
     {"tintDistance", "After how many voxels the light has taken the full colour. Small = deeply coloured, large = almost clear."},
     {"layout", "Which sides of a voxel have an image of their own."},
     {"imageSize", "How many voxels one repetition covers: 1 puts the whole image on every voxel, 16 spreads it over 16 voxels."},
     {"filter", "How the image looks from near: with sharp pixels, or smooth."},
-    {"emission", "How strongly the voxels glow. They look bright but light nothing else: add a point light for that."},
+    {"emission", "How strongly the voxels glow. In the Path traced mode they light what is around them. In the Fast mode they only look bright: add a point light for that."},
+    {"lightsSurroundings", "In the Path traced mode the voxels light what is around them. Off: they only look bright."},
+    {"bending", "How much light bends where it enters: water 1.33, glass 1.5, diamond 2.4. At 1 it goes straight on. Only in the Path traced mode."},
+    {"frosting", "0 = clear, 1 = like milk glass: what is behind it is blurred. Only in the Path traced mode."},
+    {"castsCaustics", "Its surface may gather light into bright patterns, as on the ground of a pool, if the graphics settings show them."},
 };
 
 const char* sideLabel(TextureLayout layout, Side side) {
@@ -47,7 +51,9 @@ struct VisibleFields {
     template <class... Args> void operator()(const char* name, Args&&... args) {
         const std::string_view field = name;
         const bool hasImage = std::any_of(before.images.begin(), before.images.end(), [](Uuid image) { return !image.isNull(); });
-        if (field == "tintDistance" && before.transmission == 0.0f) return;
+        const bool isForGlass = field == "tintDistance" || field == "bending" || field == "frosting" || field == "castsCaustics";
+        if (isForGlass && before.transmission == 0.0f) return;
+        if (field == "lightsSurroundings" && before.emission == 0.0f) return;
         if ((field == "imageSize" || field == "filter") && !hasImage) return;
         editor(name, std::forward<Args>(args)...);
     }
@@ -158,8 +164,10 @@ void drawMaterialsPanel(const PanelContext& c) {
     ImGui::TextDisabled("(?)");
     helpTooltip("Click a material to use it with Place, Paint and Box fill. A change is seen on every voxel that has the "
                 "material. Right-click for more.");
-    const TextureLayout layout = c.world.material(c.world.material(c.state.tools.material) ? c.state.tools.material : kDefaultNumber)->layout;
-    const float rows = layout == TextureLayout::AllSides ? 14.5f : layout == TextureLayout::TopSidesBottom ? 16.5f : 19.5f;
+    const MaterialAsset& shown = *c.world.material(c.world.material(c.state.tools.material) ? c.state.tools.material : kDefaultNumber);
+    const TextureLayout layout = shown.layout;
+    const float extra = (shown.transmission > 0.0f ? 3.0f : 0.0f) + (shown.emission > 0.0f ? 1.0f : 0.0f);
+    const float rows = extra + (layout == TextureLayout::AllSides ? 14.5f : layout == TextureLayout::TopSidesBottom ? 16.5f : 19.5f);
     const float editorHeight = ImGui::GetFrameHeightWithSpacing() * rows;
     const float listHeight = std::max(ImGui::GetFrameHeightWithSpacing() * 4.0f, ImGui::GetContentRegionAvail().y - editorHeight);
     if (ImGui::BeginChild("list", {0.0f, listHeight}, ImGuiChildFlags_Borders)) drawList(c);

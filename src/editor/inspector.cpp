@@ -175,6 +175,12 @@ void drawEmitter(const PanelContext& c, ParticleEmitter& emitter, FieldEditor& f
     if (!c.isPlaying()) ImGui::TextDisabled("They appear when the scene is played.");
 }
 
+const std::map<std::string, std::string, std::less<>> kLightHelp{
+    {"size", "The larger the light, the softer its shadows, if the graphics settings show soft ones. The sun is given by its angle in the sky, about 0.5 degrees; everything else by its radius in voxels"},
+    {"range", "In voxels. At a fifth of it a lamp with physical falloff is as bright as its intensity"},
+    {"falloff", "By range: no light arrives beyond the range. Physical: a quarter of the light at twice the distance, without an end"},
+    {"important", "Its shadows and its light are kept when there are more lamps than the graphics settings allow"}};
+
 void drawComponent(const PanelContext& c, Entity entity, Uuid id, std::size_t type) {
     const entt::registry& registry = c.world.registry();
     const EntityKey key = keyOf(c.world, entity, type);
@@ -200,7 +206,10 @@ void drawComponent(const PanelContext& c, Entity entity, Uuid id, std::size_t ty
         else if (transform && registry.all_of<GroupRef>(entity) && !c.isPlaying()) groupPosition(c, entity, id, *transform, visitor);
         else if (group) groupContents(c, id, *group);
         else if (Scripts* scripts = std::get_if<Scripts>(&*component)) visitor.changed |= drawScripts(c, entity, *scripts);
-        else std::visit([&](auto& value) { visit(value, visitor); }, *component);
+        else {
+            if (type == componentIndex<SunLight>() || type == componentIndex<PointLight>() || type == componentIndex<SpotLight>()) visitor.help = &kLightHelp;
+            std::visit([&](auto& value) { visit(value, visitor); }, *component);
+        }
         if (visitor.changed) {
             const Name* name = std::get_if<Name>(&*component);
             // Renaming a group also renames what it is a copy of, if it is the only one.

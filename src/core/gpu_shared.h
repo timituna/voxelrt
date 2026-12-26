@@ -22,20 +22,37 @@ VX_CONST uint kLocalSize      = 8u;
 VX_CONST uint kNone           = 0xFFFFFFFFu;
 
 // All lengths are in voxels (design v2 4.4).
-struct Material {                      // 52 B
+struct Material {                      // 64 B
     vec3  albedo;       float roughness;
     float metallic;     float emission;
     float transmission; float tintDistance;
     uvec3 images;       float imageScale;       // one more than the index of the image for each Side, 16 bits each; 0 = none
     uint  flags;                                // imageScale: repetitions per voxel
+    float bending;      float frosting; uint _r;
 };
 VX_CONST uint kSmooth         = 1u;    // Material::flags: how its images are magnified
+VX_CONST uint kLightsUp       = 2u;    // its emission lights what is around it
+VX_CONST uint kCastsCaustics  = 4u;
 VX_CONST uint kImages         = 256u;  // that the shader can choose from
-struct Light {                         // 52 B: a point light or a spotlight
+struct Light {                         // 68 B: a point light or a spotlight
     vec3 position;      float range;
     vec3 color;         float intensity;
     vec3 direction;     float coneScale;        // the light in a direction at the angle a from this one is
     float coneOffset;                           // clamp(cos(a) * coneScale + coneOffset, 0, 1)
+    float size;         float exact;            // exact: the part of its light that belongs to the main lights
+    uint  isPhysical;   float beam;             // its light does not end at the range; how much of its beam is shown
+};
+
+// Voxels that glow, 8^3 at a time, as lights (ADR-0050). Copies of a volume share them.
+struct GlowBrick {                     // 96 B
+    uvec2 cells[8];                             // those that glow and are not hidden by others in the same chunk
+    ivec3 corner;       uint count;             // in the cells of the volume; how many of `cells` are set
+    vec3  radiance;     float _r;               // mean of all
+};
+// All lights except the main ones: glowing bricks and lamps.
+struct LightEntry {                    // 16 B
+    uint  light;        uint instance;          // instance = kNone: a lamp, lights[light]. Otherwise glowBricks[light] of it
+    float power;        float upTo;             // upTo: the share of all power that this one and those before it have
 };
 
 struct Scene {                         // uniform buffer, 96 B. What belongs to the project
@@ -46,7 +63,7 @@ struct Scene {                         // uniform buffer, 96 B. What belongs to 
     uint dimSky;       uint  hides;    // while a group is open, everything outside of it is dimmed. hides: something
                                        // has kNotForCamera
     uint cameraMedium; uint particleNodes;     // what the camera is in: the material of water, or kNone
-    uint _r0;          uint _r1;        uint _r2;       uint _r3;
+    uint entryCount;   float sunSize;   uint _r2;       uint _r3; // of lightEntries; half of the angle of the sun
 };
 
 // What a chunk that is not all one material has in it, so that a ray can cross the empty parts in few steps.
@@ -70,6 +87,7 @@ VX_CONST uint kNotForCamera   = 8u;    // the camera is inside of it: seen in re
 // blocks, see WaterSurface::blocks. regionMin.y is the lowest of all. regionDims.z is the number of its material. Its cells are those of the world.
 VX_CONST uint kWater          = 16u;
 VX_CONST uint kMoved          = 64u;   // it was somewhere else in the last frame
+VX_CONST uint kGlowIsListed   = 128u;  // everything in it that glows is in lightEntries, unless it is transparent
 VX_CONST uint kMayBeCovered   = 32u;   // something transparent with a higher priority may have voxels in the same cells
 
 // One visible volume: a group or the loose voxels. The cells of those that are not turned lie on the grid of the
@@ -102,10 +120,18 @@ struct PickResult {                    // what the ray through the cursor pixel 
 
 VX_CONST uint kBlueNoiseSize  = 64u;   // edge of the pattern of blue_noise.h
 
+// Around the camera, each region has some of the lights, those that matter there more often (ADR-0049).
+VX_CONST uint kGridCell       = 32u;   // edge of a region, in voxels
+VX_CONST uvec3 kGridSize      = uvec3(32u, 16u, 32u);
+VX_CONST uint kGridLights     = 16u;   // in each region
+VX_CONST uint kLookAtAll      = 16u;   // if there are not more lights than that, no such list is needed
+
 struct View { vec3 position; float tanHalfFovY; vec3 right; float aspect; vec3 up; float maxDistance; vec3 forward; float _r; };
 
 VX_CONST uint kShadowsOff     = 0u;    // Frame::shadows
 VX_CONST uint kShadowsHard    = 1u;
+VX_CONST uint kShadowsSoft    = 2u;
+VX_CONST uint kMaxMainLights  = 17u;   // the sun and 16 lamps
 
 struct Frame {                         // uniform buffer, one per frame in flight. Numbers from the settings are here, too, so
     View  camera; View previous;       // that a change needs no new shader. previous: of the last frame
@@ -121,8 +147,16 @@ struct Frame {                         // uniform buffer, one per frame in fligh
     float sharpness;
     float exposure;
     uint  options;                              // see kUseColourImages
+    uvec2 pictureSize; uvec2 origin;            // of the camera's picture, of which renderSize pixels from `origin` on are rendered
+    uint  mainLamps;   uint  directLamps;       // the first lamps are main lights, and so many after them get a ray each
+    uint  lightSamples; uint bounces;           // rays to other lights, chosen at random
+    float brightestDot; float restOfBounces;    // light of a path beyond the first is cut off there; what the bounces after the
+    uint  historyFrames; uint extraPaths;       // last one are taken to add, as a part of the light of the last one
 };
 VX_CONST uint kUseColourImages = 1u;
+VX_CONST uint kBendLight      = 2u;
+VX_CONST uint kFrostGlass     = 4u;
+VX_CONST uint kShowRipples    = 8u;
 
 VX_CONST uint kFirstSample    = 1u;    // of the frame: earlier images are those of the frame before
 VX_CONST uint kForgetHistory  = 2u;    // there are none, or they show something else
@@ -137,7 +171,7 @@ struct Step {                          // push constants, 48 B: what differs bet
 };
 
 #ifdef __cplusplus
-  static_assert(sizeof(Material) == 52 && sizeof(Light) == 52);
+  static_assert(sizeof(Material) == 64 && sizeof(Light) == 68 && sizeof(GlowBrick) == 96 && sizeof(LightEntry) == 16);
   static_assert(sizeof(Scene) == 96);
   static_assert(sizeof(VolumeInstance) == 252 && sizeof(Node) == 32 && sizeof(PickResult) == 24);
   static_assert(sizeof(View) == 64 && sizeof(Step) == 48 && sizeof(ChunkBricks) == 264);

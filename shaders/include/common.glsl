@@ -15,6 +15,8 @@ layout(set = 0, binding = 7, scalar) readonly buffer MaterialBlock { Material ma
 layout(set = 0, binding = 8, scalar) writeonly buffer PickBlock { PickResult picks[2]; };   // one per frame in flight
 layout(set = 0, binding = 9, scalar) readonly buffer TableBlock { uint chunkTable[]; };     // see kUniform
 layout(set = 0, binding = 10, scalar) readonly buffer NodeBlock { Node nodes[]; };
+layout(set = 0, binding = 16, scalar) readonly buffer GlowBlock { GlowBrick glowBricks[]; };
+layout(set = 0, binding = 17, scalar) readonly buffer EntryBlock { LightEntry lightEntries[]; };
 layout(push_constant, scalar) uniform StepBlock { Step step_; };
 
 // What a pass does not need is left out of its pipeline. Must match SpecId in passes/compute_pass.h.
@@ -49,7 +51,7 @@ struct Hit {
 Material materialOf(Hit hit) {
     if (!PARTICLES || hit.material != kParticle) return materials[hit.material];
     const vec3 color = vec3(hit.instance & 1023u, (hit.instance >> 10) & 1023u, hit.instance >> 20) / 1023.0;
-    return Material(color * color, 0.9, 0.0, 0.0, 0.0, 1.0, uvec3(0u), 1.0, 0u);
+    return Material(color * color, 0.9, 0.0, 0.0, 0.0, 1.0, uvec3(0u), 1.0, 0u, 1.0, 0.0, 0u);
 }
 
 // The share of the light that a surface lets through. Metals let nothing through.
@@ -59,6 +61,10 @@ float transmissionOf(Material m) {
 
 float largest(vec3 v) {
     return max(v.x, max(v.y, v.z));
+}
+
+float luminance(vec3 color) {
+    return dot(color, vec3(0.2126, 0.7152, 0.0722));
 }
 
 #endif

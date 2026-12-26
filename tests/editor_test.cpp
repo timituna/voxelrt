@@ -306,7 +306,8 @@ VX_TEST("editor.new_components_begin_with_what_the_scene_says") {
     updateDerived(world);
     const FollowCamera follow = std::get<FollowCamera>(first(camera, componentIndex<FollowCamera>()));
     CHECK(follow.target == body && follow.height == 17.0f);
-    CHECK(first(body, componentIndex<PointLight>()) == defaultComponent(componentIndex<PointLight>()));
+    CHECK(std::get<PointLight>(first(body, componentIndex<PointLight>())).falloff == Falloff::Physical);
+    CHECK(first(body, componentIndex<Collision>()) == defaultComponent(componentIndex<Collision>()));
 }
 
 // ---- play ----------------------------------------------------------------------------------------------

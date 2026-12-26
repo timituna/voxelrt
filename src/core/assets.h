@@ -46,6 +46,10 @@ struct MaterialAsset {
     float emission = 0.0f;
     float transmission = 0.0f;  // 0 = opaque, 1 = clear
     float tintDistance = 1.0f;  // distance in voxels at which light takes the full tint
+    float bending = 1.0f;       // of light that passes through: 1 = none, water 1.33, glass 1.5
+    float frosting = 0.0f;      // of transparent materials: 0 = clear
+    bool castsCaustics = true;
+    bool lightsSurroundings = true; // if it has emission. Off in projects from before version 5
     TextureLayout layout = TextureLayout::AllSides;
     std::array<Uuid, kSides> images{}; // by Side; null = none
     float imageSize = 16.0f;    // how many voxels one repetition covers

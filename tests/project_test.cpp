@@ -849,6 +849,22 @@ void buildSampleProject(World& world, int version) { // what it is in memory, wh
         lamp.filter = TextureFilter::Smooth;
         apply(SetMaterial{id(3), lamp});
     }
+    if (version >= 5) {
+        MaterialAsset glass = *world.material(3);
+        glass.bending = 1.5f;
+        glass.frosting = 0.25f;
+        glass.castsCaustics = false;
+        apply(SetMaterial{id(2), glass});
+        apply(CreateEntity{id(32), {Name{"Bulb"}, at({4, 9, 2}), PointLight{.range = 50.0f, .size = 2.5f, .falloff = Falloff::Physical}}});
+        apply(CreateEntity{id(33), {Name{"Sun"}, at({0, 0, 0}), SunLight{.size = 0.05f}}});
+    } else {
+        std::vector<std::pair<Uuid, MaterialAsset>> all; // voxels that glow did not light anything
+        world.assets().materials.forEach([&](AssetHandle<MaterialAsset>, const AssetInfo& info, const MaterialAsset& material) { all.push_back({info.id, material}); });
+        for (auto& [material, value] : all) {
+            value.lightsSurroundings = false;
+            apply(SetMaterial{material, value});
+        }
+    }
     // The order in old projects: by a number, and then by id.
     apply(CreateEntity{id(20), {Name{"Settings"}, Environment{{0.2f, 0.4f, 0.8f}, {0.7f, 0.8f, 0.8f}, 0.7f}}});
     apply(CreateEntity{id(21), {Name{"Camera"}, Transform{{0, 40, 60}, {0.9659258f, -0.2588190f, 0, 0}}, Camera{0.9f, 500.0f}, ActiveCamera{}}});

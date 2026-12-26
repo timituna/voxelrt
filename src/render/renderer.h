@@ -79,13 +79,17 @@ public:
 private:
     // Which passes run, and with which pipelines. It follows from the settings and from what is in the scene.
     struct Plan {
-        Variant pick, primary, light, reflect, filter, combine, upscale, finish;
+        Variant pick, primary, light, reflect, filter, combine, grid, shadows, paths, resolve, upscale, finish;
         bool hasReflections = false, hasFilter = false;
+        bool followsPaths = false; // other passes light the scene then (ADR-0047)
         bool operator==(const Plan&) const = default;
     };
     struct Images { // of the render resolution; those that the plan does not need are empty
         RenderImage radiance, ambient, throughput, position, surface, front, motion;
         std::array<RenderImage, 3> signal; // as traced; the filter goes back and forth between the others
+        std::array<RenderImage, 3> diffuse, specular; // likewise, of the path tracer
+        RenderImage length; // of what is known from earlier frames
+        std::array<RenderBuffer, 3> shadows; // of the main lights, see shadow_buffer.glsl
         RenderImage color, rawColor;
     };
 
@@ -93,9 +97,15 @@ private:
     bool request(const Plan& plan); // true: all of its pipelines are ready
     void createImages(); // those of the plan that are missing
     void dropImages();
+    void makeRoomForShadows();
+    void prepareScene(const SceneView& view);
     ResolutionScaler::Limits scaleLimits() const;
     gpu::Frame frameFor(const SceneView& view, uint32_t frameSlot) const;
     void run(VkCommandBuffer cmd, ComputePass& pass, const Variant& variant, std::initializer_list<Use> uses, glm::uvec2 pixels);
+    void recordFast(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer);
+    void recordPaths(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer);
+    LightOptions lightOptions(const SceneView& view) const;
+    std::vector<ComputePass*> passes();
     void recordSample(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer);
 
     gpu::Context& context_;
@@ -106,7 +116,8 @@ private:
     Plan plan_;
     bool isReady_ = false, isCompiling_ = false; // is there a plan with pipelines? is there going to be a new one?
 
-    ComputePass pick_, primary_, light_, reflect_, filter_, combine_, upscale_, finish_;
+    ComputePass pick_, primary_, light_, reflect_, filter_, combine_, grid_, shadows_, paths_, resolve_, upscale_, finish_;
+    uint32_t shadowLights_ = 0; // that images_.shadows has room for
     std::chrono::steady_clock::time_point nextShaderCheck_{};
 
     Images images_;

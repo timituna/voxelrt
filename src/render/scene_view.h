@@ -67,13 +67,16 @@ struct ViewOptions {
         std::optional<float> fovY;
     };
     std::optional<Pose> camera = {}; // instead of where the active one is
+    float seconds = 1.0f / 60.0f;    // since the last frame: for what changes gradually
 };
 
 struct SceneView {
     bool hasCamera = false; // false: `camera` is a default and the UI should say so
     CameraView camera;
     gpu::Scene scene{};
-    std::vector<gpu::Light> lights; // the most important ones first; the settings say how many are used
+    std::vector<gpu::Light> lights; // the most important ones first; the settings say how many are used. exact: 1 = marked as important
+    std::vector<Uuid> lightIds;     // whose they are
+    float seconds = 1.0f / 60.0f;   // since the last frame
     std::vector<VolumeView> volumes;
     std::vector<InstanceView> instances;  // at most gpu::kMaxInstances
     uint32_t instancesLeftOut = 0;        // beyond that limit

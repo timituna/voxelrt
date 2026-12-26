@@ -33,12 +33,16 @@ template <class V> void visit(ActiveCamera&, V&) {}
 template <class V> void visit(SunLight& c, V& v) {
     v("color", c.color, Color{});
     v("intensity", c.intensity, Range{0.0f, 100.0f});
+    v("size", c.size, Angle{0.0f, 0.7854f});
 }
+inline constexpr const char* kFalloffNames[] = {"By range", "Physical"};
 template <class V> void visit(PointLight& c, V& v) {
     v("color", c.color, Color{});
     v("intensity", c.intensity, Range{0.0f, 100.0f});
     v("range", c.range, Range{0.0f, 1000.0f});
     v("important", c.important);
+    v("size", c.size, Range{0.0f, 100.0f});
+    v("falloff", c.falloff, Choices{kFalloffNames});
 }
 template <class V> void visit(SpotLight& c, V& v) {
     v("color", c.color, Color{});
@@ -47,6 +51,8 @@ template <class V> void visit(SpotLight& c, V& v) {
     v("innerAngle", c.innerAngle, Angle{0.0f, 1.5533f});
     v("outerAngle", c.outerAngle, Angle{0.0f, 1.5533f});
     v("important", c.important);
+    v("size", c.size, Range{0.0f, 100.0f});
+    v("falloff", c.falloff, Choices{kFalloffNames});
 }
 template <class V> void visit(Scripts& c, V& v) {
     v("list", c.list);
@@ -118,6 +124,10 @@ template <class V> void visit(MaterialAsset& m, V& v) {
     v("emission", m.emission, Range{0.0f, 1000.0f});
     v("transmission", m.transmission, Range{0.0f, 1.0f});
     v("tintDistance", m.tintDistance, Range{0.01f, 10000.0f});
+    v("bending", m.bending, Range{1.0f, 3.0f});
+    v("frosting", m.frosting, Range{0.0f, 1.0f});
+    v("castsCaustics", m.castsCaustics);
+    v("lightsSurroundings", m.lightsSurroundings);
     v("layout", m.layout, Choices{kTextureLayoutNames});
     v("imageTop", m.images[std::size_t(Side::Top)], ImageRef{});
     v("imageBottom", m.images[std::size_t(Side::Bottom)], ImageRef{});

@@ -6,6 +6,7 @@
 #include "core/voxel_ops.h"
 #include "gpu/resources.h"
 #include "gpu/staging_ring.h"
+#include "render/light_list.h"
 #include "render/scene_view.h"
 
 #include <array>
@@ -44,7 +45,7 @@ public:
     // Once per frame, before record(). Small changes are uploaded by record(). Large ones, such as a whole project, are
     // uploaded here, waiting for the GPU, unless SceneView::spreadUploads says that they may take several frames.
     // Returns whether anything is different from the last time.
-    bool prepare(const SceneView& view);
+    bool prepare(const SceneView& view, const LightOptions& lights = {});
     // When the slot's fence has signalled:
     void setFrame(uint32_t frameSlot, const gpu::Frame& frame);
     void record(VkCommandBuffer cmd, uint32_t frameSlot) { recordUploads(cmd, frameSlot); }
@@ -59,6 +60,11 @@ public:
     bool hasTransparency() const { return hasTransparency_; } // some visible voxel or water is transparent
     bool hasWater() const { return hasWater_; }
     bool mayHaveParticles() const { return mayHaveParticles_; }
+
+    uint32_t mainLamps() const { return mainLampCount_; } // that have a part in the main lights: the first ones in the list
+    uint32_t directLamps() const { return directLamps_; } // that come after them and get a ray each
+    uint32_t entryCount() const { return static_cast<uint32_t>(entries_.contents.size()); } // of all other lights
+    const MainLamps& lamps() const { return lamps_; }
 
     const std::string& problem() const { return problem_; } // non-empty: why something is not shown
     bool isMemoryFull() const { return isMemoryFull_; }     // that is why
@@ -94,6 +100,12 @@ private:
         uint64_t revision = 0, materialsRevision = 0;
         CellBox box;              // of everything solid
         bool transparent = false; // some of its voxels are
+        struct Glow {
+            std::shared_ptr<const Chunk> chunk;
+            std::vector<gpu::GlowBrick> bricks; // relative to it
+        };
+        std::map<ChunkCoord, Glow> glow; // of the chunks with something that glows
+        uint32_t firstGlow = 0, glowCount = 0; // in glowBricks_
         uint32_t directory = 0;   // where it begins in tables_, see gpu_shared.h
         glm::ivec3 regionLo{0};
         glm::uvec3 regions{0};    // 0: it did not fit
@@ -127,6 +139,8 @@ private:
     void updateTables(const SceneView& view, bool chunksChanged);
     void updateInstances(const SceneView& view, gpu::Scene& scene);
     void updateTextures(const SceneView& view);
+    void updateGlow(const SceneView& view, const LightOptions& options);
+    void updateLights(const SceneView& view, const LightOptions& options, gpu::Scene& scene);
     void updateWater(const SceneView& view);
     void updateParticles(const SceneView& view, gpu::Scene& scene);
     void uploadNow();
@@ -149,6 +163,8 @@ private:
 
     Mirror<gpu::Scene> scene_;
     Mirror<gpu::Light> lights_;
+    Mirror<gpu::GlowBrick> glowBricks_;
+    Mirror<gpu::LightEntry> entries_;
     Mirror<gpu::VolumeInstance> instances_;
     Mirror<uint32_t> tables_;
     Mirror<gpu::Material> materials_;
@@ -159,6 +175,7 @@ private:
     gpu::Buffer frames_; // one gpu::Frame for each frame in flight
     VkDeviceSize frameStride_ = 0;
     gpu::Buffer water_;
+    gpu::Buffer lightGrid_; // written by a pass
     std::vector<uint32_t> waterWords_;     // what is in it, see gpu::kWater
     std::vector<WaterPlace> waterPlaces_;  // of each one in SceneView::waters
     std::vector<uint64_t> waterRevisions_; // likewise
@@ -179,6 +196,10 @@ private:
     uint32_t lastId_ = 0;
     std::vector<Box> boxes_;          // by instance index: what the tree was made from
     std::size_t watersInTree_ = 0;    // the last ones of boxes_
+    MainLamps lamps_;
+    uint32_t mainLampCount_ = 0, directLamps_ = 0;
+    std::vector<uint64_t> glowVolumes_; // whose bricks are in glowBricks_, with their revisions
+    std::vector<uint64_t> instanceVolumes_; // by instance index: the identity of what it shows; 0: water
     bool hasTransparency_ = false, hasWater_ = false, mayHaveParticles_ = false;
     std::string problem_;
     bool isMemoryFull_ = false;

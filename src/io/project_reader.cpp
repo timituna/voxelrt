@@ -130,6 +130,7 @@ void ProjectReader::readMaterials(bool numbered) {
             continue;
         }
         Entry entry{*id, nameIn(json, "Material"), {}};
+        entry.value.lightsSurroundings = versionOf(root) >= 5; // before, people have put lamps next to what glows
         JsonReader reader(json);
         visit(entry.value, reader);
         if (!reader.problem().empty()) lost(std::format("Material \"{}\": {}; using the default.", entry.name, reader.problem()));

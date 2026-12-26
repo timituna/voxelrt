@@ -6,7 +6,7 @@
 
 void main() {
     if (gl_GlobalInvocationID.xy != uvec2(0u)) return;
-    const Ray ray = cameraRay(vec2(frame.cursor), vec2(frame.outputSize));
+    const Ray ray = rayThrough((vec2(frame.cursor) + 0.5) / vec2(frame.outputSize));
     Hit hit;
     isFromCamera = scene.hides != 0u;
     PickResult result = PickResult(ivec3(0), 0u, 0u, 0u);

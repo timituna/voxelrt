@@ -55,6 +55,7 @@ void extractEnvironment(const World& world, gpu::Scene& scene) {
         scene.sunDirection = -glm::normalize(glm::vec3(worldMatrix(registry, sun)[2]));
         scene.sunColor = registry.get<SunLight>(sun).color;
         scene.sunIntensity = registry.get<SunLight>(sun).intensity;
+        scene.sunSize = registry.get<SunLight>(sun).size * 0.5f;
     }
 }
 
@@ -70,10 +71,12 @@ void extractLights(const entt::registry& registry, SceneView& view) {
     std::vector<Candidate> candidates;
     const auto add = [&](Uuid id, const auto& light, const WorldTransform& pose, std::size_t kind, float coneScale, float coneOffset) {
         if (light.intensity <= 0.0f || light.range <= 0.0f) return;
+        const bool isPhysical = light.falloff == Falloff::Physical;
         const glm::vec3 position(pose.worldFromLocal[3]);
         candidates.push_back({light.important, glm::distance(position, view.camera.position), id, kind,
                               {.position = position, .range = light.range, .color = light.color, .intensity = light.intensity,
-                               .direction = -glm::normalize(glm::vec3(pose.worldFromLocal[2])), .coneScale = coneScale, .coneOffset = coneOffset}});
+                               .direction = -glm::normalize(glm::vec3(pose.worldFromLocal[2])), .coneScale = coneScale, .coneOffset = coneOffset,
+                               .size = light.size, .exact = light.important ? 1.0f : 0.0f, .isPhysical = isPhysical ? 1u : 0u}});
     };
     for (const auto [entity, id, light, pose] : registry.view<const PersistentId, const PointLight, const WorldTransform>(entt::exclude<Hidden>).each())
         add(id.value, light, pose, 0, 0.0f, 1.0f);
@@ -85,7 +88,10 @@ void extractLights(const entt::registry& registry, SceneView& view) {
     std::sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
         return std::tuple(!a.important, a.distance, a.id, a.kind) < std::tuple(!b.important, b.distance, b.id, b.kind);
     });
-    for (const Candidate& candidate : candidates) view.lights.push_back(candidate.light);
+    for (const Candidate& candidate : candidates) {
+        view.lights.push_back(candidate.light);
+        view.lightIds.push_back(candidate.id);
+    }
 }
 
 void extractMaterials(const World& world, SceneView& view) {
@@ -101,7 +107,8 @@ void extractMaterials(const World& world, SceneView& view) {
         if (view.materials.size() <= info.number) view.materials.resize(std::size_t(info.number) + 1);
         gpu::Material& out = view.materials[info.number];
         out = {.albedo = m.albedo, .roughness = m.roughness, .metallic = m.metallic, .emission = m.emission, .transmission = m.transmission,
-               .tintDistance = m.tintDistance, .images = {}, .imageScale = 1.0f / m.imageSize, .flags = m.filter == TextureFilter::Smooth ? gpu::kSmooth : 0u};
+               .tintDistance = m.tintDistance, .images = {}, .imageScale = 1.0f / m.imageSize, .flags = (m.filter == TextureFilter::Smooth ? gpu::kSmooth : 0u) | (m.lightsSurroundings ? gpu::kLightsUp : 0u) | (m.castsCaustics ? gpu::kCastsCaustics : 0u),
+               .bending = m.bending, .frosting = m.frosting};
         for (uint32_t side = 0; side < kSides; ++side)
             if (const auto image = images.find(imageOn(m, Side(side))); image != images.end()) out.images[int(side / 2)] |= image->second << (16 * (side % 2));
     });
@@ -172,6 +179,7 @@ void extractVolumes(World& world, const ViewOptions& options, SceneView& view) {
 
 SceneView extract(World& world, const ViewOptions& options) {
     SceneView view;
+    view.seconds = options.seconds;
     extractCamera(world.registry(), options, view);
     extractEnvironment(world, view.scene);
     extractLights(world.registry(), view);

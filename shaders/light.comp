@@ -17,7 +17,7 @@ layout(set = 1, binding = 6, rgba16f) uniform writeonly image2D signalImage;    
 void main() {
     const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(pixel, ivec2(frame.renderSize)))) return;
-    seedRng(uvec2(pixel), 8u);
+    seedRng(uvec2(pixel) + frame.origin, 8u);
 
     const uvec4 seen = imageLoad(surfaceImage, pixel);
     const vec4 position = imageLoad(positionImage, pixel);
@@ -35,7 +35,7 @@ void main() {
         if ((seen.x & kAoOfFront) != 0u) {
             const uvec4 front = imageLoad(frontImage, pixel);
             const float distance = uintBitsToFloat(front.x);
-            const Ray ray = cameraRay(vec2(pixel) + step_.jitter, vec2(frame.renderSize));
+            const Ray ray = cameraRay(vec2(pixel) + step_.jitter);
             hit = unpackHit(ray.origin + ray.dir * distance, distance, front.y, front.z, front.w);
         }
         // Transparent voxels do not darken anything.

@@ -69,6 +69,9 @@ uint materialAt(uint instance, ivec3 local) {
     return (chunkCells[(stored - 1u) * 16384u + (at >> 1)] >> ((at & 1u) * 16u)) & 0xFFFFu;
 }
 
+// Set when a ray had to give up after Frame::maxSteps: nobody knows what is there.
+bool ranOut = false;
+
 // While a ray comes from the camera and something must not be in its way (design v3 7.3).
 bool isFromCamera = false;
 
@@ -226,6 +229,7 @@ bool traceVolume(Node node, GridRay ray, float tMax, uint medium, bool endsWithM
             cell = ivec3(mix(vec3(inside), vec3(beyond), axis));
         }
         if (t > tMax || any(lessThan(cell, boxLo)) || any(greaterThanEqual(cell, boxHi))) break;
+        if (i + 1u == frame.maxSteps) ranOut = true;
     }
     if (inMedium) leave = Leave(min(t, min(tMax, tExit)), axis * vec3(stepDir));
     return false;

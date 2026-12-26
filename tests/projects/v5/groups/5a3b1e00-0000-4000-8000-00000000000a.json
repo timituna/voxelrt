@@ -1,0 +1,55 @@
+{
+  "version": 5,
+  "name": "Box",
+  "savedAsBlueprint": false,
+  "imageOffset": [
+    0,
+    0,
+    0
+  ],
+  "components": {
+    "SpotLight": {
+      "color": [
+        1.0,
+        0.8999999761581421,
+        0.800000011920929
+      ],
+      "intensity": 40.0,
+      "range": 900.0,
+      "innerAngle": 0.34906598925590515,
+      "outerAngle": 0.5235990285873413,
+      "important": true,
+      "size": 1.0,
+      "falloff": "By range"
+    },
+    "Scripts": {
+      "list": [
+        {
+          "script": "5a3b1e00-0000-4000-8000-00000000001e",
+          "properties": {
+            "speed": 30.5,
+            "open": true,
+            "label": "5a3b1e00-0000-4000-8000-00000000000a",
+            "at": [
+              1.0,
+              -2.0
+            ],
+            "axis": [
+              0.0,
+              1.0,
+              0.0
+            ],
+            "other": {
+              "object": "5a3b1e00-0000-4000-8000-00000000001a"
+            }
+          }
+        },
+        {
+          "script": "5a3b1e00-0000-4000-8000-00000000001f",
+          "properties": {}
+        }
+      ]
+    }
+  },
+  "children": []
+}

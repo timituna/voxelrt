@@ -1,0 +1,57 @@
+// Puts the picture together after the path tracer (design v4 7): the light of the main lights with their shadows, and all other
+// light, times the colour of what it falls on. And what the editor adds.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "include/trace.glsl"
+#include "include/shadow_buffer.glsl"
+
+layout(constant_id = 6) const bool KEEP_RAW = false;    // the picture that stands still is made from what was not filtered
+
+layout(set = 1, binding = 0, rgba16f) uniform readonly image2D radianceImage;
+layout(set = 1, binding = 1, rgba16f) uniform readonly image2D throughputImage;
+layout(set = 1, binding = 2, rgba32f) uniform readonly image2D positionImage;
+layout(set = 1, binding = 3, rgba32ui) uniform readonly uimage2D surfaceImage;
+layout(set = 1, binding = 4, rgba16f) uniform readonly image2D diffuseImage;
+layout(set = 1, binding = 5, rgba16f) uniform readonly image2D specularImage;
+layout(set = 1, binding = 6, scalar) readonly buffer ShadowBlock { uint shadows[]; };
+layout(set = 1, binding = 7, rgba16f) uniform readonly image2D rawDiffuseImage;
+layout(set = 1, binding = 8, rgba16f) uniform readonly image2D rawSpecularImage;
+layout(set = 1, binding = 9, scalar) readonly buffer RawShadowBlock { uint rawShadows[]; };
+layout(set = 1, binding = 10, rgba16f) uniform writeonly image2D colorImage;
+layout(set = 1, binding = 11, rgba16f) uniform writeonly image2D rawColorImage;
+
+vec3 finished(vec3 color, uint seen) {
+    color = mix(color, vec3(1.0, 0.36, 0.03) / frame.exposure, float(seen >> kHighlightShift) / 255.0);
+    if ((seen & kShownDimmed) != 0u) color = mix(color, vec3(luminance(color)), 0.45) * 0.45; // outside of the open group
+    return min(color, vec3(60000.0)); // more does not fit
+}
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, ivec2(frame.renderSize)))) return;
+    const uvec4 seen = imageLoad(surfaceImage, pixel);
+    vec3 color = imageLoad(radianceImage, pixel).rgb, raw = color;
+    if ((seen.x & kSeen) != 0u) {
+        const vec4 position = imageLoad(positionImage, pixel);
+        const vec3 throughput = imageLoad(throughputImage, pixel).rgb;
+        const Hit hit = unpackHit(position.xyz, position.w, seen.x, seen.y, seen.z);
+        const Surface surface = surfaceSeen(hit, seen);
+        const vec3 v = -unpackDirection(seen.w), share = mirroredShare(surface, max(dot(hit.normal, v), 0.0));
+        vec3 light = surface.diffuse * imageLoad(diffuseImage, pixel).rgb + share * imageLoad(specularImage, pixel).rgb;
+        vec3 rawLight = KEEP_RAW ? surface.diffuse * imageLoad(rawDiffuseImage, pixel).rgb + share * imageLoad(rawSpecularImage, pixel).rgb : vec3(0.0);
+        const uint count = frame.mainLamps + 1u;
+        for (uint i = 0u; i < count; ++i) {
+            vec3 l;
+            float distance;
+            const vec3 bright = lightFrom(i, hit.rayOrigin, l, distance) * (i == 0u ? 1.0 : lights[i - 1u].exact);
+            if (largest(bright) <= 0.0) continue;
+            const vec3 reflected = bright * evaluateBrdf(surface, hit.normal, v, l);
+            light += reflected * unpackShadow(shadows[shadowPlace(pixel, i)]).rgb;
+            if (KEEP_RAW) rawLight += reflected * unpackShadow(rawShadows[shadowPlace(pixel, i)]).rgb;
+        }
+        color += throughput * light;
+        raw += throughput * rawLight;
+    }
+    imageStore(colorImage, pixel, vec4(finished(color, seen.x), 1.0));
+    if (KEEP_RAW) imageStore(rawColorImage, pixel, vec4(finished(raw, seen.x), 1.0));
+}

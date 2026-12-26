@@ -26,6 +26,7 @@ constexpr VkDeviceSize kBrickBytes = sizeof(gpu::ChunkBricks);
 
 constexpr VkDeviceSize kUploadPerFrame = 8ull << 20; // more than this is uploaded at once, waiting for the GPU
 constexpr VkDeviceSize kUploadBatch = 32ull << 20;
+constexpr uint32_t kMostGlow = 60000; // bricks that glow. With the lamps, there are less than 65536 lights
 constexpr std::size_t kChunksPerFrame = 88; // with SceneView::spreadUploads: 5.5 MiB. The rest is for everything else
 
 constexpr gpu::Access kComputeRead{VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
@@ -97,6 +98,9 @@ constexpr Binding kBindings[]{
     {VK_DESCRIPTOR_TYPE_SAMPLER},        // 13 smooth
     {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, // 14 heights of the water
     {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, // 15 tree of the particles
+    {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, // 16 bricks that glow
+    {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, // 17 all lights except the main ones
+    {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, // 18 some of these lights for each region
 };
 
 template <class T> bool sameBytes(const T& a, const T& b) {
@@ -120,6 +124,10 @@ GpuScene::GpuScene(gpu::Context& context, ImageDecoder decodeImage)
     mirror(instances_, "instances", 64);
     mirror(nodes_, "tree", 128);
     mirror(particles_, "particles", 64);
+    mirror(glowBricks_, "glowing bricks", 16);
+    mirror(entries_, "light entries", 16);
+    entries_.contents.clear();
+    lightGrid_ = gpu::Buffer(context_, {.size = VkDeviceSize(gpu::kGridSize.x) * gpu::kGridSize.y * gpu::kGridSize.z * gpu::kGridLights * sizeof(glm::uvec2), .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, .memory = gpu::Memory::Device, .name = "light grid"});
     mirror(tables_, "chunk tables", 1024);
     blueNoise_.name = "blue noise";
     blueNoise_.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -201,7 +209,7 @@ void GpuScene::writeDescriptors() {
     images.push_back({smooth_.get(), VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED});
     std::vector<VkDescriptorBufferInfo> buffers{{frames_.handle(), 0, sizeof(gpu::Frame)}};
     for (const gpu::Buffer* buffer : {&scene_.buffer, &cells_, &bricks_, &blueNoise_.buffer, &lights_.buffer, &instances_.buffer, &materials_.buffer,
-                                      &pickBuffer_, &tables_.buffer, &nodes_.buffer, &water_, &particles_.buffer})
+                                      &pickBuffer_, &tables_.buffer, &nodes_.buffer, &water_, &particles_.buffer, &glowBricks_.buffer, &entries_.buffer, &lightGrid_})
         buffers.push_back({buffer->handle(), 0, VK_WHOLE_SIZE});
 
     std::vector<VkWriteDescriptorSet> writes;
@@ -545,7 +553,9 @@ void GpuScene::updateInstances(const SceneView& view, gpu::Scene& scene) {
     std::vector<Box> boxes;
     std::vector<uint32_t> covering; // those that are transparent somewhere
     std::unordered_map<Uuid, Placed> placed; // in this frame
+    uint32_t glowing = 0; // bricks in the list of lights
     drawnEntities_.clear();
+    instanceVolumes_.clear();
     hasTransparency_ = false;
     for (const InstanceView& instance : view.instances) {
         const GpuVolume& volume = volumes_.at(view.volumes[instance.volume].volume->identity);
@@ -573,6 +583,10 @@ void GpuScene::updateInstances(const SceneView& view, gpu::Scene& scene) {
         out.boxLo = box.lo;
         out.boxHi = box.hi;
         out.imageOffset = instance.imageOffset;
+        if (volume.glowCount > 0 && glowing + volume.glowCount <= kMostGlow) { // otherwise only rays find it
+            glowing += volume.glowCount;
+            out.flags |= gpu::kGlowIsListed;
+        }
         if (volume.transparent && instance.isOnGrid) covering.push_back(uint32_t(instances.size()));
         instances.push_back(out);
         if (instance.isOnGrid) {
@@ -582,6 +596,7 @@ void GpuScene::updateInstances(const SceneView& view, gpu::Scene& scene) {
             boxes.push_back(enclosing(box, instance.worldFromLocal));
         }
         drawnEntities_.push_back(instance.entity);
+        instanceVolumes_.push_back(volume.glowCount > 0 ? view.volumes[instance.volume].volume->identity : 0);
         hasTransparency_ |= volume.transparent;
     }
     for (std::size_t i = 0; i < view.waters.size(); ++i) {
@@ -600,6 +615,7 @@ void GpuScene::updateInstances(const SceneView& view, gpu::Scene& scene) {
         instances.push_back(out); // the lowest priority: voxels are seen where both are
         boxes.push_back({glm::vec3(out.boxLo), glm::vec3(out.boxHi)});
         drawnEntities_.push_back(water.entity);
+        instanceVolumes_.push_back(0);
         hasTransparency_ |= view.materials[water.material].transmission > 0.0f && view.materials[water.material].metallic < 1.0f;
     }
     hasWater_ = !view.waters.empty();
@@ -643,16 +659,91 @@ void GpuScene::updateParticles(const SceneView& view, gpu::Scene& scene) {
     update(particles_, std::move(nodes));
 }
 
-bool GpuScene::prepare(const SceneView& view) {
+// The bricks that glow, of every volume that is visible. Copies share them, and chunks that have not changed keep theirs.
+void GpuScene::updateGlow(const SceneView& view, const LightOptions& options) {
+    std::vector<uint64_t> now;
+    if (options.usesGlow) {
+        const auto glows = [&](const auto& used) { return used.first < view.materials.size() && isLight(view.materials[used.first]); };
+        for (const VolumeView& v : view.volumes) {
+            if (std::ranges::none_of(v.volume->usage, glows)) continue;
+            now.insert(now.end(), {v.volume->identity, v.volume->revision});
+        }
+    }
+    if (!now.empty()) now.push_back(view.materialsRevision);
+    if (now == glowVolumes_) return;
+    const bool sameMaterials = !now.empty() && !glowVolumes_.empty() && now.back() == glowVolumes_.back();
+    glowVolumes_ = std::move(now);
+    std::vector<gpu::GlowBrick> bricks;
+    for (const VolumeView& v : view.volumes) {
+        GpuVolume& known = volumes_.at(v.volume->identity);
+        std::map<ChunkCoord, GpuVolume::Glow> before;
+        if (sameMaterials) before = std::move(known.glow);
+        known.glow.clear();
+        known.firstGlow = static_cast<uint32_t>(bricks.size());
+        known.glowCount = 0;
+        if (std::ranges::find(glowVolumes_, v.volume->identity) == glowVolumes_.end()) continue;
+        for (const auto& [coord, chunk] : v.volume->chunks) {
+            const auto old = before.find(coord);
+            GpuVolume::Glow glow{chunk, old != before.end() && old->second.chunk == chunk ? std::move(old->second.bricks) : glowOf(*chunk, view.materials)};
+            for (gpu::GlowBrick brick : glow.bricks) {
+                brick.corner += glm::ivec3(coord.x, coord.y, coord.z) * int(gpu::kChunk);
+                bricks.push_back(brick);
+            }
+            known.glow.emplace(coord, std::move(glow));
+        }
+        known.glowCount = static_cast<uint32_t>(bricks.size()) - known.firstGlow;
+    }
+    update(glowBricks_, std::move(bricks));
+}
+
+void GpuScene::updateLights(const SceneView& view, const LightOptions& options, gpu::Scene& scene) {
+    std::vector<gpu::Light> lights = view.lights;
+    mainLampCount_ = lamps_.choose(lights, view.lightIds, view.camera.position, options);
+    for (gpu::Light& light : lights) {
+        light.beam = light.exact;
+        if (!options.choosesAtRandom && light.exact > 0.0f) light.exact = 1.0f; // there is no other way to it
+    }
+    scene.lightCount = static_cast<uint32_t>(lights.size());
+    const uint32_t others = scene.lightCount - mainLampCount_;
+    directLamps_ = std::min(others, options.directLamps);
+
+    std::vector<gpu::LightEntry> entries;
+    if (options.choosesAtRandom)
+        for (uint32_t i = 0; i < scene.lightCount; ++i) {
+            if (i >= mainLampCount_ && i < mainLampCount_ + directLamps_) continue;
+            if (const float power = powerOf(lights[i]) * (1.0f - lights[i].exact); power > 0.0f) entries.push_back({i, gpu::kNone, power, 0.0f});
+        }
+    if (options.usesGlow) {
+        for (std::size_t i = 0; i < instanceVolumes_.size(); ++i) {
+            if (instanceVolumes_[i] == 0) continue;
+            const GpuVolume& volume = volumes_.at(instanceVolumes_[i]);
+            if ((instances_.contents[i].flags & gpu::kGlowIsListed) == 0) continue;
+            for (uint32_t b = volume.firstGlow; b < volume.firstGlow + volume.glowCount; ++b)
+                entries.push_back({b, static_cast<uint32_t>(i), powerOf(glowBricks_.contents[b]), 0.0f});
+        }
+    }
+    double sum = 0.0, all = 0.0;
+    for (const gpu::LightEntry& entry : entries) all += entry.power;
+    for (gpu::LightEntry& entry : entries) {
+        sum += entry.power;
+        entry.upTo = static_cast<float>(sum / all);
+    }
+    if (!entries.empty()) entries.back().upTo = 1.0f;
+    scene.entryCount = static_cast<uint32_t>(entries.size());
+    update(lights_, std::move(lights));
+    update(entries_, std::move(entries));
+}
+
+bool GpuScene::prepare(const SceneView& view, const LightOptions& options) {
     assert(writes_.empty()); // record() or skip() came after the last call
     updateTextures(view);
     updateTables(view, updateChunks(view));
     gpu::Scene scene = view.scene;
     updateWater(view);
+    updateGlow(view, options);
     updateInstances(view, scene);
     updateParticles(view, scene);
-    scene.lightCount = static_cast<uint32_t>(view.lights.size());
-    update(lights_, view.lights);
+    updateLights(view, options, scene);
     update(scene_, {scene});
     update(materials_, view.materials);
     const auto damaged = std::count_if(textures_.begin(), textures_.end(), [](const Texture& t) { return t.isDamaged; });

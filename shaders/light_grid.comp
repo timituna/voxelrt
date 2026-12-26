@@ -1,0 +1,40 @@
+// Draws some of the lights for each region around the camera (ADR-0049): each slot has one of a few candidates, the more often
+// the more light it brings there, and a weight that makes up for that. It only runs when there are many lights.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "include/trace.glsl"
+
+float strengthIn(LightEntry entry, vec3 middle) {
+    const bool isLamp = entry.instance == kNone;
+    const vec3 place = isLamp ? lights[entry.light].position : (instances[entry.instance].worldFromLocal * vec4(vec3(glowBricks[entry.light].corner) + 0.5 * float(kBrick), 1.0)).xyz;
+    const vec3 beside = max(abs(place - middle) - 0.5 * float(kGridCell), 0.0);
+    const float near2 = dot(beside, beside);
+    if (isLamp && lights[entry.light].isPhysical == 0u && near2 >= lights[entry.light].range * lights[entry.light].range) return 0.0;
+    return entry.power / max(near2, 256.0);
+}
+
+void main() {
+    const uint slot = gl_GlobalInvocationID.x + gl_NumWorkGroups.x * gl_WorkGroupSize.x * gl_GlobalInvocationID.y;
+    if (slot >= kGridSize.x * kGridSize.y * kGridSize.z * kGridLights) return;
+    const uint cell = slot / kGridLights;
+    seedRng(uvec2(slot, slot >> 6), 200u + slot % kGridLights);
+    const ivec3 at = gridBase() + ivec3(cell % kGridSize.x, cell / kGridSize.x % kGridSize.y, cell / (kGridSize.x * kGridSize.y));
+    const vec3 middle = (vec3(at) + 0.5) * float(kGridCell);
+    const uint kDraws = 4u;
+    uint chosen = kNone;
+    float total = 0.0, best = 0.0, u = nextSample2D().x;
+    for (uint i = 0u; i < kDraws; ++i) {
+        const uint index = drawEntry(nextSample2D().x);
+        const float strength = strengthIn(lightEntries[index], middle), weight = strength / (shareOfEntry(index) * float(kDraws));
+        if (weight <= 0.0) continue;
+        total += weight;
+        if (u * total < weight) {
+            u = min(u * total / weight, 0.999999);
+            chosen = index;
+            best = strength;
+        } else {
+            u = (u * total - weight) / (total - weight);
+        }
+    }
+    lightGrid[slot] = uvec2(chosen, floatBitsToUint(chosen == kNone ? 0.0 : total / best));
+}

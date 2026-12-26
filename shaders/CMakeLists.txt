@@ -1,6 +1,6 @@
 # vx_shaders: rebuild this target while the app runs to hot-reload the shaders (dev builds). One file for each pass.
 set(spirv "")
-foreach(pass IN ITEMS pick primary light reflect filter combine upscale finish)
+foreach(pass IN ITEMS pick primary light reflect filter combine light_grid shadows paths resolve upscale finish)
     vx_compile_shader(spirv SOURCE ${pass}.comp OUTPUT ${pass}.comp.spv)
 endforeach()
 vx_compile_shader(spirv SOURCE primary.comp OUTPUT primary.printf.comp.spv DEFINES VX_DEBUG_PRINTF=1)
