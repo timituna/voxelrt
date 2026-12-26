@@ -4,6 +4,7 @@
 #include "gpu/barrier.h"
 #include "render/blue_noise.h"
 #include "render/bvh.h"
+#include "render/empty_space.h"
 
 #include <algorithm>
 #include <array>
@@ -48,9 +49,11 @@ void packCells(const Chunk& chunk, std::byte* out) {
 void packBricks(const Chunk& chunk, std::byte* out) {
     using gpu::kBrick, gpu::kChunk;
     gpu::ChunkBricks bricks{};
-    std::memcpy(&bricks.occupancy, &chunk.occupancy, sizeof(chunk.occupancy));
     for (uint32_t brick = 0; brick < 64; ++brick) {
-        if ((chunk.occupancy >> brick & 1u) == 0) continue;
+        if ((chunk.occupancy >> brick & 1u) == 0) {
+            bricks.filled[brick] = gpu::kEmpty;
+            continue;
+        }
         const MaterialNumber* corner = &chunk.cells[(brick % 4 + kChunk * (brick / 4 % 4 + kChunk * (brick / 16))) * kBrick];
         glm::uvec3 first(kBrick), last(0);
         std::array<MaterialNumber, kBrick> across{}; // all rows in one
@@ -73,6 +76,7 @@ void packBricks(const Chunk& chunk, std::byte* out) {
         }
         bricks.filled[brick] = first.x | first.y << 3 | first.z << 6 | last.x << 9 | last.y << 12 | last.z << 15;
     }
+    findEmptySpace(glm::uvec3(kChunk / kBrick), bricks.filled);
     std::memcpy(out, &bricks, sizeof(bricks));
 }
 
@@ -337,7 +341,7 @@ bool GpuScene::updateChunks(const SceneView& view) {
             if (before.chunk == chunk.get()) return;
             if (const auto shared = slots_.find(chunk.get()); shared != slots_.end()) {
                 ++shared->second.users;
-                now = {shared->second.index + 1, chunk.get()};
+                now = {shared->second.index, chunk.get()};
             } else if (room == 0) {
                 known.waiting.push_back(coord); // what was there before stays for a moment
                 return;
@@ -361,7 +365,7 @@ bool GpuScene::updateChunks(const SceneView& view) {
         if (now.code == before.code) return;
         release(before);
         changed = true;
-        if (now.code == 0) known.entries.erase(stored);
+        if (now.code == gpu::kEmpty) known.entries.erase(stored);
         else known.entries[coord] = now;
     };
 
@@ -426,7 +430,7 @@ bool GpuScene::updateChunks(const SceneView& view) {
             write(index, chunk);
         }
         ++shared->second.users;
-        entry = {shared->second.index + 1, &chunk};
+        entry = {shared->second.index, &chunk};
     }
     return true;
 }
@@ -444,7 +448,7 @@ void GpuScene::updateTables(const SceneView& view, bool chunksChanged) {
         known.transparent = std::any_of(v.volume->usage.begin(), v.volume->usage.end(), [&](const auto& used) { return isTransparent(used.first); });
     }
     if (!chunksChanged) return;
-    const std::size_t most = context_.limits().maxStorageBufferRange / sizeof(uint32_t);
+    const std::size_t most = std::min<std::size_t>(context_.limits().maxStorageBufferRange / sizeof(uint32_t), gpu::kEmpty);
     constexpr int kRegion = int(gpu::kRegion);
     constexpr std::size_t kPage = gpu::kRegion * gpu::kRegion * gpu::kRegion;
     std::vector<uint32_t> tables;
@@ -460,14 +464,15 @@ void GpuScene::updateTables(const SceneView& view, bool chunksChanged) {
         known.directory = static_cast<uint32_t>(first);
         known.regionLo = lo >> 3;
         known.regions = glm::uvec3((hi >> 3) - known.regionLo + 1);
-        tables.resize(first + std::size_t(known.regions.x) * known.regions.y * known.regions.z);
+        const std::size_t directorySize = std::size_t(known.regions.x) * known.regions.y * known.regions.z;
+        tables.resize(first + directorySize, gpu::kEmpty);
         for (const auto& [coord, entry] : known.entries) {
             const glm::ivec3 chunk(coord.x, coord.y, coord.z);
             const glm::uvec3 region((chunk >> 3) - known.regionLo), at(chunk & (kRegion - 1));
             const std::size_t place = first + region.x + known.regions.x * (region.y + known.regions.y * region.z);
-            if (tables[place] == 0) {
+            if (tables[place] == gpu::kEmpty) {
                 tables[place] = static_cast<uint32_t>(tables.size());
-                tables.resize(tables.size() + kPage);
+                tables.resize(tables.size() + kPage, gpu::kEmpty);
             }
             tables[tables[place] + at.x + gpu::kRegion * (at.y + gpu::kRegion * at.z)] = entry.code;
         }
@@ -475,7 +480,11 @@ void GpuScene::updateTables(const SceneView& view, bool chunksChanged) {
             log::warn("some voxels are not shown: there are too many for the graphics card");
             known.regions = glm::uvec3(0);
             tables.resize(first);
+            continue;
         }
+        findEmptySpace(known.regions, std::span(tables).subspan(first, directorySize));
+        for (std::size_t page = first + directorySize; page < tables.size(); page += kPage)
+            findEmptySpace(glm::uvec3(gpu::kRegion), std::span(tables).subspan(page, kPage));
     }
     update(tables_, std::move(tables));
 }

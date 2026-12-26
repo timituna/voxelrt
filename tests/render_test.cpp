@@ -11,6 +11,7 @@
 #include "core/voxel_ops.h"
 #include "gpu/barrier.h"
 #include "io/project_file.h"
+#include "render/empty_space.h"
 #include "temp_dir.h"
 
 #if VX_HAS_EDITOR
@@ -320,6 +321,44 @@ VX_TEST("render.resolution_changes") { // F9
         session.renderer().setExtent(kSmall);
         CHECK(session.image(world, 2) == first);
     });
+}
+
+VX_TEST("render.empty_space_is_empty") { // design v4 11.3
+    std::mt19937 rng(5);
+    for (const auto& [size, percent] : {std::pair(glm::uvec3(4), 40u), {glm::uvec3(8), 3u}, {glm::uvec3(8), 20u}, {glm::uvec3(8), 0u}, {glm::uvec3(8), 100u}, {glm::uvec3(70, 1, 2), 2u}, {glm::uvec3(20, 20, 20), 1u}}) {
+        std::vector<uint32_t> before(std::size_t(size.x) * size.y * size.z);
+        for (uint32_t& block : before) block = rng() % 100 < percent ? 7 : gpu::kEmpty;
+        std::vector<uint32_t> after = before;
+        render::findEmptySpace(size, after);
+        const glm::ivec3 end(size);
+        const auto isEmptyAt = [&](glm::ivec3 p) { return before[std::size_t(p.x + end.x * (p.y + end.y * p.z))] == gpu::kEmpty; };
+        const auto isEmptyIn = [&](glm::ivec3 lo, glm::ivec3 hi) { // both are part of it
+            if (glm::any(glm::lessThan(lo, glm::ivec3(0))) || glm::any(glm::greaterThanEqual(hi, end))) return false;
+            for (int z = lo.z; z <= hi.z; ++z)
+                for (int y = lo.y; y <= hi.y; ++y)
+                    for (int x = lo.x; x <= hi.x; ++x)
+                        if (!isEmptyAt({x, y, z})) return false;
+            return true;
+        };
+        int wrong = 0, small = 0;
+        for (int i = 0; i < int(after.size()); ++i) {
+            const glm::ivec3 self(i % end.x, i / end.x % end.y, i / end.x / end.y);
+            const uint32_t code = after[std::size_t(i)];
+            if (!isEmptyAt(self)) {
+                wrong += code != 7;
+                continue;
+            }
+            const glm::ivec3 below(code & 31u, code >> 10 & 31u, code >> 20 & 31u), above(code >> 5 & 31u, code >> 15 & 31u, code >> 25 & 31u);
+            wrong += (code & (gpu::kEmpty | gpu::kUniform)) != gpu::kEmpty || !isEmptyIn(self - below, self + above);
+            const int most = after.size() > 4096 ? 3 : 31; // no side can go on
+            for (int axis = 0; axis < 3; ++axis) {
+                glm::ivec3 one(0);
+                one[axis] = 1;
+                small += (below[axis] < most && isEmptyIn(self - below - one, self + above)) || (above[axis] < most && isEmptyIn(self - below, self + above + one));
+            }
+        }
+        CHECK_MSG(wrong == 0 && small == 0, "{} x {} x {}: {} wrong, {} too small", size.x, size.y, size.z, wrong, small);
+    }
 }
 
 // Rays cross empty blocks at once, and which blocks there are depends on where the voxels are in their volume. In 0.5.0, a

@@ -94,7 +94,7 @@ private:
         std::shared_ptr<const Chunk> chunk; // keeps the pointer unique for as long as it is a key
     };
     struct Entry {
-        uint32_t code = 0;            // as in the chunk table, see gpu_shared.h
+        uint32_t code = gpu::kEmpty;  // as in the chunk table, see gpu_shared.h
         const Chunk* chunk = nullptr; // if it has a slot
     };
     struct GpuVolume { // what is known about the GPU copy of one volume

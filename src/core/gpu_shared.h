@@ -80,16 +80,19 @@ struct Scene {                         // uniform buffer, 176 B. What belongs to
 };
 
 // What a chunk that is not all one material has in it, so that a ray can cross the empty parts in few steps.
-struct ChunkBricks {                   // 264 B
-    uvec2 occupancy;                            // Chunk::occupancy: the bricks that contain something
-    uint  filled[64];                           // for each of them, the first and the last cell of the box around it:
-};                                              // x, y, z, x, y, z, 3 bits each
+struct ChunkBricks {                   // 256 B
+    uint  filled[64];                           // for each brick, the first and the last cell of the box around what is in it:
+};                                              // x, y, z, x, y, z, 3 bits each; or kEmpty | d
 
 // Where a volume's chunks are (design v2.5 7.1). Its directory has an entry for every region of kRegion^3 chunks in its
-// bounds: 0 = there is nothing, anything else = where the region's page begins, in the same buffer. A page has an entry
-// for each chunk: 0 = there is nothing, kUniform | m = all of it is material m, anything else = one more than the slot
-// in the pool. So voxels that are far apart cost no more than voxels that are close together.
+// bounds: where the region's page begins, in the same buffer, or kEmpty | d. A page has an entry for each chunk: the slot in
+// the pool, kUniform | m = all of it is material m, or kEmpty | d.
+// So voxels that are far apart cost no more than voxels that are close together.
 VX_CONST uint kUniform        = 0x80000000u;
+// There is nothing in this region, chunk or brick, nor in the box around it that goes on for d of them: 5 bits each for -x, +x,
+// -y, +y, -z and +z (design v4 11.3). The box of a chunk ends with its region, and that of a brick with its chunk.
+VX_CONST uint kEmpty          = 0x40000000u;
+VX_CONST uint kMostEmpty      = 31u;
 
 VX_CONST uint kDimmed         = 1u;    // outside of the group that is being edited
 VX_CONST uint kHighlighted    = 2u;    // selected
@@ -218,7 +221,7 @@ struct Step {                          // push constants, 48 B: what differs bet
   static_assert(sizeof(Material) == 128 && sizeof(Light) == 68 && sizeof(GlowBrick) == 96 && sizeof(LightEntry) == 16);
   static_assert(sizeof(Scene) == 176);
   static_assert(sizeof(VolumeInstance) == 252 && sizeof(Node) == 32 && sizeof(PickResult) == 24);
-  static_assert(sizeof(View) == 64 && sizeof(Step) == 48 && sizeof(ChunkBricks) == 264);
+  static_assert(sizeof(View) == 64 && sizeof(Step) == 48 && sizeof(ChunkBricks) == 256);
   static_assert(kChunk == 32 && kBrick == 8 && kRegion == 8); // the shader shifts by their logarithms
   }  // namespace vx::gpu
 #endif

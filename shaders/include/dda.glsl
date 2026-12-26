@@ -1,5 +1,5 @@
-// Voxel traversal (Amanatides & Woo 1987) in four steps: empty regions, chunks and bricks are crossed as one, and so is
-// the empty part of a brick above, below or beside all that is in it. Only the rest is crossed cell by cell.
+// Voxel traversal (Amanatides & Woo 1987) in four steps: empty regions, chunks and bricks are crossed together with what is empty
+// around them, and so is the empty part of a brick above, below or beside all that is in it. Only the rest is crossed cell by cell.
 #ifndef VX_DDA_GLSL
 #define VX_DDA_GLSL
 
@@ -62,11 +62,12 @@ uint materialAt(uint instance, ivec3 local) {
     if (any(greaterThanEqual(r, dims))) return 0u;
     const uint page = chunkTable[instances[instance].directory + r.x + dims.x * (r.y + dims.y * r.z)];
     const uvec3 c = uvec3(here) & 7u;
-    const uint stored = page == 0u ? 0u : chunkTable[page + c.x + 8u * (c.y + 8u * c.z)];
-    if (stored == 0u || (stored & kUniform) != 0u) return stored & 0xFFFFu;
+    const uint stored = (page & kEmpty) != 0u ? page : chunkTable[page + c.x + 8u * (c.y + 8u * c.z)];
+    if ((stored & kUniform) != 0u) return stored & 0xFFFFu;
+    if ((stored & kEmpty) != 0u) return 0u;
     const uvec3 b = uvec3(local >> 3) & 3u, p = uvec3(local) & 7u;
     const uint at = (b.x + 4u * (b.y + 4u * b.z)) * 512u + p.x + 8u * (p.y + 8u * p.z);
-    return (chunkCells[(stored - 1u) * 16384u + (at >> 1)] >> ((at & 1u) * 16u)) & 0xFFFFu;
+    return (chunkCells[stored * 16384u + (at >> 1)] >> ((at & 1u) * 16u)) & 0xFFFFu;
 }
 
 // Set when a ray had to give up after Frame::maxSteps: nobody knows what is there.
@@ -105,6 +106,10 @@ ivec3 cellAt(GridRay ray, float t, vec3 axis) {
     const ivec3 hasEntered = ivec3(lessThan(entered, vec3(t))) | (ivec3(equal(entered, vec3(t))) & isBeforeAxis);
     return cell + (hasLeft + hasEntered - 1) * (ray.forward * 2 - 1);
 }
+
+// How far the box around an empty block goes on, in blocks: down and up each axis. See kEmpty.
+ivec3 emptyBelow(uint code) { return ivec3(uvec3(code) >> uvec3(0u, 10u, 20u) & 31u); }
+ivec3 emptyAbove(uint code) { return ivec3(uvec3(code) >> uvec3(5u, 15u, 25u) & 31u); }
 
 // Walks a ray through the cells of one volume, which lie in the box of `node`. Returns false if nothing is hit
 // in [0, tMax] or maxSteps runs out. Distances are always computed from the ray origin and the cells of the
@@ -149,8 +154,7 @@ bool traceVolume(Node node, GridRay ray, float tMax, uint medium, bool endsWithM
 
     ivec3 chunk = ivec3(0x7FFFFFFF);
     uint page = 0u;               // of the region, see VolumeInstance
-    uint stored = 0u;             // the entry of the chunk
-    uvec2 bricks = uvec2(0u);
+    uint stored = kEmpty;         // the entry of the chunk, or that of the region if there is nothing in it
     bool inMedium = TRANSPARENCY && medium < kIgnoreTransparent && tBox <= 0.0;
     const bool mayBeCovered = TRANSPARENCY && medium != kAir && !isTurned && (flags & kMayBeCovered) != 0u;
     for (uint i = 0u; i < frame.maxSteps; ++i) {
@@ -161,23 +165,27 @@ bool traceVolume(Node node, GridRay ray, float tMax, uint medium, bool endsWithM
             const uvec3 r = uvec3((here >> 3) - regionMin);
             page = chunkTable[directory + r.x + regionDims.x * (r.y + regionDims.y * r.z)];
             const uvec3 c = uvec3(here) & 7u;
-            stored = page == 0u ? 0u : chunkTable[page + c.x + 8u * (c.y + 8u * c.z)];
-            if (stored != 0u && (stored & kUniform) == 0u) bricks = chunkBricks[stored - 1u].occupancy;
+            stored = (page & kEmpty) != 0u ? page : chunkTable[page + c.x + 8u * (c.y + 8u * c.z)];
         }
         // The block around the cell in which all cells are the same: the whole region or chunk, an empty brick, the
-        // empty part of a brick, or just the cell.
-        int size = page == 0u ? int(kRegion * kChunk) : int(kChunk);
+        // empty part of a brick, or just the cell. Empty regions, chunks and bricks are taken together.
+        int size = (page & kEmpty) != 0u ? int(kRegion * kChunk) : int(kChunk);
         ivec3 blockLo = ivec3(0), blockHi = ivec3(0); // of a part of a brick; in the brick
+        uint empty = 0u;
         uint material = 0u;
         if ((stored & kUniform) != 0u) {
             material = stored & 0xFFFFu;
-        } else if (stored != 0u) {
+        } else if ((stored & kEmpty) != 0u) {
+            empty = stored;
+        } else {
             const uvec3 b = uvec3(local >> 3) & 3u;
             const uint brick = b.x + 4u * (b.y + 4u * b.z);
             size = int(kBrick);
-            if (((brick < 32u ? bricks.x >> brick : bricks.y >> (brick - 32u)) & 1u) != 0u) {
+            const uint filled = chunkBricks[stored].filled[brick];
+            if ((filled & kEmpty) != 0u) {
+                empty = filled;
+            } else {
                 const uvec3 p = uvec3(local) & 7u;
-                const uint filled = chunkBricks[stored - 1u].filled[brick];
                 const uvec3 first = uvec3(filled) >> uvec3(0u, 3u, 6u) & 7u;
                 const uvec3 last = uvec3(filled) >> uvec3(9u, 12u, 15u) & 7u;
                 const bvec3 isBefore = lessThan(p, first), isAfter = greaterThan(p, last);
@@ -189,7 +197,7 @@ bool traceVolume(Node node, GridRay ray, float tMax, uint medium, bool endsWithM
                     else blockLo[a] = int(last[a]) + 1;
                 } else {
                     const uint at = brick * 512u + p.x + 8u * (p.y + 8u * p.z);
-                    material = (chunkCells[(stored - 1u) * 16384u + (at >> 1)] >> ((at & 1u) * 16u)) & 0xFFFFu;
+                    material = (chunkCells[stored * 16384u + (at >> 1)] >> ((at & 1u) * 16u)) & 0xFFFFu;
                     size = 1;
                 }
             }
@@ -220,7 +228,9 @@ bool traceVolume(Node node, GridRay ray, float tMax, uint medium, bool endsWithM
         } else {
             // Leave the whole block through its nearest far face.
             const ivec3 corner = cell - (local & (size - 1));
-            const ivec3 base = corner + blockLo, extent = blockHi.x == 0 ? ivec3(size) : blockHi - blockLo;
+            const ivec3 below = emptyBelow(empty), above = emptyAbove(empty);
+            const ivec3 base = corner + blockLo - below * size;
+            const ivec3 extent = blockHi.x == 0 ? (below + above + 1) * size : blockHi - blockLo;
             const vec3 tNext = (vec3(base + ray.forward * extent) - ray.origin) * ray.inv;
             axis = minAxis(tNext);
             t = dot(tNext, axis);
