@@ -39,7 +39,7 @@ void main() {
     if (known > 0.0) diffuse = mix(imageLoad(movedDiffuseImage, pixel), diffuse, added / (known + added));
 
     const vec4 position = imageLoad(positionImage, pixel), motion = imageLoad(motionImage, pixel);
-    const Hit hit = unpackHit(position.xyz, position.w, seen.x, seen.y, seen.z);
+    Hit hit = unpackHit(position.xyz, position.w, seen.x, seen.y, seen.z);
     const Surface surface = surfaceSeen(hit, seen);
     const float roughness = sqrt(surface.alpha);
     vec2 uv = (vec2(pixel) + 0.5 + step_.jitter) / vec2(frame.renderSize) + motion.xy;

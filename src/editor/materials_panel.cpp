@@ -23,6 +23,7 @@ const std::map<std::string, std::string, std::less<>> kHelp{
     {"lightsSurroundings", "In the Path traced mode the voxels light what is around them. Off: they only look bright."},
     {"bending", "How much light bends where it enters: water 1.33, glass 1.5, diamond 2.4. At 1 it goes straight on. Only in the Path traced mode."},
     {"frosting", "0 = clear, 1 = like milk glass: what is behind it is blurred. Only in the Path traced mode."},
+    {"flipBumps", "Normal maps exist in two kinds. Turn this on if relief looks pressed in where it should stand out (made for DirectX)."},
     {"castsCaustics", "Its surface may gather light into bright patterns, as on the ground of a pool, if the graphics settings show them."},
 };
 
@@ -41,6 +42,16 @@ const char* sideHelp(TextureLayout layout, Side side) {
     return kHelps[std::size_t(side)];
 }
 
+std::string detailLabel(ImageKind kind, TextureLayout layout, Side side) {
+    const char* const name = kind == ImageKind::Bumps ? "Bumps" : kind == ImageKind::Roughness ? "Roughness" : "Glow";
+    return layout == TextureLayout::AllSides ? name : std::format("{}: {}", name, sideLabel(layout, side));
+}
+const char* kindHelp(ImageKind kind) {
+    if (kind == ImageKind::Bumps) return "A normal map, mostly blue: light falls on it as if the surface had this relief.";
+    if (kind == ImageKind::Roughness) return "White is as rough as the setting above, black is polished.";
+    return "The parts that glow, in their colours. The strength is \"Emission\" above.";
+}
+
 // Those that mean something: the tint for transparent materials, and one image for every side that has its own.
 struct VisibleFields {
     const PanelContext& c;
@@ -50,25 +61,34 @@ struct VisibleFields {
 
     template <class... Args> void operator()(const char* name, Args&&... args) {
         const std::string_view field = name;
-        const bool hasImage = std::any_of(before.images.begin(), before.images.end(), [](Uuid image) { return !image.isNull(); });
+        const auto has = [&](ImageKind kind) { return std::ranges::any_of(imagesOf(before, kind), [](Uuid image) { return !image.isNull(); }); };
+        const bool hasImage = has(ImageKind::Colour) || has(ImageKind::Bumps) || has(ImageKind::Roughness) || has(ImageKind::Glow);
         const bool isForGlass = field == "tintDistance" || field == "bending" || field == "frosting" || field == "castsCaustics";
         if (isForGlass && before.transmission == 0.0f) return;
         if (field == "lightsSurroundings" && before.emission == 0.0f) return;
         if ((field == "imageSize" || field == "filter") && !hasImage) return;
+        if (field == "flipBumps" && (!c.state.showsDetail || !has(ImageKind::Bumps))) return;
         editor(name, std::forward<Args>(args)...);
     }
     void operator()(const char* name, Uuid& image, ImageRef) {
-        const Side side = sideOf(name);
-        if (imageSide(before.layout, side) != side) return;
-        rowLabel(sideLabel(before.layout, side));
-        editor.changed |= chooseImage(c, name, image, "None", {c.state.image.path, id, side});
-        helpTooltip(sideHelp(before.layout, side));
+        const std::string_view field = name;
+        if (field == "bumpsTop") { // the first of those that few materials have
+            ImGui::SetNextItemOpen(c.state.showsDetail);
+            c.state.showsDetail = ImGui::CollapsingHeader("Bumps, roughness and glow images");
+        }
+        constexpr std::pair<std::string_view, ImageKind> kKinds[]{{"image", ImageKind::Colour}, {"bumps", ImageKind::Bumps}, {"roughness", ImageKind::Roughness}, {"glow", ImageKind::Glow}};
+        const auto& [prefix, kind] = *std::ranges::find_if(kKinds, [&](const auto& k) { return field.starts_with(k.first); });
+        const Side side = sideOf(field.substr(prefix.size()));
+        if (imageSide(before.layout, side) != side || (kind != ImageKind::Colour && !c.state.showsDetail)) return;
+        rowLabel(kind == ImageKind::Colour ? sideLabel(before.layout, side) : detailLabel(kind, before.layout, side).c_str());
+        editor.changed |= chooseImage(c, name, image, "None", {c.state.image.path, id, side, kind});
+        helpTooltip(kind == ImageKind::Colour ? sideHelp(before.layout, side) : kindHelp(kind));
     }
 
 private:
-    static Side sideOf(std::string_view field) {
-        constexpr std::string_view kFields[kSides] = {"imageEast", "imageWest", "imageTop", "imageBottom", "imageSouth", "imageNorth"};
-        return Side(std::find(std::begin(kFields), std::end(kFields), field) - std::begin(kFields));
+    static Side sideOf(std::string_view name) {
+        constexpr std::string_view kNames[kSides] = {"East", "West", "Top", "Bottom", "South", "North"};
+        return Side(std::ranges::find(kNames, name) - std::begin(kNames));
     }
 };
 
@@ -173,7 +193,8 @@ void drawMaterialsPanel(const PanelContext& c) {
     const MaterialAsset& shown = *c.world.material(c.world.material(c.state.tools.material) ? c.state.tools.material : kDefaultNumber);
     const TextureLayout layout = shown.layout;
     const float extra = (shown.transmission > 0.0f ? 3.0f : 0.0f) + (shown.emission > 0.0f ? 1.0f : 0.0f);
-    const float rows = extra + (layout == TextureLayout::AllSides ? 14.5f : layout == TextureLayout::TopSidesBottom ? 16.5f : 19.5f);
+    const float sides = layout == TextureLayout::AllSides ? 1.0f : layout == TextureLayout::TopSidesBottom ? 3.0f : 6.0f;
+    const float rows = extra + 14.5f + sides + (c.state.showsDetail ? 3.0f * sides + 1.0f : 0.0f);
     const float editorHeight = ImGui::GetFrameHeightWithSpacing() * rows;
     const float listHeight = std::max(ImGui::GetFrameHeightWithSpacing() * 4.0f, ImGui::GetContentRegionAvail().y - editorHeight);
     if (ImGui::BeginChild("list", {0.0f, listHeight}, ImGuiChildFlags_Borders)) drawList(c);

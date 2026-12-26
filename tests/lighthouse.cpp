@@ -89,6 +89,13 @@ glm::vec3 planks(int x, int y) {
     return glm::vec3(0.52f, 0.36f, 0.2f) * (0.85f + 0.22f * random(plank, 0, 0, 16) + 0.25f * (line - 0.5f));
 }
 
+// The normal map of an image whose dark places are deep, as joints and cracks are.
+template <glm::vec3 (*kPaint)(int, int)> glm::vec3 relief(int x, int y) {
+    const auto height = [](int i, int j) { return 1.5f * kPaint((i + kImage) % kImage, (j + kImage) % kImage).g; };
+    const glm::vec3 normal(height(x - 1, y) - height(x + 1, y), height(x, y + 1) - height(x, y - 1), 1.0f); // green is up
+    return glm::normalize(normal) * 0.5f + 0.5f;
+}
+
 // ---- shapes -------------------------------------------------------------------------------------------
 
 // Asks for every cell of the box, which has its corners at lo and hi.
@@ -270,20 +277,23 @@ void buildLighthouse(World& world) {
         apply(CreateMaterial{id(next++), name, number, look});
         return number;
     };
-    const auto textured = [&](const char* name, glm::vec3 tint, float roughness, Uuid all) {
+    const auto textured = [&](const char* name, glm::vec3 tint, float roughness, Uuid all, Uuid bumps = {}) {
         MaterialAsset look{.albedo = tint, .roughness = roughness};
         look.images[std::size_t(Side::Top)] = all;
+        look.bumps[std::size_t(Side::Top)] = bumps;
         return material(name, look);
     };
     next = 100;
     const Uuid brickImage = image("bricks.png", bricks), slabImage = image("slabs.png", slabs), rockImage = image("rock.png", rock), grassImage = image("grass top.png", grass),
-               grassSideImage = image("grass side.png", grassSide), dirtImage = image("dirt.png", dirt), sandImage = image("sand.png", sand), plankImage = image("planks.png", planks);
+               grassSideImage = image("grass side.png", grassSide), dirtImage = image("dirt.png", dirt), sandImage = image("sand.png", sand), plankImage = image("planks.png", planks),
+               brickRelief = image("bricks relief.png", relief<bricks>), slabRelief = image("slabs relief.png", relief<slabs>), rockRelief = image("rock relief.png", relief<rock>),
+               plankRelief = image("planks relief.png", relief<planks>);
     next = 1;
     Look look{};
-    look.white = textured("White bricks", {0.95f, 0.93f, 0.9f}, 0.8f, brickImage);
-    look.red = textured("Red bricks", {0.75f, 0.13f, 0.1f}, 0.8f, brickImage);
-    look.slabs = textured("Stone", {0.85f, 0.85f, 0.88f}, 0.85f, slabImage);
-    look.rock = textured("Rock", {0.8f, 0.8f, 0.82f}, 0.9f, rockImage);
+    look.white = textured("White bricks", {0.95f, 0.93f, 0.9f}, 0.8f, brickImage, brickRelief);
+    look.red = textured("Red bricks", {0.75f, 0.13f, 0.1f}, 0.8f, brickImage, brickRelief);
+    look.slabs = textured("Stone", {0.85f, 0.85f, 0.88f}, 0.85f, slabImage, slabRelief);
+    look.rock = textured("Rock", {0.8f, 0.8f, 0.82f}, 0.9f, rockImage, rockRelief);
     MaterialAsset meadow{.albedo = glm::vec3(1.0f), .roughness = 0.95f, .layout = TextureLayout::TopSidesBottom};
     meadow.images[std::size_t(Side::Top)] = grassImage;
     meadow.images[std::size_t(Side::South)] = grassSideImage;
@@ -291,7 +301,7 @@ void buildLighthouse(World& world) {
     look.grass = material("Grass", meadow);
     look.dirt = textured("Dirt", glm::vec3(1.0f), 0.95f, dirtImage);
     look.sand = textured("Sand", glm::vec3(1.0f), 0.95f, sandImage);
-    look.planks = textured("Planks", glm::vec3(1.0f), 0.7f, plankImage);
+    look.planks = textured("Planks", glm::vec3(1.0f), 0.7f, plankImage, plankRelief);
     look.metal = material("Metal", {.albedo = {0.12f, 0.13f, 0.15f}, .roughness = 0.4f, .metallic = 0.6f});
     look.glass = material("Glass", {.albedo = {0.85f, 0.95f, 0.95f}, .roughness = 0.05f, .transmission = 0.92f, .tintDistance = 20.0f, .bending = 1.5f, .castsCaustics = false});
     look.lamp = material("Lamp", {.albedo = {1.0f, 0.88f, 0.6f}, .roughness = 0.4f, .emission = 8.0f});

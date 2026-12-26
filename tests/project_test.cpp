@@ -847,6 +847,10 @@ void buildSampleProject(World& world, int version) { // what it is in memory, wh
         lamp.images[std::size_t(Side::South)] = id(40);
         lamp.imageSize = 8.0f;
         lamp.filter = TextureFilter::Smooth;
+        if (version >= 5) {
+            lamp.bumps[std::size_t(Side::South)] = lamp.roughnessImages[std::size_t(Side::Top)] = lamp.glowImages[std::size_t(Side::Bottom)] = id(40);
+            lamp.flipBumps = true;
+        }
         apply(SetMaterial{id(3), lamp});
     }
     if (version >= 5) {

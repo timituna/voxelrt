@@ -127,22 +127,50 @@ void extractMaterials(const World& world, SceneView& view) {
     Uuid sky;
     for (const auto [entity, environment] : world.registry().view<const Environment>(entt::exclude<Hidden>).each())
         if (environment.sky != SkyKind::Simple) sky = environment.skyImage;
-    std::unordered_map<Uuid, uint32_t> images; // one more than the index
+    std::unordered_map<Uuid, uint32_t> images, numbers; // one more than the index; numbers: those for bumps and roughness
     world.assets().images.forEach([&](AssetHandle<ImageAsset> handle, const AssetInfo& info, const ImageAsset& image) {
         if (!image.file) return; // without it the material is plain
         if (view.images.size() <= handle.index) view.images.resize(std::size_t(handle.index) + 1);
-        view.images[handle.index] = image.file; // indices stay below kMaxImages, see AssetTable
+        view.images[handle.index] = {image.file}; // indices stay below kMaxImages, see AssetTable
         images.emplace(info.id, handle.index + 1);
         if (info.id == sky) view.scene.skyImage = handle.index + 1;
     });
+    // The graphics card converts the colours of an image that it reads, but not the numbers. An image that is used as both is
+    // there twice.
+    std::vector<Uuid> asNumbers, asColours{sky};
+    world.assets().materials.forEach([&](AssetHandle<MaterialAsset>, const AssetInfo&, const MaterialAsset& m) {
+        for (const ImageKind kind : {ImageKind::Bumps, ImageKind::Roughness}) std::ranges::copy(imagesOf(m, kind), std::back_inserter(asNumbers));
+        for (const ImageKind kind : {ImageKind::Colour, ImageKind::Glow}) std::ranges::copy(imagesOf(m, kind), std::back_inserter(asColours));
+    });
+    std::ranges::sort(asNumbers);
+    std::ranges::sort(asColours);
+    asNumbers.erase(std::ranges::unique(asNumbers).begin(), asNumbers.end());
+    for (const Uuid id : asNumbers) {
+        const auto known = images.find(id);
+        if (known == images.end()) continue;
+        uint32_t index = known->second;
+        if (std::ranges::binary_search(asColours, id)) {
+            if (view.images.size() == gpu::kImages) continue;
+            view.images.push_back(view.images[index - 1]);
+            index = static_cast<uint32_t>(view.images.size());
+        }
+        view.images[index - 1].isColour = false;
+        numbers.emplace(id, index);
+    }
+    const auto perSide = [](const MaterialAsset& m, ImageKind kind, const std::unordered_map<Uuid, uint32_t>& known) {
+        glm::uvec3 indices(0);
+        for (uint32_t side = 0; side < kSides; ++side)
+            if (const auto image = known.find(imageOn(m, Side(side), kind)); image != known.end()) indices[int(side / 2)] |= image->second << (16 * (side % 2));
+        return indices;
+    };
     world.assets().materials.forEach([&](AssetHandle<MaterialAsset>, const AssetInfo& info, const MaterialAsset& m) {
         if (view.materials.size() <= info.number) view.materials.resize(std::size_t(info.number) + 1);
         gpu::Material& out = view.materials[info.number];
         out = {.albedo = m.albedo, .roughness = m.roughness, .metallic = m.metallic, .emission = m.emission, .transmission = m.transmission,
-               .tintDistance = m.tintDistance, .images = {}, .imageScale = 1.0f / m.imageSize, .flags = (m.filter == TextureFilter::Smooth ? gpu::kSmooth : 0u) | (m.lightsSurroundings ? gpu::kLightsUp : 0u) | (m.castsCaustics ? gpu::kCastsCaustics : 0u),
-               .bending = m.bending, .frosting = m.frosting};
-        for (uint32_t side = 0; side < kSides; ++side)
-            if (const auto image = images.find(imageOn(m, Side(side))); image != images.end()) out.images[int(side / 2)] |= image->second << (16 * (side % 2));
+               .tintDistance = m.tintDistance, .images = perSide(m, ImageKind::Colour, images), .imageScale = 1.0f / m.imageSize, .flags = (m.filter == TextureFilter::Smooth ? gpu::kSmooth : 0u) | (m.lightsSurroundings ? gpu::kLightsUp : 0u) | (m.castsCaustics ? gpu::kCastsCaustics : 0u),
+               .bending = m.bending, .frosting = m.frosting, .glow = m.albedo, .bumps = perSide(m, ImageKind::Bumps, numbers),
+               .roughnessImages = perSide(m, ImageKind::Roughness, numbers), .glowImages = perSide(m, ImageKind::Glow, images)};
+        if ((out.bumps | out.roughnessImages | out.glowImages) != glm::uvec3(0)) out.flags |= gpu::kHasDetail | (m.flipBumps ? gpu::kFlipBumps : 0u);
     });
 }
 

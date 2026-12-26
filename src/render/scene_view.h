@@ -88,7 +88,12 @@ struct SceneView {
     std::span<const VisibleParticle> particles; // at most kMostParticles
     bool mayHaveParticles = false;        // something can make them, so the renderer gets ready in time
     std::vector<gpu::Material> materials; // by number; [0] is unused
-    std::vector<std::shared_ptr<const std::vector<std::byte>>> images; // the files that the materials name by index; null = none
+    struct ImageView {
+        std::shared_ptr<const std::vector<std::byte>> file; // null = none
+        bool isColour = true;             // otherwise bumps or roughness: plain numbers
+        bool operator==(const ImageView&) const = default;
+    };
+    std::vector<ImageView> images;        // that the materials name by index
     uint64_t materialsRevision = 0;       // changes with them
     bool spreadUploads = false;           // many changed chunks may arrive over several frames (design v3 5.3)
 };

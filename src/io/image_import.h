@@ -10,7 +10,7 @@ namespace vx::io {
 
 // The commands that put the image on this side of the material. If the project has the same image already, that one is
 // used. Throws std::runtime_error with the reason if the file cannot be used.
-std::vector<Command> importImage(const std::filesystem::path& file, const World& world, Uuid material, Side side);
+std::vector<Command> importImage(const std::filesystem::path& file, const World& world, Uuid material, Side side, ImageKind kind = ImageKind::Colour);
 // Likewise for the sky. The scene has to have settings.
 std::vector<Command> importSkyImage(const std::filesystem::path& file, const World& world);
 

@@ -80,6 +80,7 @@ DeviceReport inspect(VkPhysicalDevice handle, VkSurfaceKHR surface) {
                            {"synchronization2", f13.synchronization2 == VK_TRUE},
                            {"scalarBlockLayout", f12.scalarBlockLayout == VK_TRUE},
                            {"shaderSampledImageArrayNonUniformIndexing", f12.shaderSampledImageArrayNonUniformIndexing == VK_TRUE},
+                           {"runtimeDescriptorArray", f12.runtimeDescriptorArray == VK_TRUE},
                            {"256 sampled images", basic.limits.maxPerStageDescriptorSampledImages >= 256},
                            {"10 storage buffers", basic.limits.maxPerStageDescriptorStorageBuffers >= 10},
                            {surface ? "graphics+compute+present queue" : "graphics+compute queue",
@@ -221,6 +222,7 @@ void Context::selectDevice(VkSurfaceKHR surface, std::string_view request) {
     VkPhysicalDeviceVulkan12Features f12{};
     f12.scalarBlockLayout = VK_TRUE;
     f12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+    f12.runtimeDescriptorArray = VK_TRUE;
 
     vkb::PhysicalDeviceSelector selector(bootstrap_->instance);
     selector.set_minimum_version(1, 3).set_required_features_13(f13).set_required_features_12(f12);

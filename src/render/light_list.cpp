@@ -101,7 +101,7 @@ std::vector<gpu::GlowBrick> glowOf(const Chunk& chunk, std::span<const gpu::Mate
                     if (!isOpen(x - 1, y, z) && !isOpen(x + 1, y, z) && !isOpen(x, y - 1, z) && !isOpen(x, y + 1, z) && !isOpen(x, y, z - 1) && !isOpen(x, y, z + 1)) continue;
                     brick.cells[i / 64][i / 32 % 2] |= 1u << (i % 32);
                     ++brick.count;
-                    brick.radiance += materials[m].albedo * materials[m].emission;
+                    brick.radiance += materials[m].glow * materials[m].emission;
                 }
                 if (brick.count == 0) continue;
                 brick.radiance /= static_cast<float>(brick.count);

@@ -19,7 +19,7 @@ vec3 tint(uint material, float distance) {
 
 // Straight on into the material.
 void enter(inout Path path, Hit hit) {
-    path.ray.origin = hit.position - hit.normal * surfaceBias(hit.position, path.ray.origin);
+    path.ray.origin = hit.position - sideOf(hit) * surfaceBias(hit.position, path.ray.origin);
     path.medium = hit.material;
     path.distance -= hit.t;
 }
@@ -125,9 +125,10 @@ void goThrough(inout Path path, Hit hit, vec3 normal, vec2 random) {
         const float z = 1.0 - 2.0 * random.x, phi = 2.0 * PI * random.y, r = sqrt(max(1.0 - z * z, 0.0));
         dir = normalize(dir + 0.8 * f * f * vec3(r * cos(phi), z, r * sin(phi)));
     }
-    const float inwards = dot(dir, hit.normal);
-    if (inwards > -1e-3) dir = normalize(dir - (inwards + 1e-3) * hit.normal);
-    path.ray.origin = hit.position - hit.normal * surfaceBias(hit.position, path.ray.origin);
+    const vec3 side = sideOf(hit);
+    const float inwards = dot(dir, side);
+    if (inwards > -1e-3) dir = normalize(dir - (inwards + 1e-3) * side);
+    path.ray.origin = hit.position - side * surfaceBias(hit.position, path.ray.origin);
     path.ray.dir = dir;
     path.medium = hit.material;   // kAir after an exit
     path.distance -= hit.t;
@@ -144,11 +145,12 @@ uint passSurface(inout Path path, inout vec3 light, Hit hit, vec3 normal, Surfac
     const float eta = bendingOf(hit.medium) / bendingOf(hit.material);
     vec3 h = normal;
     if (reflects && !isExit && surface.alpha > 0.004) h = sampleVisibleNormal(normal, v, surface.alpha, random.yz);
-    if (dot(h, v) <= 0.0) h = hit.normal;
+    const vec3 side = sideOf(hit);
+    if (dot(h, v) <= 0.0) h = side;
     const float cosine = clamp(dot(h, v), 0.0, 1.0);
     vec3 fresnel = eta != 1.0 ? vec3(reflectedPart(cosine, eta)) : isExit ? vec3(0.0) : fresnelSchlick(surface.f0, cosine);
     const vec3 mirrored = reflect(path.ray.dir, h);
-    const bool canReflect = reflects && dot(mirrored, hit.normal) > 1e-3;
+    const bool canReflect = reflects && dot(mirrored, side) > 1e-3;
     if (eta == 1.0 || !isExit) fresnel *= canReflect ? 1.0 : 0.0;
     const vec3 through = (1.0 - fresnel) * transmission, scattered = isExit ? vec3(0.0) : (1.0 - fresnel) * surface.diffuse;
     const vec3 parts = vec3(largest(fresnel * light), largest(through * light), largest(scattered * light));

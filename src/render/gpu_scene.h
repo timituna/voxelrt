@@ -115,8 +115,9 @@ private:
         bool isPresent = false;
     };
     struct Texture { // one of the images that materials have
-        std::shared_ptr<const std::vector<std::byte>> file; // null: the place is free
+        SceneView::ImageView source; // no file: the place is free
         gpu::Image image; // empty: it could not be made, and the material is plain
+        glm::vec3 mean{1.0f};
         bool isDamaged = false;
     };
     struct PendingPick {
@@ -142,6 +143,8 @@ private:
     void updateTables(const SceneView& view, bool chunksChanged);
     void updateInstances(const SceneView& view, uint32_t causticSize, gpu::Scene& scene);
     void updateTextures(const SceneView& view);
+    std::vector<gpu::Material> materialsOf(const SceneView& view) const; // without images that there is no place for
+    std::vector<gpu::Material> withMeanGlow(std::vector<gpu::Material> materials) const;
     void updateGlow(const SceneView& view, const LightOptions& options);
     void updateLights(const SceneView& view, const LightOptions& options, gpu::Scene& scene);
     void updateWater(const SceneView& view);
@@ -184,6 +187,7 @@ private:
     std::vector<WaterPlace> waterPlaces_;  // of each one in SceneView::waters
     std::vector<uint64_t> waterRevisions_; // likewise
     std::vector<Texture> textures_; // by index in SceneView::images
+    uint32_t mostImages_ = gpu::kImages; // that the graphics card can choose from
     bool imagesChanged_ = false;    // since the last prepare()
     gpu::Image white_; // for the places without a texture
     gpu::UniqueSampler pixelated_, smooth_;

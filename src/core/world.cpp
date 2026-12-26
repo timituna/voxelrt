@@ -508,8 +508,11 @@ std::string World::checkMaterial(const MaterialAsset& value) const {
     FieldValidator fields;
     MaterialAsset copy = value;
     visit(copy, fields);
-    if (fields.error.empty() && std::any_of(value.images.begin(), value.images.end(), [&](Uuid id) { return !id.isNull() && !assets_.images.find(id).isValid(); }))
-        return "one of its images does not exist";
+    if (fields.error.empty()) {
+        for (std::size_t kind = 0; kind < kImageKinds; ++kind)
+            for (const Uuid id : imagesOf(value, ImageKind(kind)))
+                if (!id.isNull() && !assets_.images.find(id).isValid()) return "one of its images does not exist";
+    }
     return fields.error;
 }
 
@@ -744,7 +747,7 @@ EntityKey keyOf(const World& world, Entity entity, std::size_t componentType) {
 bool isImageUsed(const World& world, Uuid image) {
     bool isUsed = false;
     world.assets().materials.forEach([&](AssetHandle<MaterialAsset>, const AssetInfo&, const MaterialAsset& material) {
-        isUsed |= std::find(material.images.begin(), material.images.end(), image) != material.images.end();
+        isUsed |= usesImage(material, image);
     });
     for (const auto [entity, environment] : world.registry().view<const Environment>().each()) isUsed |= environment.skyImage == image;
     return isUsed;

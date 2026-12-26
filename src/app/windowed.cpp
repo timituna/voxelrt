@@ -688,7 +688,7 @@ private:
         std::string error;
         try {
             World& world = session_->world();
-            error = session_->history().perform(world, {"Add " + name, choice.material.isNull() ? io::importSkyImage(choice.path, world) : io::importImage(choice.path, world, choice.material, choice.side), 0, true});
+            error = session_->history().perform(world, {"Add " + name, choice.material.isNull() ? io::importSkyImage(choice.path, world) : io::importImage(choice.path, world, choice.material, choice.side, choice.kind), 0, true});
         } catch (const std::exception& failure) {
             error = failure.what();
         }

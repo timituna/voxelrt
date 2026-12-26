@@ -164,6 +164,25 @@ template <class V> void visit(MaterialAsset& m, V& v) {
     v("imageWest", m.images[std::size_t(Side::West)], ImageRef{});
     v("imageSize", m.imageSize, Range{0.125f, 4096.0f});
     v("filter", m.filter, Choices{kTextureFilterNames});
+    v("bumpsTop", m.bumps[std::size_t(Side::Top)], ImageRef{});
+    v("bumpsBottom", m.bumps[std::size_t(Side::Bottom)], ImageRef{});
+    v("bumpsNorth", m.bumps[std::size_t(Side::North)], ImageRef{});
+    v("bumpsSouth", m.bumps[std::size_t(Side::South)], ImageRef{});
+    v("bumpsEast", m.bumps[std::size_t(Side::East)], ImageRef{});
+    v("bumpsWest", m.bumps[std::size_t(Side::West)], ImageRef{});
+    v("flipBumps", m.flipBumps);
+    v("roughnessTop", m.roughnessImages[std::size_t(Side::Top)], ImageRef{});
+    v("roughnessBottom", m.roughnessImages[std::size_t(Side::Bottom)], ImageRef{});
+    v("roughnessNorth", m.roughnessImages[std::size_t(Side::North)], ImageRef{});
+    v("roughnessSouth", m.roughnessImages[std::size_t(Side::South)], ImageRef{});
+    v("roughnessEast", m.roughnessImages[std::size_t(Side::East)], ImageRef{});
+    v("roughnessWest", m.roughnessImages[std::size_t(Side::West)], ImageRef{});
+    v("glowTop", m.glowImages[std::size_t(Side::Top)], ImageRef{});
+    v("glowBottom", m.glowImages[std::size_t(Side::Bottom)], ImageRef{});
+    v("glowNorth", m.glowImages[std::size_t(Side::North)], ImageRef{});
+    v("glowSouth", m.glowImages[std::size_t(Side::South)], ImageRef{});
+    v("glowEast", m.glowImages[std::size_t(Side::East)], ImageRef{});
+    v("glowWest", m.glowImages[std::size_t(Side::West)], ImageRef{});
 }
 
 // ---- names --------------------------------------------------------------------------------------

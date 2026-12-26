@@ -59,6 +59,9 @@ constexpr SettingInfo kInfos[]{
     {"fixedExposure", "Camera", "Fixed exposure", "How bright the picture is instead."},
     {"glow", "Camera", "Glow", "Light spreads around what is very bright, if the camera of the scene wants that.", "glow", true},
     {"colourImages", "Surface detail", "Colour images", "Draws the images of materials."},
+    {"bumpImages", "Surface detail", "Bump images", "Light falls on fine relief that materials have as an image."},
+    {"roughnessImages", "Surface detail", "Roughness images", "Materials can have shiny and dull places."},
+    {"glowImages", "Surface detail", "Glow images", "Parts of a material can glow. Off: it glows everywhere in the colour of its image."},
     {"maxSteps", "Tracing", "Steps per ray", "How many cells a ray may visit before it gives up. Lower is faster, but distant voxels disappear."},
     {"lightCutoff", "Tracing", "Skip weak light", "How much light behind glass and water may be left out because it is hard to see. Higher is faster."},
 };

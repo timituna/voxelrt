@@ -152,7 +152,7 @@ void main() {
             bool ends = !canGoOn;
             if (OCCLUSION && !BOUNCES) {
                 // The light of the sky, less where something is near.
-                path = Path(Ray(hit.rayOrigin, sampleCosineHemisphere(hit.normal, random)), kIgnoreTransparent, frame.aoDistance);
+                path = Path(Ray(hit.rayOrigin, sampleCosineHemisphere(sideOf(hit), random)), kIgnoreTransparent, frame.aoDistance);
                 light = vec3(1.0);
                 isShadow = false;
                 isUnderway = true;

@@ -293,8 +293,11 @@ constexpr const char* kSticksOut = " reaches over the edge of the world. Move it
 MaterialAsset withLayout(MaterialAsset material, TextureLayout layout) {
     const MaterialAsset before = material;
     material.layout = layout;
-    for (std::size_t i = 0; i < kSides; ++i)
-        if (imageSide(layout, Side(i)) == Side(i) && material.images[i].isNull()) material.images[i] = imageOn(before, Side(i));
+    for (std::size_t k = 0; k < kImageKinds; ++k) {
+        SideImages& images = imagesOf(material, ImageKind(k));
+        for (std::size_t i = 0; i < kSides; ++i)
+            if (imageSide(layout, Side(i)) == Side(i) && images[i].isNull()) images[i] = imageOn(before, Side(i), ImageKind(k));
+    }
     return material;
 }
 

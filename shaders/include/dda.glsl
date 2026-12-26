@@ -249,6 +249,11 @@ vec3 inWorld(uint instance, vec3 direction) {
     return normalize(mat3(instances[instance].worldFromLocal) * direction);
 }
 
+// The direction of the side that was hit. hit.normal can have been changed by images or ripples.
+vec3 sideOf(Hit hit) {
+    return hit.instance == kNone ? hit.normal : inWorld(hit.instance, hit.localNormal);
+}
+
 // Is there anything in this part of the tree, nearer than tMax?
 bool reaches(Node node, GridRay ray, float tMax) {
     const vec3 a = (node.lo - ray.origin) * ray.inv;

@@ -2,7 +2,7 @@
 #ifndef VX_SKY_GLSL
 #define VX_SKY_GLSL
 
-#include "images.glsl"
+#include "image_table.glsl"
 
 // Written by sky.comp, as far as the kind of sky needs it.
 #ifndef SKY_IS_WRITTEN

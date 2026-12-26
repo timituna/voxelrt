@@ -22,18 +22,23 @@ VX_CONST uint kLocalSize      = 8u;
 VX_CONST uint kNone           = 0xFFFFFFFFu;
 
 // All lengths are in voxels (design v2 4.4).
-struct Material {                      // 64 B
+struct Material {                      // 128 B
     vec3  albedo;       float roughness;
     float metallic;     float emission;
     float transmission; float tintDistance;
     uvec3 images;       float imageScale;       // one more than the index of the image for each Side, 16 bits each; 0 = none
     uint  flags;                                // imageScale: repetitions per voxel
     float bending;      float frosting; uint _r;
+    vec3  glow;         uint  _s;               // colour of what it emits: the albedo, unless it has images for that
+    uvec3 bumps;        uvec3 roughnessImages;  // like `images`
+    uvec3 glowImages;   uint  _t; uint _u; uint _v;
 };
 VX_CONST uint kSmooth         = 1u;    // Material::flags: how its images are magnified
 VX_CONST uint kLightsUp       = 2u;    // its emission lights what is around it
 VX_CONST uint kCastsCaustics  = 4u;
-VX_CONST uint kImages         = 256u;  // that the shader can choose from
+VX_CONST uint kHasDetail      = 8u;    // images besides those for the colour
+VX_CONST uint kFlipBumps      = 16u;   // green is down in its normal maps
+VX_CONST uint kImages         = 1024u; // that the shader can choose from. Some cards can do less
 struct Light {                         // 68 B: a point light or a spotlight
     vec3 position;      float range;
     vec3 color;         float intensity;
@@ -190,6 +195,9 @@ VX_CONST uint kFrostGlass     = 4u;
 VX_CONST uint kShowRipples    = 8u;
 VX_CONST uint kOneWay         = 16u;   // pixels take turns in looking for what glass and water reflect
 VX_CONST uint kShowHaze       = 32u;
+VX_CONST uint kUseBumps       = 64u;
+VX_CONST uint kUseRoughness   = 128u;
+VX_CONST uint kUseGlow        = 256u;
 
 VX_CONST uint kFirstSample    = 1u;    // of the frame: earlier images are those of the frame before
 VX_CONST uint kForgetHistory  = 2u;    // there are none, or they show something else
@@ -205,7 +213,7 @@ struct Step {                          // push constants, 48 B: what differs bet
 };
 
 #ifdef __cplusplus
-  static_assert(sizeof(Material) == 64 && sizeof(Light) == 68 && sizeof(GlowBrick) == 96 && sizeof(LightEntry) == 16);
+  static_assert(sizeof(Material) == 128 && sizeof(Light) == 68 && sizeof(GlowBrick) == 96 && sizeof(LightEntry) == 16);
   static_assert(sizeof(Scene) == 176);
   static_assert(sizeof(VolumeInstance) == 252 && sizeof(Node) == 32 && sizeof(PickResult) == 24);
   static_assert(sizeof(View) == 64 && sizeof(Step) == 48 && sizeof(ChunkBricks) == 264);

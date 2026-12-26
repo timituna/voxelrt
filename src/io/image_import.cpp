@@ -3,6 +3,7 @@
 #include "io/files.h"
 #include "io/image_io.h"
 
+#include <algorithm>
 #include <format>
 #include <stdexcept>
 #include <string>
@@ -35,12 +36,16 @@ Uuid addImage(const std::filesystem::path& file, const World& world, bool isForS
 
 } // namespace
 
-std::vector<Command> importImage(const std::filesystem::path& file, const World& world, Uuid material, Side side) {
+std::vector<Command> importImage(const std::filesystem::path& file, const World& world, Uuid material, Side side, ImageKind kind) {
     const MaterialAsset* before = world.assets().materials.get(material);
     if (!before) throw std::runtime_error("the material does not exist any more");
     std::vector<Command> commands;
     MaterialAsset after = *before;
-    after.images[std::size_t(imageSide(after.layout, side))] = addImage(file, world, false, commands);
+    const bool isFirst = std::ranges::all_of(imagesOf(after, kind), &Uuid::isNull);
+    imagesOf(after, kind)[std::size_t(imageSide(after.layout, side))] = addImage(file, world, false, commands);
+    // The image is multiplied with these, and should look as it was made.
+    if (isFirst && kind == ImageKind::Roughness) after.roughness = 1.0f;
+    if (isFirst && kind == ImageKind::Glow && after.emission == 0.0f) after.emission = 4.0f;
     commands.push_back(SetMaterial{material, after});
     return commands;
 }

@@ -184,6 +184,7 @@ struct Editor::State {
     bool resetLayout = false, layoutChecked = false;
 
     // dialogs
+    bool showsDetail = false; // of materials: the images besides those for the colour
     bool openProjectSettings = false, openOpenProject = false, openImport = false, openImage = false, openUnsaved = false, openProblems = false;
     std::string openPath, importPath, unsavedBefore, problemsTitle;
     ImageChoice image; // that the user is choosing a file for

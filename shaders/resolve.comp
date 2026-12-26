@@ -39,7 +39,7 @@ void main() {
     if ((seen.x & kSeen) != 0u) {
         const vec4 position = imageLoad(positionImage, pixel);
         const vec3 throughput = imageLoad(throughputImage, pixel).rgb;
-        const Hit hit = unpackHit(position.xyz, position.w, seen.x, seen.y, seen.z);
+        Hit hit = unpackHit(position.xyz, position.w, seen.x, seen.y, seen.z);
         const Surface surface = surfaceSeen(hit, seen);
         const vec3 v = -unpackDirection(seen.w), share = mirroredShare(surface, max(dot(hit.normal, v), 0.0));
         vec3 light = surface.diffuse * imageLoad(diffuseImage, pixel).rgb + share * imageLoad(specularImage, pixel).rgb;

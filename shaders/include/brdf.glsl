@@ -11,7 +11,7 @@ struct Surface {
 
 Surface surfaceOf(Material m) {
     Surface s;
-    s.emission = m.albedo * m.emission;
+    s.emission = m.glow * m.emission;
     s.diffuse = m.albedo * (1.0 - m.metallic);
     s.f0 = mix(vec3(0.04), m.albedo, m.metallic);
     s.alpha = max(m.roughness * m.roughness, 0.002);

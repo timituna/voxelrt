@@ -93,7 +93,7 @@ constexpr Binding kBindings[]{
     {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, // 8 pick results
     {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, // 9 chunk tables
     {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, // 10 tree over the instances
-    {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, gpu::kImages}, // 11 images of materials
+    {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 0}, // 11 images of materials, see mostImages_
     {VK_DESCRIPTOR_TYPE_SAMPLER},        // 12 pixelated
     {VK_DESCRIPTOR_TYPE_SAMPLER},        // 13 smooth
     {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, // 14 heights of the water
@@ -155,7 +155,11 @@ void GpuScene::createSetLayout() {
     const VkDevice device = context_.device();
     std::vector<VkDescriptorSetLayoutBinding> bindings;
     std::vector<VkDescriptorPoolSize> poolSizes;
-    for (const auto [type, count] : kBindings) {
+    const VkPhysicalDeviceLimits& limits = context_.limits();
+    constexpr uint32_t kForOthers = 64; // what passes have besides
+    mostImages_ = std::min({mostImages_, limits.maxPerStageDescriptorSampledImages - kForOthers, limits.maxDescriptorSetSampledImages - kForOthers, limits.maxPerStageResources - kForOthers});
+    for (auto [type, count] : kBindings) {
+        if (type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) count = mostImages_;
         bindings.push_back({static_cast<uint32_t>(bindings.size()), type, count, VK_SHADER_STAGE_COMPUTE_BIT, nullptr});
         poolSizes.push_back({type, count});
     }
@@ -206,7 +210,7 @@ void GpuScene::createSamplers() {
 
 void GpuScene::writeDescriptors() {
     std::vector<VkDescriptorImageInfo> images;
-    for (std::size_t i = 0; i < gpu::kImages; ++i) {
+    for (std::size_t i = 0; i < mostImages_; ++i) {
         const VkImageView view = i < textures_.size() ? textures_[i].image.view() : VK_NULL_HANDLE;
         images.push_back({VK_NULL_HANDLE, view ? view : white_.view(), VK_IMAGE_LAYOUT_GENERAL});
     }
@@ -220,7 +224,8 @@ void GpuScene::writeDescriptors() {
     std::vector<VkWriteDescriptorSet> writes;
     const VkDescriptorImageInfo* nextImage = images.data();
     const VkDescriptorBufferInfo* nextBuffer = buffers.data();
-    for (const auto [type, count] : kBindings) {
+    for (auto [type, count] : kBindings) {
+        if (type == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE) count = mostImages_;
         VkWriteDescriptorSet write{.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
         write.dstSet = set_;
         write.dstBinding = static_cast<uint32_t>(writes.size());
@@ -489,31 +494,78 @@ Box enclosing(const CellBox& box, const glm::mat4& worldFromLocal) {
 }
 } // namespace
 
+namespace {
+glm::vec3 meanColour(const ImageRgba8& image) { // as light
+    if (image.pixels.empty()) return glm::vec3(1.0f);
+    std::array<std::array<uint64_t, 256>, 3> counts{};
+    for (std::size_t i = 0; i + 3 < image.pixels.size(); i += 4)
+        for (std::size_t c = 0; c < 3; ++c) ++counts[c][image.pixels[i + c]];
+    glm::dvec3 sum(0.0);
+    for (std::size_t value = 0; value < 256; ++value) {
+        const double v = double(value) / 255.0, light = v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4);
+        for (int c = 0; c < 3; ++c) sum[c] += light * double(counts[std::size_t(c)][value]);
+    }
+    return glm::vec3(sum / (double(image.width) * double(image.height)));
+}
+} // namespace
+
+// How strongly a material with images for its glow lights the scene follows from their mean (design v4 11.1). The shader looks
+// at the images themselves; the mean only says how often it does that.
+std::vector<gpu::Material> GpuScene::withMeanGlow(std::vector<gpu::Material> materials) const {
+    for (gpu::Material& material : materials) {
+        if (material.glowImages == glm::uvec3(0)) continue;
+        glm::vec3 mean(0.0f);
+        for (uint32_t side = 0; side < kSides; ++side)
+            if (const uint32_t image = (material.glowImages[int(side / 2)] >> (16 * (side % 2))) & 0xFFFFu; image != 0) mean += textures_[image - 1].mean / float(kSides);
+        material.glow = glm::max(mean, material.albedo * 0.02f); // the user can switch the images off
+    }
+    return materials;
+}
+
+std::vector<gpu::Material> GpuScene::materialsOf(const SceneView& view) const {
+    std::vector<gpu::Material> materials = view.materials;
+    if (view.images.size() <= mostImages_) return materials;
+    for (gpu::Material& material : materials)
+        for (glm::uvec3* perSide : {&material.images, &material.bumps, &material.roughnessImages, &material.glowImages})
+            for (uint32_t side = 0; side < kSides; ++side)
+                if (const uint32_t shift = 16 * (side % 2); (((*perSide)[int(side / 2)] >> shift) & 0xFFFFu) > mostImages_) (*perSide)[int(side / 2)] &= ~(0xFFFFu << shift);
+    return materials;
+}
+
 void GpuScene::updateTextures(const SceneView& view) {
     if (textures_.size() < view.images.size()) textures_.resize(view.images.size());
     std::vector<std::size_t> changed;
     for (std::size_t i = 0; i < textures_.size(); ++i) {
-        const auto& now = i < view.images.size() ? view.images[i] : nullptr;
-        if (textures_[i].file == now) continue;
+        const SceneView::ImageView now = i < view.images.size() ? view.images[i] : SceneView::ImageView{};
+        if (textures_[i].source == now) continue;
         waitBeforeChange();
         imagesChanged_ = true;
-        textures_[i] = {now, {}, false}; // the memory of the old one first
-        if (now) changed.push_back(i);
+        textures_[i] = {.source = now}; // the memory of the old one first
+        if (now.file && i < mostImages_) changed.push_back(i);
     }
     const std::size_t threads = std::max(1u, std::thread::hardware_concurrency());
     for (std::size_t first = 0; first < changed.size(); first += threads) {
-        std::vector<std::future<ImageRgba8>> decoded;
+        struct Decoded {
+            ImageRgba8 pixels;
+            glm::vec3 mean;
+        };
+        std::vector<std::future<Decoded>> decoded;
         for (std::size_t i = first; i < std::min(first + threads, changed.size()); ++i)
-            decoded.push_back(std::async(std::launch::async, [&, file = textures_[changed[i]].file] {
+            decoded.push_back(std::async(std::launch::async, [&, source = textures_[changed[i]].source] {
                 if (!decodeImage_) throw std::runtime_error("no decoder for images");
-                return decodeImage_(*file);
+                ImageRgba8 pixels = decodeImage_(*source.file);
+                const glm::vec3 mean = source.isColour ? meanColour(pixels) : glm::vec3(1.0f);
+                return Decoded{std::move(pixels), mean};
             }));
         for (std::size_t i = 0; i < decoded.size(); ++i) {
             try {
-                const ImageRgba8 pixels = decoded[i].get();
-                textures_[changed[first + i]].image = pixels.bright.empty()
-                                                         ? gpu::makeTexture(context_, {pixels.width, pixels.height}, std::as_bytes(std::span(pixels.pixels)), "image")
-                                                         : gpu::makeTexture(context_, {pixels.width, pixels.height}, std::as_bytes(std::span(pixels.bright)), "bright image", VK_FORMAT_R16G16B16A16_SFLOAT);
+                const auto [pixels, mean] = decoded[i].get();
+                Texture& texture = textures_[changed[first + i]];
+                const VkExtent2D extent{pixels.width, pixels.height};
+                texture.image = pixels.bright.empty()
+                                    ? gpu::makeTexture(context_, extent, std::as_bytes(std::span(pixels.pixels)), "image", texture.source.isColour ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM)
+                                    : gpu::makeTexture(context_, extent, std::as_bytes(std::span(pixels.bright)), "bright image", VK_FORMAT_R16G16B16A16_SFLOAT);
+                texture.mean = mean;
             } catch (const gpu::Error& error) { // most likely out of memory
                 log::warn("an image is not shown: {}", error.what());
             } catch (const std::runtime_error& error) {
@@ -689,6 +741,7 @@ void GpuScene::updateGlow(const SceneView& view, const LightOptions& options) {
     }
     if (!now.empty()) now.push_back(view.materialsRevision);
     if (now == glowVolumes_) return;
+    const std::vector<gpu::Material> materials = withMeanGlow(materialsOf(view));
     const bool sameMaterials = !now.empty() && !glowVolumes_.empty() && now.back() == glowVolumes_.back();
     glowVolumes_ = std::move(now);
     std::vector<gpu::GlowBrick> bricks;
@@ -702,7 +755,7 @@ void GpuScene::updateGlow(const SceneView& view, const LightOptions& options) {
         if (std::ranges::find(glowVolumes_, v.volume->identity) == glowVolumes_.end()) continue;
         for (const auto& [coord, chunk] : v.volume->chunks) {
             const auto old = before.find(coord);
-            GpuVolume::Glow glow{chunk, old != before.end() && old->second.chunk == chunk ? std::move(old->second.bricks) : glowOf(*chunk, view.materials)};
+            GpuVolume::Glow glow{chunk, old != before.end() && old->second.chunk == chunk ? std::move(old->second.bricks) : glowOf(*chunk, materials)};
             for (gpu::GlowBrick brick : glow.bricks) {
                 brick.corner += glm::ivec3(coord.x, coord.y, coord.z) * int(gpu::kChunk);
                 bricks.push_back(brick);
@@ -757,18 +810,21 @@ bool GpuScene::prepare(const SceneView& view, const LightOptions& options) {
     updateTextures(view);
     updateTables(view, updateChunks(view));
     gpu::Scene scene = view.scene;
+    if (scene.skyImage > mostImages_) scene.skyImage = 0;
     updateWater(view);
     updateGlow(view, options);
     updateInstances(view, options.causticSize, scene);
     updateParticles(view, scene);
     updateLights(view, options, scene);
     update(scene_, {scene});
-    update(materials_, view.materials);
+    update(materials_, materialsOf(view));
     const auto damaged = std::count_if(textures_.begin(), textures_.end(), [](const Texture& t) { return t.isDamaged; });
-    const auto withoutRoom = std::count_if(textures_.begin(), textures_.end(), [](const Texture& t) { return t.file && !t.isDamaged && !t.image.view(); });
-    isMemoryFull_ = chunksLeftOut_ > 0 || withoutRoom > 0;
+    const auto withoutRoom = std::count_if(textures_.begin(), textures_.end(), [](const Texture& t) { return t.source.file && !t.isDamaged && !t.image.view(); });
+    const std::size_t tooMany = view.images.size() > mostImages_ ? view.images.size() - mostImages_ : 0;
+    isMemoryFull_ = chunksLeftOut_ > 0 || withoutRoom > std::ptrdiff_t(tooMany);
     problem_.clear();
     if (chunksLeftOut_ > 0) problem_ = std::format("The memory of the GPU is full: {} of {} chunks of voxels are not shown.", chunksLeftOut_, chunksLeftOut_ + poolUsed_);
+    else if (tooMany > 0) problem_ = std::format("This graphics card can use {} images at once: {} are not shown.", mostImages_, tooMany);
     else if (withoutRoom > 0) problem_ = std::format("The memory of the GPU is full: {} images of materials are not shown.", withoutRoom);
     else if (damaged > 0) problem_ = std::format("{} images of materials are damaged and not shown.", damaged);
 

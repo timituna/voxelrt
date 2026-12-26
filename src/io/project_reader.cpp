@@ -135,12 +135,13 @@ void ProjectReader::readMaterials(bool numbered) {
         JsonReader reader(json);
         visit(entry.value, reader);
         if (!reader.problem().empty()) lost(std::format("Material \"{}\": {}; using the default.", entry.name, reader.problem()));
-        for (const Uuid image : entry.value.images) {
-            if (image.isNull() || world_.assets().images.find(image).isValid()) continue;
-            warn(std::format("Material \"{}\" has an image that the project does not list: {}.", entry.name, toString(image)));
-            readImage(image, "unknown image");
-            if (!world_.assets().images.find(image).isValid()) entry.value.images = {}; // there are too many
-        }
+        for (std::size_t kind = 0; kind < kImageKinds; ++kind)
+            for (Uuid& image : imagesOf(entry.value, ImageKind(kind))) {
+                if (image.isNull() || world_.assets().images.find(image).isValid()) continue;
+                warn(std::format("Material \"{}\" has an image that the project does not list: {}.", entry.name, toString(image)));
+                readImage(image, "unknown image");
+                if (!world_.assets().images.find(image).isValid()) image = {}; // there are too many
+            }
         if (*id == kDefaultMaterial) { // every World has it from the start
             std::string error;
             apply(RenameAsset{*id, entry.name});

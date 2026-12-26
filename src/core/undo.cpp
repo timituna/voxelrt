@@ -93,8 +93,9 @@ void addInverse(std::vector<Command>& inverses, Command inverse) {
 // images that lose a material or are not the sky any more.
 void addReleased(const Command& inverse, std::vector<Uuid>& released, std::vector<Uuid>& images) {
     const auto addImages = [&](const MaterialAsset& material) {
-        for (const Uuid id : material.images)
-            if (!id.isNull()) images.push_back(id);
+        for (std::size_t kind = 0; kind < kImageKinds; ++kind)
+            for (const Uuid id : imagesOf(material, ImageKind(kind)))
+                if (!id.isNull()) images.push_back(id);
     };
     if (const auto* c = std::get_if<SetMaterial>(&inverse)) addImages(c->value);
     if (const auto* c = std::get_if<CreateMaterial>(&inverse)) addImages(c->value);

@@ -217,7 +217,7 @@ public:
         case 26: return DestroyImage{anyImage()};
         case 27: {
             MaterialAsset textured;
-            textured.images[rng_() % kSides] = anyImage();
+            imagesOf(textured, ImageKind(rng_() % kImageKinds))[rng_() % kSides] = anyImage();
             return SetMaterial{material, textured};
         }
         case 28: return SetGravity{float(coord(1100))};

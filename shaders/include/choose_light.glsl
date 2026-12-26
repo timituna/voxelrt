@@ -105,7 +105,7 @@ bool sampleGlow(LightEntry entry, vec3 origin, out vec3 l, out float distance, o
     hit.position = (instances[entry.instance].worldFromLocal * vec4(place, 1.0)).xyz;
     l = normalize(mat3(instances[entry.instance].worldFromLocal) * l);
     const Material m = seenMaterial(hit, l, distance);
-    light = m.albedo * m.emission * (cosine / (distance * distance)) * float(count) * all / seen[axis];
+    light = m.glow * m.emission * (cosine / (distance * distance)) * float(count) * all / seen[axis];
     return true;
 }
 

@@ -1,4 +1,4 @@
-add_executable(vx_tests main.cpp core_test.cpp app_test.cpp character_test.cpp include_rules_test.cpp image_test.cpp project_test.cpp render_image_test.cpp render_test.cpp render_water_test.cpp particle_test.cpp example_test.cpp lighthouse.cpp render_play_test.cpp path_tracing_test.cpp realtime_test.cpp haze_test.cpp sky_test.cpp render_settings_test.cpp script_test.cpp play_test.cpp game_test.cpp settings_test.cpp undo_test.cpp vox_import_test.cpp water_test.cpp)
+add_executable(vx_tests main.cpp core_test.cpp app_test.cpp character_test.cpp include_rules_test.cpp image_test.cpp project_test.cpp render_image_test.cpp render_test.cpp render_water_test.cpp particle_test.cpp example_test.cpp lighthouse.cpp render_play_test.cpp path_tracing_test.cpp realtime_test.cpp haze_test.cpp sky_test.cpp detail_test.cpp render_settings_test.cpp script_test.cpp play_test.cpp game_test.cpp settings_test.cpp undo_test.cpp vox_import_test.cpp water_test.cpp)
 target_link_libraries(vx_tests PRIVATE vx_app_support vx_script_lua)
 target_compile_definitions(vx_tests PRIVATE
     VX_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
@@ -43,6 +43,7 @@ vx_add_test_group(paths LABELS gpu PROCESSORS 4)
 vx_add_test_group(realtime LABELS gpu PROCESSORS 4)
 vx_add_test_group(haze LABELS gpu PROCESSORS 4)
 vx_add_test_group(sky LABELS gpu PROCESSORS 4)
+vx_add_test_group(detail LABELS gpu PROCESSORS 4)
 vx_add_test_group(golden LABELS gpu PROCESSORS 4)
 option(VX_TEST_GPU_ASSISTED "Also test with GPU-assisted validation; see docs/v1-notes.md for where that works" OFF)
 if(VX_TEST_GPU_ASSISTED)

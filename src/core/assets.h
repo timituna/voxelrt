@@ -39,6 +39,10 @@ inline constexpr const char* kTextureFilterNames[] = {"Pixelated", "Smooth"};
 enum class Side : uint32_t { East, West, Top, Bottom, South, North }; // +X, -X, +Y, -Y, +Z, -Z
 inline constexpr std::size_t kSides = 6;
 
+using SideImages = std::array<Uuid, kSides>; // by Side; null = none
+enum class ImageKind : uint32_t { Colour, Bumps, Roughness, Glow }; // what an image says about the surface (design v4 11.1)
+inline constexpr std::size_t kImageKinds = 4;
+
 struct MaterialAsset {
     glm::vec3 albedo{0.8f};     // surface colour; also the tint of transparent materials, and of images
     float roughness = 0.8f;
@@ -51,9 +55,13 @@ struct MaterialAsset {
     bool castsCaustics = true;
     bool lightsSurroundings = true; // if it has emission. Off in projects from before version 5
     TextureLayout layout = TextureLayout::AllSides;
-    std::array<Uuid, kSides> images{}; // by Side; null = none
+    SideImages images{};        // colours
     float imageSize = 16.0f;    // how many voxels one repetition covers
     TextureFilter filter = TextureFilter::Pixelated;
+    SideImages bumps{};         // normal maps: green is up, or down if they are flipped
+    bool flipBumps = false;
+    SideImages roughnessImages{}; // `roughness` times these
+    SideImages glowImages{};    // `emission` times these, instead of the colour. If only some sides have one, the others are dark
     bool operator==(const MaterialAsset&) const = default;
 };
 // Which of its images a side shows.
@@ -61,7 +69,17 @@ constexpr Side imageSide(TextureLayout layout, Side side) {
     if (layout == TextureLayout::SixSides || (layout == TextureLayout::TopSidesBottom && (side == Side::Top || side == Side::Bottom))) return side;
     return layout == TextureLayout::AllSides ? Side::Top : Side::South;
 }
-inline Uuid imageOn(const MaterialAsset& material, Side side) { return material.images[std::size_t(imageSide(material.layout, side))]; }
+inline const SideImages& imagesOf(const MaterialAsset& material, ImageKind kind) {
+    return kind == ImageKind::Colour ? material.images : kind == ImageKind::Bumps ? material.bumps : kind == ImageKind::Roughness ? material.roughnessImages : material.glowImages;
+}
+inline SideImages& imagesOf(MaterialAsset& material, ImageKind kind) { return const_cast<SideImages&>(imagesOf(std::as_const(material), kind)); }
+inline Uuid imageOn(const MaterialAsset& material, Side side, ImageKind kind = ImageKind::Colour) { return imagesOf(material, kind)[std::size_t(imageSide(material.layout, side))]; }
+inline bool usesImage(const MaterialAsset& material, Uuid image) { // even if its layout does not show it
+    for (std::size_t kind = 0; kind < kImageKinds; ++kind)
+        for (const Uuid id : imagesOf(material, ImageKind(kind)))
+            if (id == image) return true;
+    return false;
+}
 
 // ---- images (design v3 6) -----------------------------------------------------------------------
 // The file as it was imported, a PNG or JPEG. Whoever shows it decodes it.

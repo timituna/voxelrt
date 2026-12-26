@@ -101,6 +101,7 @@ struct ImageChoice { // a file for one side of a material, or for the sky
     std::string path;
     Uuid material; // null: the sky
     Side side = Side::Top;
+    ImageKind kind = ImageKind::Colour;
 };
 
 struct Output {

@@ -97,6 +97,9 @@ struct RenderSettings {
     bool glow = true;
 
     bool colourImages = true;
+    bool bumpImages = true;
+    bool roughnessImages = true;
+    bool glowImages = true;
 
     uint32_t maxSteps = 512; // DDA step limit per ray
     LightCutoff lightCutoff = LightCutoff::Medium;
@@ -218,6 +221,9 @@ template <class V> void visit(RenderSettings& s, V& v) {
     v("fixedExposure", s.fixedExposure, Range{0.05f, 20.0f});
     v("glow", s.glow);
     v("colourImages", s.colourImages);
+    v("bumpImages", s.bumpImages);
+    v("roughnessImages", s.roughnessImages);
+    v("glowImages", s.glowImages);
     v("maxSteps", s.maxSteps, Range{16.0f, 4096.0f});
     v("lightCutoff", s.lightCutoff, Choices{kLightCutoffNames});
 }

@@ -400,7 +400,7 @@ gpu::Frame Renderer::frameFor(const SceneView& view, uint32_t frameSlot, const R
     frame.exposure = exposureFor(s);
     frame.glow = 0.3f * effects_.glow;
     frame.glowSize = std::lerp(0.4f, 0.85f, effects_.glowSize);
-    frame.options = (s.colourImages ? gpu::kUseColourImages : 0u) | (s.bending ? gpu::kBendLight : 0u) |
+    frame.options = (s.colourImages ? gpu::kUseColourImages : 0u) | (s.bumpImages ? gpu::kUseBumps : 0u) | (s.roughnessImages ? gpu::kUseRoughness : 0u) | (s.glowImages ? gpu::kUseGlow : 0u) | (s.bending ? gpu::kBendLight : 0u) |
                     (s.frosting ? gpu::kFrostGlass : 0u) | (s.ripples ? gpu::kShowRipples : 0u) |
                     (s.glassWays == GlassWays::One ? gpu::kOneWay : 0u) | (s.haze && scene_.scene().cameraMedium == gpu::kNone ? gpu::kShowHaze : 0u);
     frame.hazeGrid = {hazeGridSize(s.hazeGrid), s.hazeFrames};

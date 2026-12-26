@@ -600,6 +600,9 @@ The settings of the Graphics tab. Changes are gone when play stops.
 | `fixed_exposure` | number | 1 | How bright the picture is instead.; 0.05 to 20 |
 | `glow` | true/false | true | Light spreads around what is very bright, if the camera of the scene wants that. |
 | `colour_images` | true/false | true | Draws the images of materials. |
+| `bump_images` | true/false | true | Light falls on fine relief that materials have as an image. |
+| `roughness_images` | true/false | true | Materials can have shiny and dull places. |
+| `glow_images` | true/false | true | Parts of a material can glow. Off: it glows everywhere in the colour of its image. |
 | `max_steps` | number | 512 | How many cells a ray may visit before it gives up. Lower is faster, but distant voxels disappear.; 16 to 4096 |
 | `light_cutoff` | text | "medium" | How much light behind glass and water may be left out because it is hard to see. Higher is faster.; "low", "medium", "high" |
 

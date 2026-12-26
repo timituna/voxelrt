@@ -39,7 +39,7 @@ void main() {
             hit = unpackHit(ray.origin + ray.dir * distance, distance, front.y, front.z, front.w);
         }
         // Transparent voxels do not darken anything.
-        const vec3 dir = sampleCosineHemisphere(hit.normal, nextSample2D());
+        const vec3 dir = sampleCosineHemisphere(sideOf(hit), nextSample2D());
         Hit blocker;
         if (traceScene(Ray(hit.rayOrigin, dir), frame.aoDistance, TRANSPARENCY ? kIgnoreTransparent : kAir, blocker)) open = blocker.t / frame.aoDistance;
     }

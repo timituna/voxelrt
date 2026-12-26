@@ -51,7 +51,7 @@ struct Hit {
 Material materialOf(Hit hit) {
     if (!PARTICLES || hit.material != kParticle) return materials[hit.material];
     const vec3 color = vec3(hit.instance & 1023u, (hit.instance >> 10) & 1023u, hit.instance >> 20) / 1023.0;
-    return Material(color * color, 0.9, 0.0, 0.0, 0.0, 1.0, uvec3(0u), 1.0, 0u, 1.0, 0.0, 0u);
+    return Material(color * color, 0.9, 0.0, 0.0, 0.0, 1.0, uvec3(0u), 1.0, 0u, 1.0, 0.0, 0u, vec3(0.0), 0u, uvec3(0u), uvec3(0u), uvec3(0u), 0u, 0u, 0u);
 }
 
 // The share of the light that a surface lets through. Metals let nothing through.
