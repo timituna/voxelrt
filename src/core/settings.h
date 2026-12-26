@@ -34,6 +34,9 @@ enum class Preset : uint32_t { Low, Medium, High, Ultra };
 inline constexpr const char* kPresetNames[] = {"Low", "Medium", "High", "Ultra"};
 
 inline constexpr uint32_t kSampleCounts[] = {1, 2, 4, 8, 16};
+enum class HazeGrid : uint32_t { Coarse, Medium, Fine };
+inline constexpr const char* kHazeGridNames[] = {"Coarse", "Medium", "Fine"};
+inline constexpr uint32_t kHazeFrames[] = {1, 2, 4, 8, 16};
 inline constexpr uint32_t kCausticSizes[] = {128, 256, 512};
 
 // Everything that costs time or changes the picture can be adjusted (design v4 3.1). What each field means for the user, its
@@ -83,6 +86,11 @@ struct RenderSettings {
     bool blurryReflections = false; // on rough surfaces: they need many samples
     float reflectionRoughness = 0.5f; // the highest that still gets a ray
 
+    bool haze = true;        // if the scene has some
+    bool beams = true;       // of the main lights in it
+    HazeGrid hazeGrid = HazeGrid::Coarse; // how well things throw shadows in them
+    uint32_t hazeFrames = 8; // until every part of the grid has been looked at again
+
     bool colourImages = true;
 
     uint32_t maxSteps = 512; // DDA step limit per ray
@@ -106,6 +114,7 @@ constexpr RenderSettings pathTracedSettings() {
     s.extraPaths = 3;
     s.bending = s.frosting = s.ripples = true;
     s.waterShadows = WaterShadows::One;
+    s.hazeGrid = HazeGrid::Medium;
     s.reflections = s.blurryReflections = true;
     s.reflectionRoughness = 1.0f;
     s.lightCutoff = LightCutoff::Low;
@@ -196,6 +205,10 @@ template <class V> void visit(RenderSettings& s, V& v) {
     v("reflections", s.reflections);
     v("blurryReflections", s.blurryReflections);
     v("reflectionRoughness", s.reflectionRoughness, Range{0.0f, 1.0f});
+    v("haze", s.haze);
+    v("beams", s.beams);
+    v("hazeGrid", s.hazeGrid, Choices{kHazeGridNames});
+    v("hazeFrames", s.hazeFrames, OneOf{kHazeFrames});
     v("colourImages", s.colourImages);
     v("maxSteps", s.maxSteps, Range{16.0f, 4096.0f});
     v("lightCutoff", s.lightCutoff, Choices{kLightCutoffNames});

@@ -39,6 +39,8 @@ Renderer::Renderer(gpu::Context& context, const RendererDesc& desc)
       shadowFilter_(context, scene_.setLayout(), desc.shaderDir, "shadow filter", {As::Read, As::BufferRead, As::BufferWrite}, false, "shadow_filter"),
       resolve_(context, scene_.setLayout(), desc.shaderDir, "resolve",
                {As::Read, As::Read, As::Read, As::Read, As::Read, As::Read, As::BufferRead, As::Read, As::Read, As::BufferRead, As::Write, As::Write, As::Read, As::Read, As::Read}, true),
+      hazeGrid_(context, scene_.setLayout(), desc.shaderDir, "haze grid", {As::Read, As::BufferRead, As::BufferWrite}, true, "haze_grid"),
+      haze_(context, scene_.setLayout(), desc.shaderDir, "haze", {As::Read, As::Read, As::Read, As::ReadWrite, As::ReadWrite, As::BufferRead}, true),
       upscale_(context, scene_.setLayout(), desc.shaderDir, "upscaler",
                {As::Read, As::Read, As::Read, As::Sampled, As::Write, As::ReadWrite, As::Write}, false, "upscale"),
       finish_(context, scene_.setLayout(), desc.shaderDir, "finish", {As::Read, As::Write}, false),
@@ -50,7 +52,7 @@ Renderer::Renderer(gpu::Context& context, const RendererDesc& desc)
 
 Renderer::~Renderer() = default;
 
-Renderer::Plan Renderer::planFor(const RenderSettings& s, bool followsPaths) const {
+Renderer::Plan Renderer::planFor(const RenderSettings& s, bool followsPaths, bool hasTime) const {
     const uint32_t surfaceShadows = static_cast<uint32_t>(s.waterShadows);
     const bool reflections = s.reflections && (s.blurryReflections || s.reflectionRoughness > 0.0f);
     const Variant common{scene_.hasTransparency(), scene_.hasWater(), scene_.mayHaveParticles(), reflections, reflections && s.blurryReflections, surfaceShadows};
@@ -64,6 +66,13 @@ Renderer::Plan Renderer::planFor(const RenderSettings& s, bool followsPaths) con
     using enum SpecId;
     Plan plan;
     plan.followsPaths = followsPaths;
+    const auto addHaze = [&] {
+        if (!s.haze || !scene_.isHazy() || scene_.scene().cameraMedium != gpu::kNone) return;
+        const bool usesGrid = s.beams && !hasTime && s.shadows != Shadows::Off;
+        if (usesGrid) plan.hazeGrid = with({Transparency, Water, Particles});
+        plan.hazeCells = usesGrid ? hazeGridSize(s.hazeGrid) : glm::uvec3(1);
+        plan.haze = with({Transparency, Water, Particles}, {s.beams, usesGrid, plan.keepsRaw, hasTime ? 1u : followsPaths ? 8u : 6u});
+    };
     plan.pick = with({Transparency, Water});
     if (plan.followsPaths) {
         plan.grid = with({});
@@ -89,6 +98,7 @@ Renderer::Plan Renderer::planFor(const RenderSettings& s, bool followsPaths) con
         plan.resolve = with({Transparency, Water, Particles}, {plan.keepsRaw, splitsGlass});
         plan.upscale = with({}, {s.upscaler == Upscaler::Temporal, plan.keepsRaw});
         plan.finish = with({});
+        addHaze();
         return plan;
     }
     plan.primary = with({Transparency, Water, Particles, Reflections, BlurryReflections, SurfaceShadows}, {false, false});
@@ -100,11 +110,12 @@ Renderer::Plan Renderer::planFor(const RenderSettings& s, bool followsPaths) con
     plan.combine = with({}, {plan.keepsRaw});
     plan.upscale = with({}, {s.upscaler == Upscaler::Temporal, plan.keepsRaw});
     plan.finish = with({});
+    addHaze();
     return plan;
 }
 
 std::vector<ComputePass*> Renderer::passes() {
-    return {&pick_, &primary_, &light_, &reflect_, &filter_, &combine_, &grid_, &caustics_, &shadows_, &reuse_, &paths_, &frontPaths_, &lightHistory_, &frontHistory_, &lightFilter_, &frontFilter_, &shadowHistory_, &shadowFilter_, &resolve_, &upscale_, &finish_, &captureAdd_, &captureShow_, &captureSave_};
+    return {&pick_, &primary_, &light_, &reflect_, &filter_, &combine_, &grid_, &caustics_, &shadows_, &reuse_, &paths_, &frontPaths_, &lightHistory_, &frontHistory_, &lightFilter_, &frontFilter_, &shadowHistory_, &shadowFilter_, &resolve_, &hazeGrid_, &haze_, &upscale_, &finish_, &captureAdd_, &captureShow_, &captureSave_};
 }
 
 bool Renderer::request(const Plan& plan) {
@@ -133,6 +144,8 @@ bool Renderer::request(const Plan& plan) {
         ask(shadowHistory_, plan.shadowHistory);
         ask(shadowFilter_, plan.shadowFilter);
         ask(resolve_, plan.resolve);
+        ask(hazeGrid_, plan.hazeGrid);
+        ask(haze_, plan.haze);
         ask(upscale_, plan.upscale);
         ask(finish_, plan.finish);
         if (isReady || compileInBackground_) return isReady;
@@ -187,6 +200,12 @@ void Renderer::createImages(Images& images, const Plan& plan, VkExtent2D extent)
     create(images.signal[1], kHalf, "filtered signal 1", plan.keepsRaw);
     create(images.signal[2], kHalf, "filtered signal 2", plan.keepsRaw);
     create(images.color, kHalf, "colour");
+    for (RenderBuffer& buffer : images.hazeCells) {
+        const VkDeviceSize size = VkDeviceSize(plan.hazeCells.x) * plan.hazeCells.y * plan.hazeCells.z * sizeof(glm::uvec3);
+        if (buffer.buffer.size() == size) continue;
+        buffer.buffer = {};
+        if (size > 0) buffer.buffer = gpu::Buffer(context_, {.size = size, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, .memory = gpu::Memory::Device, .name = "haze grid"});
+    }
     create(images.rawColor, kHalf, "unfiltered colour", plan.keepsRaw);
 }
 
@@ -284,7 +303,7 @@ void Renderer::restartSequence() {
 void Renderer::prepare(const SceneView& view) {
     if (capture_) return prepareCapture(view);
     prepareScene(view);
-    if (!isReady_ || !plan_.followsPaths) return;
+    if (!isReady_) return;
     forgetShadows_ |= makeRoomForShadows(images_, plan_, extent_);
     const std::span<const Uuid> lamps = scene_.lamps().chosen();
     if (!std::ranges::equal(lamps, lastMainLamps_)) {
@@ -348,7 +367,9 @@ gpu::Frame Renderer::frameFor(const SceneView& view, uint32_t frameSlot, const R
     frame.exposure = 1.0f;
     frame.options = (s.colourImages ? gpu::kUseColourImages : 0u) | (s.bending ? gpu::kBendLight : 0u) |
                     (s.frosting ? gpu::kFrostGlass : 0u) | (s.ripples ? gpu::kShowRipples : 0u) |
-                    (s.glassWays == GlassWays::One ? gpu::kOneWay : 0u);
+                    (s.glassWays == GlassWays::One ? gpu::kOneWay : 0u) | (s.haze && scene_.scene().cameraMedium == gpu::kNone ? gpu::kShowHaze : 0u);
+    frame.hazeGrid = {hazeGridSize(s.hazeGrid), s.hazeFrames};
+    frame.hazeFar = scene_.scene().hazeDensity > 0.0f ? std::clamp(3.912f / scene_.scene().hazeDensity, 200.0f, 1500.0f) : 400.0f;
     frame.pictureSize = renderSize_;
     frame.mainLamps = scene_.mainLamps();
     frame.directLamps = scene_.directLamps();
@@ -465,15 +486,6 @@ void Renderer::recordPaths(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTime
                                        {i.specular[Images::kTraced], As::Read}, {i.shadows[Images::kTraced], As::BufferRead}, {i.color, As::Write}, {raw, As::Write},
                                        {i.front, As::Read}, {frontLight, As::Read}, {rawFrontLight, As::Read}}, size);
     timer.endPass(cmd, frameSlot, resolve_.name());
-
-    // What is now becomes what was before.
-    if (i.surfaceBefore.image.handle() != VK_NULL_HANDLE) std::swap(i.surface, i.surfaceBefore);
-    if (splitsGlass) std::swap(i.front, i.frontBefore);
-    std::swap(i.frontLight[Images::kMean], i.frontLight[Images::kMeanBefore]);
-    std::swap(i.length, i.lengthBefore);
-    std::swap(i.diffuse[Images::kMean], i.diffuse[Images::kMeanBefore]);
-    std::swap(i.specular[Images::kMean], i.specular[Images::kMeanBefore]);
-    std::swap(i.shadows[Images::kMean], i.shadows[Images::kMeanBefore]);
 }
 
 void Renderer::recordFast(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer, const Target& target) {
@@ -508,6 +520,28 @@ void Renderer::recordScene(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTime
     timer.endPass(cmd, frameSlot, primary_.name());
     if (target.plan.followsPaths) recordPaths(cmd, frameSlot, timer, target);
     else recordFast(cmd, frameSlot, timer, target);
+    if (!target.plan.haze.empty()) recordHaze(cmd, frameSlot, timer, target);
+
+    // What is now becomes what was before.
+    if (i.surfaceBefore.image.handle() != VK_NULL_HANDLE) std::swap(i.surface, i.surfaceBefore);
+    if (i.frontBefore.image.handle() != VK_NULL_HANDLE) std::swap(i.front, i.frontBefore);
+    std::swap(i.frontLight[Images::kMean], i.frontLight[Images::kMeanBefore]);
+    std::swap(i.length, i.lengthBefore);
+    std::swap(i.diffuse[Images::kMean], i.diffuse[Images::kMeanBefore]);
+    std::swap(i.specular[Images::kMean], i.specular[Images::kMeanBefore]);
+    std::swap(i.shadows[Images::kMean], i.shadows[Images::kMeanBefore]);
+}
+
+void Renderer::recordHaze(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer, const Target& target) {
+    auto& [i, plan, size, settings] = target;
+    if (!plan.hazeGrid.empty()) {
+        std::swap(i.hazeCells[0], i.hazeCells[1]);
+        run(cmd, hazeGrid_, plan.hazeGrid, {{i.position, As::Read}, {i.hazeCells[1], As::BufferRead}, {i.hazeCells[0], As::BufferWrite}}, {plan.hazeCells.x, plan.hazeCells.y * plan.hazeCells.z});
+        timer.endPass(cmd, frameSlot, hazeGrid_.name());
+    }
+    RenderImage& raw = plan.keepsRaw ? i.rawColor : i.color;
+    run(cmd, haze_, plan.haze, {{i.position, As::Read}, {i.surface, As::Read}, {i.front, As::Read}, {i.color, As::ReadWrite}, {raw, As::ReadWrite}, {i.hazeCells[0], As::BufferRead}}, size);
+    timer.endPass(cmd, frameSlot, haze_.name());
 }
 
 void Renderer::recordSample(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer) {

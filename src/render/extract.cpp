@@ -49,6 +49,14 @@ void extractEnvironment(const World& world, gpu::Scene& scene) {
         scene.skyTop = environment.skyTop;
         scene.skyBottom = environment.skyBottom;
         scene.ambient = environment.ambient;
+        // Koschmieder: where 2 % of the light is left, nothing can be told apart any more.
+        const float visibility = environment.visibility > 0.0f ? std::max(environment.visibility, 1.0f) : 0.0f;
+        scene.hazeDensity = visibility > 0.0f ? 3.912f / visibility : 0.0f;
+        scene.hazeHeight = std::max(visibility / 6.0f, 150.0f);
+        scene.hazeColor = environment.hazeColor;
+        scene.glare = 0.9f * std::clamp(environment.glare, 0.0f, 1.0f); // with 1, no light would leave its way
+        scene.fogDensity = 0.1f * environment.fogStrength;
+        scene.fogHeight = environment.fogHeight;
     }
     scene.sunDirection = {0.0f, -1.0f, 0.0f};
     if (const Entity sun = renderedSun(world); sun != entt::null) {

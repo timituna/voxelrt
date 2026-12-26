@@ -51,6 +51,10 @@ constexpr SettingInfo kInfos[]{
     {"reflections", "Reflections", "Reflections", "Surfaces show what is around them. Without it, they reflect only the colour of the sky.", "reflections", true},
     {"blurryReflections", "Reflections", "Blurry", "Rough surfaces reflect in many directions. It looks grainy while something moves.", "reflections", true},
     {"reflectionRoughness", "Reflections", "Highest roughness", "Surfaces that are rougher reflect only the colour of the sky.", "reflections"},
+    {"haze", "Haze", "Haze", "Shows the haze and fog of the scene settings.", "haze", true},
+    {"beams", "Haze", "Beams", "The sun and main lamps show their beams in haze.", "haze", true},
+    {"hazeGrid", "Haze", "Grid", "How exactly things throw shadows into beams.", "haze grid"},
+    {"hazeFrames", "Haze", "Frames per update", "After how many frames every part of the grid has been looked at again. More is faster, but shadows in beams are later.", "haze grid"},
     {"colourImages", "Surface detail", "Colour images", "Draws the images of materials."},
     {"maxSteps", "Tracing", "Steps per ray", "How many cells a ray may visit before it gives up. Lower is faster, but distant voxels disappear."},
     {"lightCutoff", "Tracing", "Skip weak light", "How much light behind glass and water may be left out because it is hard to see. Higher is faster."},
@@ -139,6 +143,8 @@ std::string whyUnused(const RenderSettings& s, std::string_view field) {
         return "Needs \"Bounces\", \"Glowing voxels\" or lights that are chosen at random.";
     if (field == "caustics" && (!s.bending || !s.ripples)) return "Needs \"Bending\" and \"Ripples\".";
     if (field == "causticSize" && !s.caustics) return "Needs \"Caustics\".";
+    if (field == "beams" && !s.haze) return "Needs \"Haze\".";
+    if (isOneOf({"hazeGrid", "hazeFrames"}) && (!s.haze || !s.beams)) return "Needs \"Haze\" and \"Beams\".";
     if (field == "guessBounces" && s.bounces == 0) return "Needs \"Bounces\".";
     if (field == "lightSamples" && s.otherLights == OtherLights::All) return "Needs \"Other lights\" to be chosen at random.";
     if (field == "maxLights" && s.otherLights == OtherLights::Random) return "All lights are used.";
@@ -165,6 +171,7 @@ RenderSettings pathTracedPreset(Preset preset) {
         s.maxTransparentSurfaces = 4;
         s.waterShadows = WaterShadows::None;
         s.reflectionRoughness = 0.5f;
+        s.hazeGrid = HazeGrid::Coarse;
         s.maxSteps = 384;
         s.lightCutoff = LightCutoff::Medium;
         break;
@@ -174,6 +181,7 @@ RenderSettings pathTracedPreset(Preset preset) {
         s.mainLamps = 4;
         s.lightSamples = 2;
         s.bounces = 3;
+        s.hazeFrames = 4;
         s.maxSteps = 768;
         break;
     case Preset::Ultra:
@@ -184,6 +192,9 @@ RenderSettings pathTracedPreset(Preset preset) {
         s.glassWays = GlassWays::Both;
         s.waterShadows = WaterShadows::All;
         s.maxTransparentSurfaces = 16;
+        s.caustics = true;
+        s.hazeGrid = HazeGrid::Fine;
+        s.hazeFrames = 4;
         s.maxSteps = 1024;
         break;
     }
@@ -201,6 +212,7 @@ RenderSettings presetOf(RenderMode mode, Preset preset) {
         s.maxLights = 4;
         s.filterStrength = 3;
         s.maxTransparentSurfaces = 4;
+        s.hazeFrames = 16;
         s.maxSteps = 384;
         s.lightCutoff = LightCutoff::High;
         break;
@@ -210,6 +222,7 @@ RenderSettings presetOf(RenderMode mode, Preset preset) {
         s.maxLights = 12;
         s.waterShadows = WaterShadows::One;
         s.reflections = true;
+        s.hazeGrid = HazeGrid::Medium;
         s.maxSteps = 768;
         break;
     case Preset::Ultra:
@@ -218,6 +231,8 @@ RenderSettings presetOf(RenderMode mode, Preset preset) {
         s.waterShadows = WaterShadows::All;
         s.maxTransparentSurfaces = 16;
         s.reflections = true;
+        s.hazeGrid = HazeGrid::Medium;
+        s.hazeFrames = 4;
         s.maxSteps = 1024;
         s.lightCutoff = LightCutoff::Low;
         break;

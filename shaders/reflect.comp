@@ -13,9 +13,10 @@ layout(set = 1, binding = 4, rgba32ui) uniform readonly uimage2D frontImage;
 // What the ray meets. `distance` is how far away it starts from the camera, and `weight` is the part that the pixel gets.
 vec3 lightAlong(Ray ray, uint medium, float distance, vec3 weight) {
     Hit hit;
-    if (!traceScene(ray, frame.camera.maxDistance, medium, hit)) return skyGradient(ray.dir);
+    if (!traceScene(ray, frame.camera.maxDistance, medium, hit)) return throughHaze(skyGradient(ray.dir), ray.origin, ray.dir, frame.camera.maxDistance);
     const Surface surface = surfaceOf(seenMaterial(hit, ray.dir, distance + hit.t));
-    return surface.emission + sunAndLights(hit, surface, -ray.dir, weight, kAllShadows) + surface.diffuse * skyGradient(hit.normal) * scene.ambient;
+    const vec3 light = surface.emission + sunAndLights(hit, surface, -ray.dir, weight, kAllShadows) + surface.diffuse * skyGradient(hit.normal) * scene.ambient;
+    return throughHaze(light, ray.origin, ray.dir, hit.t);
 }
 
 void main() {

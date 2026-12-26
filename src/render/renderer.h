@@ -104,7 +104,8 @@ public:
 private:
     // Which passes run, and with which pipelines. It follows from the settings and from what is in the scene.
     struct Plan {
-        Variant pick, primary, light, reflect, filter, combine, grid, caustics, shadows, reuse, paths, frontPaths, history, frontHistory, lightFilter, frontFilter, shadowHistory, shadowFilter, resolve, upscale, finish;
+        Variant pick, primary, light, reflect, filter, combine, grid, caustics, shadows, reuse, paths, frontPaths, history, frontHistory, lightFilter, frontFilter, shadowHistory, shadowFilter, resolve, hazeGrid, haze, upscale, finish;
+        glm::uvec3 hazeCells{0}; // of the grid
         bool hasReflections = false;
         bool keepsRaw = false; // the picture that is shown is not the one that the traced light alone would give
         bool followsPaths = false; // other passes light the scene then (ADR-0047)
@@ -123,6 +124,7 @@ private:
         RenderImage lengthMoved, length, lengthBefore; // how much is known from earlier frames, see history.comp
         uint32_t shadowLights = 0; // that these have room for
         RenderImage color, rawColor;
+        std::array<RenderBuffer, 2> hazeCells; // now and in the last frame, see haze.glsl
     };
 
     struct Target { // of the passes that light the scene
@@ -133,7 +135,7 @@ private:
     };
     struct Capture;
 
-    Plan planFor(const RenderSettings& settings, bool followsPaths) const;
+    Plan planFor(const RenderSettings& settings, bool followsPaths, bool hasTime = false) const; // hasTime: for a still picture
     bool request(const Plan& plan); // true: all of its pipelines are ready
     void createImage(RenderImage& image, VkExtent2D extent, VkFormat format, const char* name, bool isNeeded = true);
     void createImages(Images& images, const Plan& plan, VkExtent2D extent);
@@ -146,6 +148,7 @@ private:
     void waitForLastFrame(VkCommandBuffer cmd);
     void run(VkCommandBuffer cmd, ComputePass& pass, const Variant& variant, std::initializer_list<Use> uses, glm::uvec2 pixels);
     void recordScene(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer, const Target& target); // everything before the upscaler
+    void recordHaze(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer, const Target& target);
     void recordFast(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer, const Target& target);
     void recordPaths(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer, const Target& target);
     LightOptions lightOptions(const RenderSettings& settings, bool followsPaths, float seconds) const;
@@ -164,7 +167,7 @@ private:
     Plan plan_;
     bool isReady_ = false, isCompiling_ = false; // is there a plan with pipelines? is there going to be a new one?
 
-    ComputePass pick_, primary_, light_, reflect_, filter_, combine_, grid_, caustics_, shadows_, reuse_, paths_, frontPaths_, lightHistory_, lightFilter_, frontHistory_, frontFilter_, shadowHistory_, shadowFilter_, resolve_, upscale_, finish_, captureAdd_, captureShow_, captureSave_;
+    ComputePass pick_, primary_, light_, reflect_, filter_, combine_, grid_, caustics_, shadows_, reuse_, paths_, frontPaths_, lightHistory_, lightFilter_, frontHistory_, frontFilter_, shadowHistory_, shadowFilter_, resolve_, hazeGrid_, haze_, upscale_, finish_, captureAdd_, captureShow_, captureSave_;
     std::unique_ptr<Capture> capture_; // while a large picture is made
     std::chrono::steady_clock::time_point nextShaderCheck_{};
 

@@ -47,6 +47,11 @@ inline gpu::View viewOf(const CameraView& camera, VkExtent2D extent) {
     return view;
 }
 
+inline glm::uvec3 hazeGridSize(HazeGrid grid) {
+    constexpr std::array<glm::uvec3, 3> kSizes{{{80, 45, 32}, {160, 90, 64}, {240, 135, 96}}};
+    return kSizes[std::size_t(grid)];
+}
+
 // Shadows need no more than that, because each light has its own ray in every pixel.
 inline constexpr uint32_t kShadowPasses = 3;
 

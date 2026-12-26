@@ -1,0 +1,67 @@
+// Which main lights reach the air in front of the camera (design v4 8.2, ADR-0053). In every frame, one part of the cells looks
+// again, and the others take over what the last frame knew about the same place.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "include/trace.glsl"
+
+layout(set = 1, binding = 0, rgba32f) uniform readonly image2D positionImage;
+layout(set = 1, binding = 1, scalar) readonly buffer BeforeBlock { uvec3 cellsBefore[]; };
+layout(set = 1, binding = 2, scalar) writeonly buffer HazeCellBlock { uvec3 hazeCells[]; };
+
+void main() {
+    const ivec3 size = ivec3(frame.hazeGrid.xyz), cell = ivec3(gl_GlobalInvocationID.x, gl_GlobalInvocationID.y % frame.hazeGrid.y, gl_GlobalInvocationID.y / frame.hazeGrid.y);
+    if (any(greaterThanEqual(cell, size))) return;
+    seedRng(uvec2(gl_GlobalInvocationID.xy), 300u);
+
+    // Nothing is seen behind the farthest surface.
+    float farthest = 0.0;
+    for (int i = 0; i < 9; ++i) {
+        const vec2 place = (vec2(cell.xy) + 0.5 * vec2(i % 3, i / 3)) / vec2(size.xy);
+        const float distance = imageLoad(positionImage, min(ivec2(place * vec2(frame.renderSize)), ivec2(frame.renderSize) - 1)).w;
+        farthest = distance < 0.0 ? 1e9 : max(farthest, distance);
+        if (distance < 0.0) break;
+    }
+    if (distanceOf(max(float(cell.z) - 1.0, 0.0) / float(size.z)) > farthest) {
+        hazeCells[hazeCell(cell)] = uvec3(0u);
+        return;
+    }
+
+    const Ray middle = rayThrough((vec2(cell.xy) + 0.5) / vec2(size.xy));
+    const vec3 center = middle.origin + middle.dir * distanceOf((float(cell.z) + 0.5) / float(size.z));
+    const uint turn = (uint(cell.x) + uint(cell.y) * 3u + uint(cell.z) * 5u + step_.sampleIndex) % frame.hazeGrid.w;
+    uvec3 known = uvec3(0u);
+    if ((step_.flags & (kForgetHistory | kForgetShadows)) == 0u) {
+        const vec3 offset = center - frame.previous.position;
+        const vec2 place = onPicture(frame.previous, offset);
+        const ivec3 before = ivec3(floor(vec3(place, sliceOf(length(offset))) * vec3(size)));
+        if (all(greaterThanEqual(before, ivec3(0))) && all(lessThan(before, size))) known = cellsBefore[hazeCell(before)];
+    }
+    // Somewhere in the cell, so that its neighbours together show where a shadow ends.
+    const vec2 random = nextSample2D();
+    const Ray ray = rayThrough((vec2(cell.xy) + random) / vec2(size.xy));
+    const vec3 place = ray.origin + ray.dir * distanceOf((float(cell.z) + nextSample2D().x) / float(size.z));
+    for (uint i = 0u; i <= frame.mainLamps; ++i) {
+        const float before = lightIn(known, i);
+        if (before >= 0.0 && turn != 0u) continue;
+        vec3 l;
+        float distance;
+        if (i == 0u) {
+            if (scene.sunIntensity <= 0.0) continue;
+            l = -scene.sunDirection;
+            distance = kFar;
+        } else {
+            const Light lamp = lights[i - 1u];
+            const vec3 to = lamp.position - place;
+            distance = length(to);
+            l = to / max(distance, 1e-4);
+            // With some room around the beam, so that what turns finds something.
+            if (distance > reachOf(lamp) || dot(-l, lamp.direction) * lamp.coneScale + lamp.coneOffset < -0.3 * lamp.coneScale * (distance > 8.0 ? 1.0 : 4.0)) continue;
+        }
+        Hit air;
+        air.rayOrigin = place;
+        air.medium = kAir;
+        const float now = largest(lightThrough(air, l, distance, vec3(1.0), 1e-3));
+        setLight(known, i, before < 0.0 ? now : mix(before, now, 0.4), nextSample2D().x);
+    }
+    hazeCells[hazeCell(cell)] = known;
+}

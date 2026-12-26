@@ -87,6 +87,9 @@ void main() {
     const uint bounces = FRONT ? min(frame.bounces, 2u) : frame.bounces;
     uint bounce = 0u, lobe = 0u, samples = 0u, transparent = 0u, done = 0u;
     float travelled = 0.0;
+    // Haze on the first stretch of a path that shows a clear reflection. Others are too blurry for it to matter.
+    vec3 hazeOrigin = vec3(0.0), hazeDir = vec3(0.0);
+    float hazeDistance = -1.0;
     vec3 found = vec3(0.0);     // by this path after its first bounce
     bool isUnderway = false;    // a ray has been sent and not come back
 
@@ -189,6 +192,7 @@ void main() {
                         travelled = 0.0;
                         found = vec3(0.0);
                         throughput = vec3(1.0);
+                        hazeDistance = -1.0;
                     }
                     showsMirrored = isMirrored ? 1.0 - smoothstep(0.1, 0.4, sqrt(surface.alpha)) : goesThrough ? 1.0 : 0.0;
                     throughput *= weight;
@@ -207,7 +211,7 @@ void main() {
                 }
             }
             // The end of this path
-            if (bounce > 0u) gathered[lobe] += min(found, vec3(brightest));
+            if (bounce > 0u) gathered[lobe] += min(hazeDistance >= 0.0 ? throughHaze(found, hazeOrigin, hazeDir, hazeDistance) : found, vec3(brightest));
             if (++done >= paths) break;
             bounce = 0u;
             hit = start;
@@ -272,7 +276,8 @@ void main() {
             if (bounce == 1u) reach[lobe] = max(reach[lobe], 10000.0);
             isUnderway = false;
             // Nothing is there that could reflect more.
-            gathered[lobe] += min(found, vec3(brightest));
+            if (bounce == 1u && showsMirrored > 0.5) found = throughHaze(found, path.ray.origin, path.ray.dir, frame.camera.maxDistance);
+            gathered[lobe] += min(hazeDistance >= 0.0 ? throughHaze(found, hazeOrigin, hazeDir, hazeDistance) : found, vec3(brightest));
             if (++done >= paths) break;
             bounce = 0u;
             hit = start;
@@ -318,6 +323,11 @@ void main() {
             reached.f0 = vec3(0.0);
         }
         if (bounce == 1u) reach[lobe] = max(reach[lobe], travelled);
+        if (bounce == 1u && showsMirrored > 0.5 && isHazy()) {
+            hazeOrigin = path.ray.origin;
+            hazeDir = path.ray.dir;
+            hazeDistance = travelled;
+        }
         throughput *= light;
         travelled = 0.0;
         v = -path.ray.dir;

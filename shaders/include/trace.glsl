@@ -6,6 +6,7 @@
 #include "rng.glsl"
 #include "dda.glsl"
 #include "sky.glsl"
+#include "haze.glsl"
 #include "brdf.glsl"
 #include "images.glsl"
 #include "transparency.glsl"

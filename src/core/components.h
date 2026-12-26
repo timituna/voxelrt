@@ -86,6 +86,11 @@ struct PointLight {
 struct Environment { // at most one entity ("Scene settings"), enforced by World::apply
     glm::vec3 skyTop{0.0f}, skyBottom{0.0f};
     float ambient = 0.2f;
+    float visibility = 0.0f; // how far one can see through the haze, in voxels. 0: there is none
+    glm::vec3 hazeColor{0.85f, 0.9f, 1.0f};
+    float glare = 0.5f;      // how much more of the light goes on ahead than to the side: the haze is brighter towards a light
+    float fogStrength = 0.0f; // near the ground, from 0 to 1
+    float fogHeight = 10.0f; // up to there, in the world
     bool operator==(const Environment&) const = default;
 };
 

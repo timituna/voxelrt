@@ -200,6 +200,11 @@ The sky, on the scene settings.
 | `sky_top` | vec3 | vec3(0, 0, 0) | colour of the sky; red, green and blue, 0 to 1 each |
 | `sky_bottom` | vec3 | vec3(0, 0, 0) | colour at the horizon; red, green and blue, 0 to 1 each |
 | `ambient` | number | 0.2 | light that comes from everywhere; 0 to 10 |
+| `visibility` | number | 0 | how far one can see through the haze, in voxels; 0: there is none; 0 to 100000 |
+| `haze_color` | vec3 | vec3(0.85, 0.9, 1) | colour of haze and fog; red, green and blue, 0 to 1 each |
+| `glare` | number | 0.5 | how much brighter haze is towards a light; 0 to 1 |
+| `fog_strength` | number | 0 | of fog near the ground; 0: there is none; 0 to 1 |
+| `fog_height` | number | 10 | how high it reaches, in the world; -10000 to 10000 |
 
 ### object.collision
 
@@ -564,6 +569,10 @@ The settings of the Graphics tab. Changes are gone when play stops.
 | `reflections` | true/false | false | Surfaces show what is around them. Without it, they reflect only the colour of the sky. |
 | `blurry_reflections` | true/false | false | Rough surfaces reflect in many directions. It looks grainy while something moves. |
 | `reflection_roughness` | number | 0.5 | Surfaces that are rougher reflect only the colour of the sky.; 0 to 1 |
+| `haze` | true/false | true | Shows the haze and fog of the scene settings. |
+| `beams` | true/false | true | The sun and main lamps show their beams in haze. |
+| `haze_grid` | text | "coarse" | How exactly things throw shadows into beams.; "coarse", "medium", "fine" |
+| `haze_frames` | number | 8 | After how many frames every part of the grid has been looked at again. More is faster, but shadows in beams are later.; 1, 2, 4, 8 or 16 |
 | `colour_images` | true/false | true | Draws the images of materials. |
 | `max_steps` | number | 512 | How many cells a ray may visit before it gives up. Lower is faster, but distant voxels disappear.; 16 to 4096 |
 | `light_cutoff` | text | "medium" | How much light behind glass and water may be left out because it is hard to see. Higher is faster.; "low", "medium", "high" |

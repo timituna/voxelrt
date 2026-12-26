@@ -8,7 +8,7 @@
   #include <glm/glm.hpp>
   namespace vx::gpu {
   using vec2 = glm::vec2; using vec3 = glm::vec3; using vec4 = glm::vec4; using ivec3 = glm::ivec3; using mat4 = glm::mat4;
-  using uvec2 = glm::uvec2; using ivec2 = glm::ivec2; using uvec3 = glm::uvec3; using uint = std::uint32_t;
+  using uvec2 = glm::uvec2; using ivec2 = glm::ivec2; using uvec3 = glm::uvec3; using uvec4 = glm::uvec4; using uint = std::uint32_t;
   #define VX_CONST inline constexpr
 #else
   #define VX_CONST const
@@ -55,7 +55,7 @@ struct LightEntry {                    // 16 B
     float power;        float upTo;             // upTo: the share of all power that this one and those before it have
 };
 
-struct Scene {                         // uniform buffer, 96 B. What belongs to the project
+struct Scene {                         // uniform buffer, 128 B. What belongs to the project
     vec3 sunDirection; float sunIntensity;      // direction the light travels in (-Z of the entity)
     vec3 sunColor;     uint  lightCount;
     vec3 skyTop;       float ambient;
@@ -65,6 +65,8 @@ struct Scene {                         // uniform buffer, 96 B. What belongs to 
     uint cameraMedium; uint particleNodes;     // what the camera is in: the material of water, or kNone
     uint entryCount;   float sunSize;   uint firstWater; uint waterCount; // of lightEntries; half of the angle of the sun; which
                                        // of the instances are water
+    vec3 hazeColor;    float hazeDensity;       // near the ground, for each voxel; it becomes less with the height, see haze.glsl
+    float hazeHeight;  float glare;     float fogDensity; float fogHeight;
 };
 
 // What a chunk that is not all one material has in it, so that a ray can cross the empty parts in few steps.
@@ -160,13 +162,15 @@ struct Frame {                         // uniform buffer, one per frame in fligh
     uint  lightSamples; uint bounces;           // rays to other lights, chosen at random
     float brightestDot; float restOfBounces;    // light of a path beyond the first is cut off there; what the bounces after the
     uint  historyFrames; uint extraPaths;       // last one are taken to add, as a part of the light of the last one
-    uint  causticSize; uint _r0;                // edge of the maps of caustics.glsl; 0: there are none
+    uint  causticSize; float hazeFar;           // edge of the maps of caustics.glsl; 0: there are none. hazeFar: where the grid ends
+    uvec4 hazeGrid;                             // its cells; in w, in how many frames each of them looks again
 };
 VX_CONST uint kUseColourImages = 1u;
 VX_CONST uint kBendLight      = 2u;
 VX_CONST uint kFrostGlass     = 4u;
 VX_CONST uint kShowRipples    = 8u;
 VX_CONST uint kOneWay         = 16u;   // pixels take turns in looking for what glass and water reflect
+VX_CONST uint kShowHaze       = 32u;
 
 VX_CONST uint kFirstSample    = 1u;    // of the frame: earlier images are those of the frame before
 VX_CONST uint kForgetHistory  = 2u;    // there are none, or they show something else
@@ -183,7 +187,7 @@ struct Step {                          // push constants, 48 B: what differs bet
 
 #ifdef __cplusplus
   static_assert(sizeof(Material) == 64 && sizeof(Light) == 68 && sizeof(GlowBrick) == 96 && sizeof(LightEntry) == 16);
-  static_assert(sizeof(Scene) == 96);
+  static_assert(sizeof(Scene) == 128);
   static_assert(sizeof(VolumeInstance) == 252 && sizeof(Node) == 32 && sizeof(PickResult) == 24);
   static_assert(sizeof(View) == 64 && sizeof(Step) == 48 && sizeof(ChunkBricks) == 264);
   static_assert(kChunk == 32 && kBrick == 8 && kRegion == 8); // the shader shifts by their logarithms

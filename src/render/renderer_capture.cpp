@@ -70,7 +70,7 @@ void Renderer::prepareCapture(const SceneView& view) {
         causticsAreOld_ = true;
         c.restart();
     }
-    const Plan plan = planFor(c.desc.settings, true);
+    const Plan plan = planFor(c.desc.settings, true, true);
     if (!c.isReady || plan != c.plan) {
         c.isReady = request(plan);
         const bool canAdd = captureAdd_.request(Variant(std::size_t(SpecId::FirstOfPass)));
@@ -92,7 +92,7 @@ void Renderer::addCaptureTimes(std::span<const gpu::PassTime> passes) {
     Capture& c = *capture_;
     double ms = 0.0; // for the piece alone: the interface and the preview do not get faster with a smaller one
     for (const gpu::PassTime& pass : passes)
-        for (const ComputePass* part : {&primary_, &grid_, &shadows_, &paths_, &resolve_, &captureAdd_})
+        for (const ComputePass* part : {&primary_, &grid_, &shadows_, &paths_, &resolve_, &haze_, &captureAdd_})
             if (std::string_view(pass.name) == part->name()) ms += pass.ms;
     const double samples = c.pieces[c.next % gpu::kFramesInFlight]; // the frame that began so many frames ago
     if (samples <= 0.0 || ms <= 0.0) return;

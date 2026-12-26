@@ -1,0 +1,103 @@
+// The light that haze takes away on the way to the camera, and what it brings there instead: a little from the sky, and beams of
+// the main lights (design v4 8.2, ADR-0053). Where a beam begins and ends is calculated, so it has a clean edge and never trails;
+// only what stands in its way comes from the grid.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "include/trace.glsl"
+
+layout(constant_id = 6) const bool BEAMS = true;
+layout(constant_id = 7) const bool GRID = true;         // no: rays look for shadows, for pictures that have the time
+layout(constant_id = 8) const bool KEEP_RAW = false;    // see resolve.comp
+layout(constant_id = 9) const uint SAMPLES = 8u;        // in each beam
+
+layout(set = 1, binding = 0, rgba32f) uniform readonly image2D positionImage;
+layout(set = 1, binding = 1, rgba32ui) uniform readonly uimage2D surfaceImage;
+layout(set = 1, binding = 2, rgba32ui) uniform readonly uimage2D frontImage;
+layout(set = 1, binding = 3, rgba16f) uniform image2D colorImage;
+layout(set = 1, binding = 4, rgba16f) uniform image2D rawColorImage;
+layout(set = 1, binding = 5, scalar) readonly buffer HazeCellBlock { uvec3 hazeCells[]; };
+
+float partOf(uint i, vec2 uv, vec3 place, float distance, vec3 l, float toLight) {   // of the light that arrives at the place
+    if (frame.shadows == kShadowsOff) return 1.0;
+    if (!GRID) {
+        Hit air;
+        air.rayOrigin = place;
+        air.medium = kAir;
+        return largest(lightThrough(air, l, toLight, vec3(1.0), 1e-3));
+    }
+    if (distance >= frame.hazeFar) return 1.0;
+    // One of the cells around the place, the nearer the more often.
+    const vec2 a = nextSample2D(), b = nextSample2D(), c = nextSample2D();
+    const vec3 random = vec3(a.x + a.y, b.x + b.y, c.x + c.y) - 1.0;
+    const ivec3 last = ivec3(frame.hazeGrid.xyz) - 1;
+    const vec3 at = vec3(uv, sliceOf(distance)) * vec3(frame.hazeGrid.xyz);
+    float part = lightIn(hazeCells[hazeCell(clamp(ivec3(floor(at + random)), ivec3(0), last))], i);
+    if (part < 0.0) part = lightIn(hazeCells[hazeCell(clamp(ivec3(floor(at)), ivec3(0), last))], i);
+    return part < 0.0 ? 1.0 : part;
+}
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, ivec2(frame.renderSize)))) return;
+    seedRng(uvec2(pixel) + frame.origin, 400u);
+    const Ray ray = cameraRay(vec2(pixel) + step_.jitter);
+    const uvec4 seen = imageLoad(surfaceImage, pixel);
+    const float distance = imageLoad(positionImage, pixel).w;
+    float whole = distance < 0.0 ? frame.camera.maxDistance : distance;
+    // Behind water and glass there are no beams, because light has other ways there. And in water there is no haze.
+    const float clear = (seen.x & kHasFront) != 0u ? min(uintBitsToFloat(imageLoad(frontImage, pixel).x), whole) : whole;
+    if ((seen.x & kSeen) != 0u && (seen.z >> 16) != 0u) whole = clear;
+
+    const float left = exp(-hazeAlong(ray.origin, ray.dir, whole));
+    vec3 light = hazeGlow() * (1.0 - left);
+    if (BEAMS) {
+        const vec2 uv = (vec2(pixel) + vec2(frame.origin) + 0.5 + step_.jitter) / vec2(frame.pictureSize);
+        const float shift = nextSample2D().x, count = float(SAMPLES);
+        for (uint i = 0u; i <= frame.mainLamps; ++i) {
+            float from = 0.0, to = clear, part = 1.0, near = 0.0, away = 1.0, begin = 0.0, end = 0.0;
+            Light lamp;
+            if (i == 0u) {
+                if (scene.sunIntensity <= 0.0) continue;
+                // The more light is lost, the more samples: each of them stands for the same part of it.
+                end = 1.0 - exp(-hazeAlong(ray.origin, ray.dir, clear));
+                if (end <= 1e-5) continue;
+            } else {
+                lamp = lights[i - 1u];
+                part = lamp.beam;
+                if (part <= 0.0 || !stretchIn(lamp, ray.origin, ray.dir, clear, from, to)) continue;
+                // The nearer to the lamp, the more samples: evenly spread as it sees them.
+                near = dot(lamp.position - ray.origin, ray.dir);
+                away = max(length(ray.origin + ray.dir * near - lamp.position), 0.25);
+                begin = atan((from - near) / away);
+                end = atan((to - near) / away);
+            }
+            vec3 beam = vec3(0.0);
+            for (uint n = 0u; n < SAMPLES; ++n) {
+                const float u = (float(n) + fract(shift + 0.618034 * float(i))) / count;
+                float t, weight;   // weight: 1 / likely, times what is lost there and what of it arrives
+                if (i == 0u) {
+                    t = hazeReaches(ray.origin, ray.dir, -log(1.0 - 0.9999 * u * end), clear);
+                    weight = end;
+                } else {
+                    const float angle = mix(begin, end, u), tangent = tan(angle);
+                    t = near + away * tangent;
+                    weight = (end - begin) * away * (1.0 + tangent * tangent);
+                    weight *= exp(-hazeAlong(ray.origin, ray.dir, t)) * hazeAt(ray.origin.y + ray.dir.y * t);
+                }
+                const vec3 place = ray.origin + ray.dir * t;
+                vec3 l;
+                float toLight;
+                const vec3 bright = lightFrom(i, place, l, toLight);
+                if (largest(bright) <= 0.0) continue;
+                beam += bright * (partOf(i, uv, place, t, l, toLight) * weight * hazePhase(dot(ray.dir, l)));
+            }
+            light += scene.hazeColor * beam * (part / count);
+        }
+    }
+    const vec4 color = imageLoad(colorImage, pixel);
+    imageStore(colorImage, pixel, vec4(min(color.rgb * left + light, vec3(60000.0)), color.a));
+    if (KEEP_RAW) {
+        const vec4 raw = imageLoad(rawColorImage, pixel);
+        imageStore(rawColorImage, pixel, vec4(min(raw.rgb * left + light, vec3(60000.0)), raw.a));
+    }
+}

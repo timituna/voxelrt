@@ -117,6 +117,11 @@ template <class V> void visit(Environment& c, V& v) {
     v("skyTop", c.skyTop, Color{});
     v("skyBottom", c.skyBottom, Color{});
     v("ambient", c.ambient, Range{0.0f, 10.0f});
+    v("visibility", c.visibility, Range{0.0f, 100000.0f});
+    v("hazeColor", c.hazeColor, Color{});
+    v("glare", c.glare, Range{0.0f, 1.0f});
+    v("fogStrength", c.fogStrength, Range{0.0f, 1.0f});
+    v("fogHeight", c.fogHeight, Range{-10000.0f, 10000.0f});
 }
 
 // Not a component, but edited, saved and validated in the same way.

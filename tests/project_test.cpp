@@ -866,7 +866,15 @@ void buildSampleProject(World& world, int version) { // what it is in memory, wh
         }
     }
     // The order in old projects: by a number, and then by id.
-    apply(CreateEntity{id(20), {Name{"Settings"}, Environment{{0.2f, 0.4f, 0.8f}, {0.7f, 0.8f, 0.8f}, 0.7f}}});
+    Environment environment{{0.2f, 0.4f, 0.8f}, {0.7f, 0.8f, 0.8f}, 0.7f};
+    if (version >= 5) {
+        environment.visibility = 900.0f;
+        environment.hazeColor = {0.7f, 0.8f, 0.9f};
+        environment.glare = 0.6f;
+        environment.fogStrength = 0.25f;
+        environment.fogHeight = 14.0f;
+    }
+    apply(CreateEntity{id(20), {Name{"Settings"}, environment}});
     apply(CreateEntity{id(21), {Name{"Camera"}, Transform{{0, 40, 60}, {0.9659258f, -0.2588190f, 0, 0}}, Camera{0.9f, 500.0f}, ActiveCamera{}}});
     apply(CreateEntity{id(22), {Name{"Sun"}, Transform{{0, 50, 0}, {0.8660254f, -0.5f, 0, 0}}, SunLight{{1.0f, 0.95f, 0.9f}, 2.5f}}});
     apply(CreateEntity{id(26), {Name{"Lamp"}, at({10, 9, 5}), PointLight{{1.0f, 0.7f, 0.3f}, 5.0f, 45.0f}}});

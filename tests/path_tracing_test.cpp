@@ -1,11 +1,9 @@
 // The path tracer (design v4 5, 13.2): every way to find the light has to lead to the same picture.
 #include "render_stage.h"
 
-#include "app/capture_job.h"
 #include "core/settings_info.h"
 #include "core/voxel_ops.h"
 
-#include <array>
 #include <cmath>
 
 using namespace vx;
@@ -25,32 +23,6 @@ RenderSettings paths(uint32_t bounces) {
     settings.historyFrames = 0;
     settings.extraPaths = 0;
     return settings;
-}
-
-struct Part { // of a picture of the size kSmall
-    glm::uvec2 lo{0, 0}, hi{kSmall.width, kSmall.height};
-};
-
-std::array<double, 3> mean(const std::vector<uint8_t>& image, Part part = {}) {
-    std::array<double, 3> sum{};
-    for (uint32_t y = part.lo.y; y < part.hi.y; ++y)
-        for (uint32_t x = part.lo.x; x < part.hi.x; ++x)
-            for (uint32_t c = 0; c < 3; ++c) sum[c] += std::pow(image[4 * (y * kSmall.width + x) + c] / 255.0, 2.2);
-    for (double& value : sum) value = 255.0 * std::pow(value / (double(part.hi.x - part.lo.x) * (part.hi.y - part.lo.y)), 1.0 / 2.2);
-    return sum;
-}
-
-// The means of blocks of pixels, so that grain does not count. They are means of light, not of the numbers in the
-// picture, or grain would look like less light.
-double largestDifference(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b, uint32_t block = 10) {
-    double most = 0.0;
-    for (uint32_t y = 0; y < kSmall.height; y += block)
-        for (uint32_t x = 0; x < kSmall.width; x += block) {
-            const Part part{{x, y}, glm::min(glm::uvec2(x, y) + block, {kSmall.width, kSmall.height})};
-            const auto left = mean(a, part), right = mean(b, part);
-            for (int c = 0; c < 3; ++c) most = std::max(most, std::abs(left[c] - right[c]));
-        }
-    return most;
 }
 
 // A floor and a wall under a dark sky: only what a test adds lights them.
@@ -188,40 +160,6 @@ VX_TEST("paths.daylight_from_a_window_fills_a_room") {
     });
 }
 
-// ---- Capture (design v4 4) --------------------------------------------------------------------------------
-namespace {
-std::vector<uint32_t> capture(gpu::Context& context, World& world, CaptureSettings settings, double millisecondsPerFrame = 1.0) {
-    render::Renderer renderer(context, {.shaderDir = kShaderDir, .extent = {80, 60}, .settings = app::plainSettings(), .decodeImage = io::decodeImage});
-    gpu::FrameRing frames(context);
-    gpu::GpuTimer timer(context);
-    updateDerived(world);
-    const render::SceneView view = render::extract(world, {});
-    const struct Idle { // before anything goes, also after a failure
-        gpu::Context& context;
-        ~Idle() { context.waitIdle(); }
-    } idle{context};
-    renderer.startCapture(app::captureDesc(settings));
-    double part = 0.0;
-    for (int i = 0; !renderer.captureProgress()->isDone; ++i) {
-        CHECK(i < 5000);
-        renderer.prepare(view);
-        gpu::FrameSlot& slot = frames.waitForSlot();
-        if (i > 1) renderer.addGpuTimes(std::array{gpu::PassTime{"paths", millisecondsPerFrame}}); // as if the GPU were so fast
-        frames.begin(slot);
-        timer.begin(slot.cmd, slot.index);
-        renderer.record(slot.cmd, slot.index, view, timer);
-        frames.submit(slot, VK_NULL_HANDLE);
-        const double now = renderer.captureProgress()->part;
-        CHECK(now >= part && now <= 1.0);
-        part = now;
-    }
-    std::vector<uint32_t> result;
-    renderer.readCapture(settings.format == CaptureFormat::Hdr, [&](std::span<const uint32_t> rows) { result.insert(result.end(), rows.begin(), rows.end()); });
-    renderer.stopCapture();
-    CHECK(!renderer.captureProgress());
-    return result;
-}
-} // namespace
 
 VX_TEST("paths.caustics_only_move_light") {
     withGpu([](gpu::Context& context) {

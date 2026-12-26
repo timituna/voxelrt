@@ -65,6 +65,8 @@ public:
     uint32_t directLamps() const { return directLamps_; } // that come after them and get a ray each
     uint32_t entryCount() const { return static_cast<uint32_t>(entries_.contents.size()); } // of all other lights
     uint32_t causticWaters() const { return causticWaters_; } // that have maps of caustics
+    bool isHazy() const { return scene_.contents[0].hazeDensity > 0.0f || scene_.contents[0].fogDensity > 0.0f; }
+    const gpu::Scene& scene() const { return scene_.contents[0]; }
     const MainLamps& lamps() const { return lamps_; }
 
     const std::string& problem() const { return problem_; } // non-empty: why something is not shown
