@@ -1,0 +1,91 @@
+// Smooths what the paths have found (design v4 7.4, ADR-0051): every pass looks at 5 x 5 pixels, each time twice as far apart,
+// and takes only those on the same face, or on a parallel one that is hardly in front of it or behind it. The colours of
+// surfaces are not in the light, so textures stay sharp. Where the grain is weak already, edges of light stay, too.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "include/image_pass.glsl"
+#include "include/dda.glsl"
+#include "include/surface.glsl"
+
+layout(constant_id = 6) const bool DIFFUSE = true;
+layout(constant_id = 7) const bool SPECULAR = true;
+
+layout(set = 1, binding = 0, rgba32ui) uniform readonly uimage2D surfaceImage;
+layout(set = 1, binding = 1, rgba16f) uniform readonly image2D lengthImage;     // see history.comp
+layout(set = 1, binding = 2, rgba16f) uniform readonly image2D diffuseImage;
+layout(set = 1, binding = 3, rgba16f) uniform readonly image2D specularImage;
+layout(set = 1, binding = 4, rgba16f) uniform writeonly image2D smoothDiffuseImage;
+layout(set = 1, binding = 5, rgba16f) uniform writeonly image2D smoothSpecularImage;
+
+const float kKernel[3] = float[](1.0, 2.0 / 3.0, 1.0 / 6.0);
+
+float brightness(vec3 light) {   // squashed, so that a bright dot does not hide everything else
+    const float l = luminance(light) * frame.exposure;
+    return l / (1.0 + l);
+}
+
+// Of the 5 x 5 values, each with the weight that its place has. x: brightness.
+// `patience`: how different values may be.
+vec4 smoothed(vec4 values[25], float weights[25], float patience) {
+    float mean = 0.0, squares = 0.0, total = 0.0;
+    for (int i = 0; i < 25; ++i) {
+        const float b = brightness(values[i].rgb);
+        mean += weights[i] * b;
+        squares += weights[i] * b * b;
+        total += weights[i];
+    }
+    mean /= total;
+    const float spread = sqrt(max(squares / total - mean * mean, 0.0));
+    const float own = clamp(brightness(values[12].rgb), mean - spread, mean + spread);
+    vec4 sum = vec4(0.0);
+    total = 0.0;
+    for (int i = 0; i < 25; ++i) {
+        const float b = brightness(values[i].rgb);
+        // Very bright dots count less, or each would become a bright patch.
+        const float weight = weights[i] * exp(-abs(b - own) / (patience * spread + 1e-3)) * (1.0 - 0.9 * b);
+        sum += weight * values[i];
+        total += weight;
+    }
+    return total > 0.0 ? sum / total : values[12];
+}
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy), size = ivec2(frame.renderSize);
+    if (any(greaterThanEqual(pixel, size))) return;
+    vec4 diffuse = imageLoad(diffuseImage, pixel), specular = imageLoad(specularImage, pixel);
+    const uvec2 plane = imageLoad(surfaceImage, pixel).xy;
+    if ((plane.x & (kSeen | kSeenParticle)) == kSeen) {
+        const vec4 about = imageLoad(lengthImage, pixel);
+        const int spacing = 1 << step_.pass;
+        // What a surface mirrors may be blurred only as far as the surface itself does it.
+        const float cone = about.z * about.z * specular.a / max(specular.a + about.w, 1e-3);
+        const float reach = cone * float(frame.renderSize.y) / (2.0 * frame.camera.tanHalfFovY);
+        const bool isBlurry = SPECULAR && (about.z > 0.6 || float(spacing) <= 0.5 * reach);
+        vec4 diffuses[25], speculars[25];
+        float weights[25], specularWeights[25];
+        for (int i = 0; i < 25; ++i) {
+            const ivec2 offset = ivec2(i % 5, i / 5) - 2, other = pixel + offset * spacing;
+            weights[i] = specularWeights[i] = 0.0;
+            diffuses[i] = speculars[i] = vec4(0.0);
+            if (any(lessThan(other, ivec2(0))) || any(greaterThanEqual(other, size))) continue;
+            const uvec2 otherPlane = imageLoad(surfaceImage, other).xy;
+            if ((otherPlane.x & (kSeen | kSeenParticle)) != kSeen) continue;
+            const int apart = planeDistance(plane, otherPlane);
+            if (apart > 2) continue;
+            const float weight = kKernel[abs(offset.x)] * kKernel[abs(offset.y)] / float(1 + 3 * apart);
+            const vec4 otherAbout = imageLoad(lengthImage, other);
+            if (DIFFUSE) {
+                diffuses[i] = imageLoad(diffuseImage, other);
+                weights[i] = weight * min(otherAbout.x, 8.0);   // light that is known better counts more
+            }
+            if (isBlurry) {
+                speculars[i] = imageLoad(specularImage, other);
+                specularWeights[i] = weight * min(otherAbout.y, 8.0) * (abs(otherAbout.z - about.z) < 0.1 ? 1.0 : 0.0);
+            }
+        }
+        if (DIFFUSE) diffuse = smoothed(diffuses, weights, about.x < 4.0 ? 4.0 : 1.5);
+        if (isBlurry) specular = vec4(smoothed(speculars, specularWeights, about.y < 4.0 ? 4.0 : 1.5).rgb, specular.a);
+    }
+    imageStore(smoothDiffuseImage, pixel, diffuse);
+    imageStore(smoothSpecularImage, pixel, specular);
+}

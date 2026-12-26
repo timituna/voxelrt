@@ -157,10 +157,12 @@ VX_CONST uint kUseColourImages = 1u;
 VX_CONST uint kBendLight      = 2u;
 VX_CONST uint kFrostGlass     = 4u;
 VX_CONST uint kShowRipples    = 8u;
+VX_CONST uint kOneWay         = 16u;   // pixels take turns in looking for what glass and water reflect
 
 VX_CONST uint kFirstSample    = 1u;    // of the frame: earlier images are those of the frame before
 VX_CONST uint kForgetHistory  = 2u;    // there are none, or they show something else
 VX_CONST uint kStill          = 4u;    // nothing has changed since the last sample
+VX_CONST uint kForgetShadows  = 8u;    // the main lights are other ones now
 
 struct Step {                          // push constants, 48 B: what differs between the samples of a frame and between passes
     uint sampleIndex; uint flags;               // sampleIndex: goes on in every frame and never starts again (design v4 5.1)

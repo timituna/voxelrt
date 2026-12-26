@@ -29,9 +29,11 @@ public:
     uint32_t choose(std::vector<gpu::Light>& lights, std::span<const Uuid> ids, glm::vec3 camera, const LightOptions& options);
     uint32_t marked() const { return marked_; } // how many are important
     uint32_t used() const { return used_; }     // and have a place, or will have it in a moment
+    std::span<const Uuid> chosen() const { return chosen_; } // that have a part in it, in their order
 
 private:
     std::unordered_map<Uuid, float> parts_; // of the important lamps in the last frame: 1 = main light, 0 = like the others
+    std::vector<Uuid> chosen_;
     uint32_t marked_ = 0, used_ = 0;
 };
 

@@ -21,6 +21,7 @@ RenderSettings paths(uint32_t bounces) {
     settings.glowLights = true;
     settings.limitDots = false;
     settings.reflections = true;
+    settings.filterLight = settings.filterReflections = settings.filterShadows = false;
     settings.historyFrames = 0;
     settings.extraPaths = 0;
     return settings;

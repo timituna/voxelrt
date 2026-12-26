@@ -104,18 +104,23 @@ public:
 private:
     // Which passes run, and with which pipelines. It follows from the settings and from what is in the scene.
     struct Plan {
-        Variant pick, primary, light, reflect, filter, combine, grid, shadows, paths, resolve, upscale, finish;
-        bool hasReflections = false, hasFilter = false;
+        Variant pick, primary, light, reflect, filter, combine, grid, shadows, reuse, paths, frontPaths, history, frontHistory, lightFilter, frontFilter, shadowHistory, shadowFilter, resolve, upscale, finish;
+        bool hasReflections = false;
+        bool keepsRaw = false; // the picture that is shown is not the one that the traced light alone would give
         bool followsPaths = false; // other passes light the scene then (ADR-0047)
         bool operator==(const Plan&) const = default;
     };
     struct Images;
     struct Images { // of the render resolution; those that the plan does not need are empty
-        RenderImage radiance, ambient, throughput, position, surface, front, motion;
+        RenderImage radiance, ambient, throughput, position, surface, surfaceBefore, front, motion;
         std::array<RenderImage, 3> signal; // as traced; the filter goes back and forth between the others
-        std::array<RenderImage, 3> diffuse, specular; // likewise, of the path tracer
-        RenderImage length; // of what is known from earlier frames
-        std::array<RenderBuffer, 3> shadows; // of the main lights, see shadow_buffer.glsl
+        // Of the path tracer: as traced, two for the filters, and the mean with earlier frames, now and in the last frame.
+        enum : std::size_t { kTraced, kFiltered, kFilteredToo, kMean, kMeanBefore, kStages };
+        std::array<RenderImage, kStages> diffuse, specular;
+        std::array<RenderBuffer, kStages> shadows; // of the main lights, see shadow_buffer.glsl
+        std::array<RenderImage, kStages> frontLight; // of glass and water in front of what is seen, see front.glsl
+        RenderImage frontBefore;
+        RenderImage lengthMoved, length, lengthBefore; // how much is known from earlier frames, see history.comp
         uint32_t shadowLights = 0; // that these have room for
         RenderImage color, rawColor;
     };
@@ -124,6 +129,7 @@ private:
         Images& images;
         const Plan& plan;
         glm::uvec2 size; // the part of the images that is used
+        const RenderSettings& settings;
     };
     struct Capture;
 
@@ -133,7 +139,7 @@ private:
     void createImages(Images& images, const Plan& plan, VkExtent2D extent);
     void createImages(); // all that are missing
     void dropImages();
-    void makeRoomForShadows(Images& images, const Plan& plan, VkExtent2D extent);
+    bool makeRoomForShadows(Images& images, const Plan& plan, VkExtent2D extent); // true: the buffers are new
     void prepareScene(const SceneView& view);
     ResolutionScaler::Limits scaleLimits() const;
     gpu::Frame frameFor(const SceneView& view, uint32_t frameSlot, const RenderSettings& settings, bool followsPaths) const;
@@ -158,7 +164,7 @@ private:
     Plan plan_;
     bool isReady_ = false, isCompiling_ = false; // is there a plan with pipelines? is there going to be a new one?
 
-    ComputePass pick_, primary_, light_, reflect_, filter_, combine_, grid_, shadows_, paths_, resolve_, upscale_, finish_, captureAdd_, captureShow_, captureSave_;
+    ComputePass pick_, primary_, light_, reflect_, filter_, combine_, grid_, shadows_, reuse_, paths_, frontPaths_, lightHistory_, lightFilter_, frontHistory_, frontFilter_, shadowHistory_, shadowFilter_, resolve_, upscale_, finish_, captureAdd_, captureShow_, captureSave_;
     std::unique_ptr<Capture> capture_; // while a large picture is made
     std::chrono::steady_clock::time_point nextShaderCheck_{};
 
@@ -173,7 +179,9 @@ private:
     std::array<float, gpu::kFramesInFlight> scales_{}; // that these frames were drawn with
     glm::uvec2 renderSize_{0}, previousSize_{0};
     CameraView lastCamera_;
-    bool hasChanged_ = true, forgetHistory_ = true;
+    glm::vec2 lastJitter_{0.0f}, lastSize_{0.0f}; // of the last sample
+    std::vector<Uuid> lastMainLamps_;
+    bool hasChanged_ = true, forgetHistory_ = true, forgetShadows_ = true;
     uint32_t stillSamples_ = 0; // since anything has changed
     uint32_t sampleIndex_ = 0;  // of the random numbers: it never starts again
     uint32_t frameIndex_ = 0;

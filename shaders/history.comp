@@ -1,0 +1,84 @@
+// The mean of the new light and that of earlier frames (design v4 7.1). What is mirrored moves in another way than the surface:
+// like something behind it, the more so the smoother the surface is.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "include/trace.glsl"
+
+layout(set = 1, binding = 0, rgba32f) uniform readonly image2D positionImage;
+layout(set = 1, binding = 1, rgba32ui) uniform readonly uimage2D surfaceImage;
+layout(set = 1, binding = 2, rgba16f) uniform readonly image2D motionImage;
+layout(set = 1, binding = 3, rgba32ui) uniform readonly uimage2D surfaceBeforeImage;
+layout(set = 1, binding = 4, rgba16f) uniform readonly image2D newDiffuseImage;
+layout(set = 1, binding = 5, rgba16f) uniform readonly image2D newSpecularImage;
+layout(set = 1, binding = 6, rgba16f) uniform readonly image2D movedDiffuseImage;     // see reuse.comp
+layout(set = 1, binding = 7, rgba16f) uniform readonly image2D movedLengthImage;
+layout(set = 1, binding = 8, rgba16f) uniform readonly image2D specularBeforeImage;
+layout(set = 1, binding = 9, rgba16f) uniform readonly image2D lengthBeforeImage;
+layout(set = 1, binding = 10, rgba16f) uniform writeonly image2D diffuseImage;
+layout(set = 1, binding = 11, rgba16f) uniform writeonly image2D specularImage;
+layout(set = 1, binding = 12, rgba16f) uniform writeonly image2D lengthImage;    // frames of both, roughness, distance
+
+uvec2 planeBefore(ivec2 pixel) {
+    const uvec2 plane = imageLoad(surfaceBeforeImage, pixel).xy;
+    return (plane.x & (kSeen | kSeenParticle)) == kSeen ? plane : uvec2(kNone);
+}
+#include "include/history.glsl"
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, ivec2(frame.renderSize)))) return;
+    const uvec4 seen = imageLoad(surfaceImage, pixel);
+    vec4 diffuse = imageLoad(newDiffuseImage, pixel), specular = imageLoad(newSpecularImage, pixel);
+    if ((seen.x & (kSeen | kSeenParticle)) != kSeen) {
+        imageStore(diffuseImage, pixel, diffuse);
+        imageStore(specularImage, pixel, specular);
+        imageStore(lengthImage, pixel, vec4(0.0));
+        return;
+    }
+    const float known = frame.historyFrames > 0u ? imageLoad(movedLengthImage, pixel).x : 0.0, added = known < 1.0 ? 1.0 + float(frame.extraPaths) : 1.0;
+    if (known > 0.0) diffuse = mix(imageLoad(movedDiffuseImage, pixel), diffuse, added / (known + added));
+
+    const vec4 position = imageLoad(positionImage, pixel), motion = imageLoad(motionImage, pixel);
+    const Hit hit = unpackHit(position.xyz, position.w, seen.x, seen.y, seen.z);
+    const Surface surface = surfaceSeen(hit, seen);
+    const float roughness = sqrt(surface.alpha);
+    vec2 uv = (vec2(pixel) + 0.5 + step_.jitter) / vec2(frame.renderSize) + motion.xy;
+    float reach = specular.a;    // not every pixel has sent such a ray now, but it may have before
+    if (reach <= 0.0 && frame.historyFrames > 0u && all(greaterThanEqual(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0))))
+        reach = imageLoad(specularBeforeImage, ivec2(uv * step_.values.zw)).a;
+    if ((seen.x & (kMirrored | kHasFront)) == 0u) {
+        const float behind = reach * (1.0 - roughness) * (sqrt(1.0 - roughness) + roughness);
+        const vec3 image = hit.position + normalize(hit.position - frame.camera.position) * behind;
+        const vec3 moved = (step_.flags & kFirstSample) != 0u ? previousPlace(hit.instance, hit.position) - hit.position : vec3(0.0);
+        const View before = (step_.flags & kFirstSample) != 0u ? frame.previous : frame.camera;
+        uv = onPicture(before, image + moved - before.position);
+    }
+    const Earlier earlier = findEarlier(seen.xy, uv, 0);
+    vec4 past = vec4(0.0);
+    float frames = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        if (earlier.weights[i] <= 0.0) continue;
+        past += earlier.weights[i] * imageLoad(specularBeforeImage, earlier.corner + kCorners[i]);
+        frames += earlier.weights[i] * imageLoad(lengthBeforeImage, earlier.corner + kCorners[i]).y;
+    }
+    // The clearer the picture in it, the sooner one sees that it is late.
+    const float most = mix(6.0, float(frame.historyFrames), smoothstep(0.1, 0.5, roughness));
+    frames = min(frames, min(most, mostFrames(motion)));
+    if (frames > 0.0 && largest(surface.diffuse) <= 0.0 && roughness < 0.3) {
+        // Nearly without grain: what the past shows has to be possible next to what is there now.
+        vec3 lowest = specular.rgb, highest = specular.rgb;
+        for (int y = -1; y <= 1; ++y)
+            for (int x = -1; x <= 1; ++x) {
+                const vec3 near = imageLoad(newSpecularImage, clamp(pixel + ivec2(x, y), ivec2(0), ivec2(frame.renderSize) - 1)).rgb;
+                lowest = min(lowest, near);
+                highest = max(highest, near);
+            }
+        past.rgb = clamp(past.rgb, lowest, highest);
+    }
+    const float share = added / (frames + added);
+    specular = vec4(mix(past.rgb, specular.rgb, share), specular.a <= 0.0 ? past.a : past.a <= 0.0 ? specular.a : mix(past.a, specular.a, share));
+
+    imageStore(diffuseImage, pixel, diffuse);
+    imageStore(specularImage, pixel, specular);
+    imageStore(lengthImage, pixel, vec4(known + added, frames + added, roughness, position.w));
+}

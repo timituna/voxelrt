@@ -1,0 +1,40 @@
+// Before new light is looked for: what do earlier frames know about each pixel (design v4 7.1, 7.3)?
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "include/image_pass.glsl"
+#include "include/dda.glsl"
+#include "include/surface.glsl"
+
+layout(set = 1, binding = 0, rgba32ui) uniform readonly uimage2D surfaceImage;
+layout(set = 1, binding = 1, rgba16f) uniform readonly image2D motionImage;
+layout(set = 1, binding = 2, rgba32ui) uniform readonly uimage2D surfaceBeforeImage;
+layout(set = 1, binding = 3, rgba16f) uniform readonly image2D diffuseBeforeImage;
+layout(set = 1, binding = 4, rgba16f) uniform readonly image2D lengthBeforeImage;
+layout(set = 1, binding = 5, rgba16f) uniform writeonly image2D diffuseImage;    // moved to where it is now
+layout(set = 1, binding = 6, rgba16f) uniform writeonly image2D lengthImage;     // x: how many frames that is made of
+
+uvec2 planeBefore(ivec2 pixel) {
+    const uvec2 plane = imageLoad(surfaceBeforeImage, pixel).xy;
+    return (plane.x & (kSeen | kSeenParticle)) == kSeen ? plane : uvec2(kNone);
+}
+#include "include/history.glsl"
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, ivec2(frame.renderSize)))) return;
+    const uvec4 seen = imageLoad(surfaceImage, pixel);
+    vec4 diffuse = vec4(0.0);
+    float frames = 0.0;
+    if ((seen.x & (kSeen | kSeenParticle)) == kSeen) {
+        const vec4 motion = imageLoad(motionImage, pixel);
+        const Earlier earlier = findEarlier(seen.xy, (vec2(pixel) + 0.5 + step_.jitter) / vec2(frame.renderSize) + motion.xy, 0);
+        for (int i = 0; i < 4; ++i) {
+            if (earlier.weights[i] <= 0.0) continue;
+            diffuse += earlier.weights[i] * imageLoad(diffuseBeforeImage, earlier.corner + kCorners[i]);
+            frames += earlier.weights[i] * imageLoad(lengthBeforeImage, earlier.corner + kCorners[i]).x;
+        }
+        frames = min(frames, mostFrames(motion));
+    }
+    imageStore(diffuseImage, pixel, diffuse);
+    imageStore(lengthImage, pixel, vec4(frames, 0.0, 0.0, 0.0));
+}

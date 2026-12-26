@@ -6,6 +6,7 @@
 #extension GL_EXT_debug_printf : require
 #endif
 #include "include/trace.glsl"
+#include "include/front.glsl"
 
 layout(set = 1, binding = 0, rgba16f) uniform writeonly image2D radianceImage;     // all light that is known by now
 layout(set = 1, binding = 1, rgba16f) uniform writeonly image2D ambientImage;      // the light of the sky, still without occlusion
@@ -17,6 +18,7 @@ layout(set = 1, binding = 6, rgba16f) uniform writeonly image2D motionImage;    
                                                                                    // little earlier frames say about it
 
 layout(constant_id = 6) const bool FOLLOWS_PATHS = false;   // each pixel follows one way at every transparent surface, and light bends
+layout(constant_id = 7) const bool SPLITS_GLASS = false;    // no, it always goes on behind it: another pass looks for the reflection
 
 // Selected voxels shine through in orange, with a line around each while they are large enough on screen.
 float highlight(Hit hit, float pixel) {
@@ -58,7 +60,7 @@ void main() {
             Surface none;
             none.f0 = none.diffuse = none.emission = vec3(0.0);
             none.alpha = 0.0;
-            passSurface(path, throughput, hit, hit.normal, none, 1.0, true, vec3(nextSample2D().x, 0.0, 0.0));
+            passSurface(path, throughput, hit, hit.normal, none, 1.0, true, vec3(SPLITS_GLASS ? 0.999999 : nextSample2D().x, 0.0, 0.0));
             seen.x |= kMirrored;
             continue;
         }
@@ -77,6 +79,28 @@ void main() {
         surface.diffuse *= 1.0 - transmission; // what passes through a transparent surface does not light it
         radiance += throughput * surface.emission;
         bool isSeen = transmission == 0.0;
+        if (FOLLOWS_PATHS && SPLITS_GLASS && !isSeen) {
+            const vec3 fresnel = fresnelSchlick(bentF0(surface.f0, hit), max(dot(hit.normal, v), 0.0));
+            surface.diffuse *= 1.0 - fresnel;
+            if ((seen.x & (kHasFront | kMirrored)) == 0u) {
+                seen.x |= kHasFront;
+                front = uvec4(floatBitsToUint(travelled), hit.instance | (faceOf(hit.localNormal) << 12), packPlane(hit), packMaterial(hit));
+                if (WATER && (flags & kWater) != 0u) unsteady = 0.5;
+                if (isFrosted(hit.material)) {   // that pass looks through it, too
+                    distance = travelled;
+                    offset = hit.position - frame.camera.position;
+                    offsetBefore = previousPlace(hit.instance, hit.position) - frame.previous.position;
+                    break;
+                }
+            } else {   // no ray for the second one: it mirrors the sky
+                radiance += throughput * sunAndLights(hit, surface, v, throughput, SURFACE_SHADOWS);
+                radiance += throughput * scene.ambient * (surface.diffuse * skyGradient(hit.normal) + (1.0 - surface.alpha) * fresnel * skyGradient(reflect(path.ray.dir, hit.normal)));
+            }
+            throughput *= transmission * (1.0 - fresnel);
+            goThrough(path, hit, hit.normal, nextSample2D());
+            if (bends(hit.material)) seen.x |= kMirrored;
+            continue;
+        }
         if (FOLLOWS_PATHS && !isSeen) {
             Surface mirror = surface;
             mirror.diffuse = vec3(0.0);

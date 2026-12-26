@@ -3,9 +3,11 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
 #include "include/trace.glsl"
+#include "include/front.glsl"
 #include "include/shadow_buffer.glsl"
 
 layout(constant_id = 6) const bool KEEP_RAW = false;    // the picture that stands still is made from what was not filtered
+layout(constant_id = 7) const bool SPLITS_GLASS = false; // transparent surfaces in front have their own light
 
 layout(set = 1, binding = 0, rgba16f) uniform readonly image2D radianceImage;
 layout(set = 1, binding = 1, rgba16f) uniform readonly image2D throughputImage;
@@ -19,6 +21,9 @@ layout(set = 1, binding = 8, rgba16f) uniform readonly image2D rawSpecularImage;
 layout(set = 1, binding = 9, scalar) readonly buffer RawShadowBlock { uint rawShadows[]; };
 layout(set = 1, binding = 10, rgba16f) uniform writeonly image2D colorImage;
 layout(set = 1, binding = 11, rgba16f) uniform writeonly image2D rawColorImage;
+layout(set = 1, binding = 12, rgba32ui) uniform readonly uimage2D frontImage;
+layout(set = 1, binding = 13, rgba16f) uniform readonly image2D frontLightImage;
+layout(set = 1, binding = 14, rgba16f) uniform readonly image2D rawFrontLightImage;
 
 vec3 finished(vec3 color, uint seen) {
     color = mix(color, vec3(1.0, 0.36, 0.03) / frame.exposure, float(seen >> kHighlightShift) / 255.0);
@@ -51,6 +56,14 @@ void main() {
         }
         color += throughput * light;
         raw += throughput * rawLight;
+    }
+    if (SPLITS_GLASS && (seen.x & kHasFront) != 0u) {
+        const Front front = frontAt(pixel, imageLoad(frontImage, pixel));
+        const vec3 weight = front.throughput * frontWeight(front);
+        color += weight * imageLoad(frontLightImage, pixel).rgb;
+        const vec4 now = imageLoad(rawFrontLightImage, pixel);
+        // If only every second pixel looks for it, it counts twice.
+        if (now.a >= 0.0) raw += weight * now.rgb * ((frame.options & kOneWay) != 0u ? 2.0 : 1.0);
     }
     imageStore(colorImage, pixel, vec4(finished(color, seen.x), 1.0));
     if (KEEP_RAW) imageStore(rawColorImage, pixel, vec4(finished(raw, seen.x), 1.0));

@@ -97,6 +97,31 @@ float reflectedPart(float cosine, float eta) {
     return 0.5 * (a * a + b * b);
 }
 
+// What is reflected head-on where light bends, instead of `f0`.
+vec3 bentF0(vec3 f0, Hit hit) {
+    const float eta = bendingOf(hit.medium) / bendingOf(hit.material), root = (eta - 1.0) / (eta + 1.0);
+    return eta != 1.0 ? vec3(root * root) : f0;
+}
+
+// Through the surface into the material behind it, which can be the air. `random` is for frosted glass.
+void goThrough(inout Path path, Hit hit, vec3 normal, vec2 random) {
+    const bool isExit = hit.material == kAir;
+    const float eta = bendingOf(hit.medium) / bendingOf(hit.material);
+    vec3 dir = eta != 1.0 ? refract(path.ray.dir, normal, eta) : path.ray.dir;   // roughness only blurs what is reflected
+    if (dot(dir, dir) < 0.5) dir = path.ray.dir;
+    if (!isExit && (frame.options & kFrostGlass) != 0u && materials[hit.material].frosting > 0.0) {
+        const float f = materials[hit.material].frosting;
+        const float z = 1.0 - 2.0 * random.x, phi = 2.0 * PI * random.y, r = sqrt(max(1.0 - z * z, 0.0));
+        dir = normalize(dir + 0.8 * f * f * vec3(r * cos(phi), z, r * sin(phi)));
+    }
+    const float inwards = dot(dir, hit.normal);
+    if (inwards > -1e-3) dir = normalize(dir - (inwards + 1e-3) * hit.normal);
+    path.ray.origin = hit.position - hit.normal * surfaceBias(hit.position, path.ray.origin);
+    path.ray.dir = dir;
+    path.medium = hit.material;   // kAir after an exit
+    path.distance -= hit.t;
+}
+
 // What light does at a transparent surface.
 const uint kReflected = 0u, kTransmitted = 1u, kScattered = 2u;   // scattered: by the part of the material that is not transparent
 
@@ -105,7 +130,7 @@ const uint kReflected = 0u, kTransmitted = 1u, kScattered = 2u;   // scattered: 
 uint passSurface(inout Path path, inout vec3 light, Hit hit, vec3 normal, Surface surface, float transmission, bool reflects, vec3 random) {
     const vec3 v = -path.ray.dir;
     const bool isExit = hit.material == kAir;
-    const float eta = bendingOf(hit.medium) / bendingOf(isExit ? kAir : hit.material);
+    const float eta = bendingOf(hit.medium) / bendingOf(hit.material);
     vec3 h = normal;
     if (reflects && !isExit && surface.alpha > 0.004) h = sampleVisibleNormal(normal, v, surface.alpha, random.yz);
     if (dot(h, v) <= 0.0) h = hit.normal;
@@ -134,19 +159,7 @@ uint passSurface(inout Path path, inout vec3 light, Hit hit, vec3 normal, Surfac
         return kScattered;
     }
     light *= through * (all / parts.y);
-    vec3 dir = eta != 1.0 ? refract(path.ray.dir, normal, eta) : path.ray.dir;   // roughness only blurs what is reflected
-    if (dot(dir, dir) < 0.5) dir = path.ray.dir;
-    if (!isExit && (frame.options & kFrostGlass) != 0u && materials[hit.material].frosting > 0.0) {
-        const float f = materials[hit.material].frosting;
-        const float z = 1.0 - 2.0 * random.y, phi = 2.0 * PI * random.z, r = sqrt(max(1.0 - z * z, 0.0));
-        dir = normalize(dir + 0.8 * f * f * vec3(r * cos(phi), z, r * sin(phi)));
-    }
-    const float inwards = dot(dir, hit.normal);
-    if (inwards > -1e-3) dir = normalize(dir - (inwards + 1e-3) * hit.normal);
-    path.ray.origin = hit.position - hit.normal * surfaceBias(hit.position, path.ray.origin);
-    path.ray.dir = dir;
-    path.medium = hit.material;   // kAir after an exit
-    path.distance -= hit.t;
+    goThrough(path, hit, normal, random.yz);
     return kTransmitted;
 }
 

@@ -1,0 +1,56 @@
+// The same as history.comp for the light of the transparent surfaces in front (see front.glsl).
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "include/trace.glsl"
+#include "include/front.glsl"
+
+layout(set = 1, binding = 0, rgba32ui) uniform readonly uimage2D frontImage;
+layout(set = 1, binding = 1, rgba32ui) uniform readonly uimage2D frontBeforeImage;
+layout(set = 1, binding = 2, rgba16f) uniform readonly image2D newLightImage;      // a: how far away it came from; -1: not looked for
+layout(set = 1, binding = 3, rgba16f) uniform readonly image2D lightBeforeImage;   // a: how many frames it is made of
+layout(set = 1, binding = 4, rgba16f) uniform writeonly image2D lightImage;
+
+uvec2 planeBefore(ivec2 pixel) {
+    const uvec4 front = imageLoad(frontBeforeImage, pixel);
+    return front.x != 0u ? front.yz : uvec2(kNone);
+}
+#include "include/history.glsl"
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy), size = ivec2(frame.renderSize);
+    if (any(greaterThanEqual(pixel, size))) return;
+    const uvec4 stored = imageLoad(frontImage, pixel);
+    vec4 result = vec4(0.0);
+    if (stored.x != 0u) {
+        const Front front = frontAt(pixel, stored);
+        const vec4 now = imageLoad(newLightImage, pixel);
+        const bool isWater = (instances[front.hit.instance].flags & kWater) != 0u, isNew = now.a >= 0.0;
+        // Something mirrored moves like something behind the surface.
+        const float roughness = sqrt(front.surface.alpha);
+        const float behind = max(now.a, 0.0) * (1.0 - roughness) * (sqrt(1.0 - roughness) + roughness);
+        const bool isFirst = (step_.flags & kFirstSample) != 0u;
+        const View before = isFirst ? frame.previous : frame.camera;
+        const vec3 place = isFirst && !isWater ? previousPlace(front.hit.instance, front.hit.position) : front.hit.position;
+        // Waves move columns of water up and down, but their tops still mirror nearly the same.
+        const Earlier earlier = findEarlier(stored.yz, onPicture(before, place + front.dir * behind - before.position), isWater ? 1 : 0);
+        vec4 past = vec4(0.0);
+        for (int i = 0; i < 4; ++i)
+            if (earlier.weights[i] > 0.0) past += earlier.weights[i] * imageLoad(lightBeforeImage, earlier.corner + kCorners[i]);
+        const float most = isFrosted(front.hit.material) ? 32.0 : mix(6.0, 32.0, smoothstep(0.1, 0.5, roughness));
+        past.a = min(past.a, min(most, mostFrames(vec4(isWater ? 1.0 : 0.0))));
+        if (roughness < 0.3 && !isFrosted(front.hit.material) && past.a > 0.0) {
+            // Nearly without grain: what the past shows has to be possible next to what is there now.
+            vec3 lowest = vec3(1e9), highest = vec3(0.0);
+            for (int y = -1; y <= 1; ++y)
+                for (int x = -1; x <= 1; ++x) {
+                    const vec4 near = imageLoad(newLightImage, clamp(pixel + ivec2(x, y), ivec2(0), size - 1));
+                    if (near.a < 0.0) continue;
+                    lowest = min(lowest, near.rgb);
+                    highest = max(highest, near.rgb);
+                }
+            if (lowest.x <= highest.x) past.rgb = clamp(past.rgb, lowest, highest);
+        }
+        result = isNew ? vec4(mix(past.rgb, now.rgb, 1.0 / (past.a + 1.0)), past.a + 1.0) : past;
+    }
+    imageStore(lightImage, pixel, result);
+}

@@ -47,6 +47,9 @@ inline gpu::View viewOf(const CameraView& camera, VkExtent2D extent) {
     return view;
 }
 
+// Shadows need no more than that, because each light has its own ray in every pixel.
+inline constexpr uint32_t kShadowPasses = 3;
+
 inline constexpr uint32_t kLargestTile = 512, kSmallestTile = 32, kStep = 8;
 inline constexpr double kPieceMs = 50.0; // long enough to be worth it, and short enough for the window and the driver
 inline constexpr uint32_t kMostPerPass = 16;

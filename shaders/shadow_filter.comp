@@ -1,0 +1,62 @@
+// Smooths the grain of soft shadows, for each main light (design v4 7.4), like light_filter.comp.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "include/image_pass.glsl"
+#include "include/dda.glsl"
+#include "include/surface.glsl"
+#include "include/shadow_buffer.glsl"
+
+layout(set = 1, binding = 0, rgba32ui) uniform readonly uimage2D surfaceImage;
+layout(set = 1, binding = 1, scalar) readonly buffer SourceBlock { uint source[]; };
+layout(set = 1, binding = 2, scalar) writeonly buffer TargetBlock { uint target[]; };
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy), size = ivec2(frame.renderSize);
+    if (any(greaterThanEqual(pixel, size))) return;
+    const uvec2 plane = imageLoad(surfaceImage, pixel).xy;
+    const bool isSeen = (plane.x & (kSeen | kSeenParticle)) == kSeen;
+    const float kernel[3] = float[](1.0, 2.0 / 3.0, 1.0 / 6.0);
+    const int spacing = 1 << step_.pass;
+    float weights[25];
+    for (int i = 0; i < 25; ++i) {
+        const ivec2 offset = ivec2(i % 5, i / 5) - 2, other = pixel + offset * spacing;
+        weights[i] = 0.0;
+        if (!isSeen || any(lessThan(other, ivec2(0))) || any(greaterThanEqual(other, size))) continue;
+        const uvec2 otherPlane = imageLoad(surfaceImage, other).xy;
+        if ((otherPlane.x & (kSeen | kSeenParticle)) != kSeen) continue;
+        const int apart = planeDistance(plane, otherPlane);
+        if (apart <= 2) weights[i] = kernel[abs(offset.x)] * kernel[abs(offset.y)] / float(1 + 3 * apart);
+    }
+    for (uint light = 0u; light <= frame.mainLamps; ++light) {
+        const vec4 own = unpackShadow(source[shadowPlace(pixel, light)]);
+        vec3 result = own.rgb;
+        if (isSeen) {
+            vec3 values[25];
+            vec3 mean = vec3(0.0), squares = vec3(0.0);
+            float total = 0.0;
+            for (int i = 0; i < 25; ++i) {
+                values[i] = vec3(0.0);
+                if (weights[i] <= 0.0) continue;
+                values[i] = unpackShadow(source[shadowPlace(pixel + (ivec2(i % 5, i / 5) - 2) * spacing, light)]).rgb;
+                mean += weights[i] * values[i];
+                squares += weights[i] * values[i] * values[i];
+                total += weights[i];
+            }
+            mean /= total;
+            const vec3 spread = sqrt(max(squares / total - mean * mean, vec3(0.0)));
+            if (largest(spread) > 1.0 / 255.0) {
+                const vec3 middle = clamp(own.rgb, mean - spread, mean + spread);
+                vec3 sum = vec3(0.0);
+                total = 0.0;
+                for (int i = 0; i < 25; ++i) {
+                    if (weights[i] <= 0.0) continue;
+                    const float weight = weights[i] * exp(-largest(abs(values[i] - middle)) / (1.5 * largest(spread) + 1e-3));
+                    sum += weight * values[i];
+                    total += weight;
+                }
+                result = sum / total;
+            }
+        }
+        target[shadowPlace(pixel, light)] = packShadow(result, own.a);
+    }
+}

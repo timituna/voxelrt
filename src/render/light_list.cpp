@@ -62,10 +62,13 @@ uint32_t MainLamps::choose(std::vector<gpu::Light>& lights, std::span<const Uuid
     std::vector<gpu::Light> sorted;
     for (const std::size_t i : order) sorted.push_back(lights[i]);
     lights = std::move(sorted);
+    chosen_.clear();
     uint32_t count = 0;
-    for (gpu::Light& light : lights) {
-        if (count == gpu::kMaxMainLights - 1) light.exact = 0.0f;
-        if (light.exact > 0.0f) ++count;
+    for (std::size_t i = 0; i < lights.size(); ++i) {
+        if (count == gpu::kMaxMainLights - 1) lights[i].exact = 0.0f;
+        if (lights[i].exact <= 0.0f) continue;
+        chosen_.push_back(ids[order[i]]);
+        ++count;
     }
     return count;
 }

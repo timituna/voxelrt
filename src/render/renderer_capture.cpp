@@ -23,6 +23,10 @@ void Renderer::startCapture(const CaptureDesc& desc) {
     dropImages();
     capture_ = std::make_unique<Capture>();
     capture_->desc = desc;
+    // Every sample is one of its own, and all of them count the same.
+    RenderSettings& settings = capture_->desc.settings;
+    settings.filterLight = settings.filterReflections = settings.filterShadows = false;
+    settings.historyFrames = 0;
     capture_->tile = {std::min(desc.size.x, kLargestTile), std::min(desc.size.y, kLargestTile)};
     createImage(capture_->sum, {desc.size.x, desc.size.y}, kFloat, "captured picture");
     context_.submitImmediate([&](VkCommandBuffer cmd) { // it is shown before all of it has been written
@@ -124,7 +128,7 @@ void Renderer::recordCapture(VkCommandBuffer cmd, uint32_t frameSlot, const Scen
             step_.stillSamples = c.done + i + 1;
             step_.jitter = jitterOf(step_.sampleIndex);
             step_.flags = gpu::kForgetHistory;
-            recordScene(cmd, frameSlot, timer, {c.images, c.plan, frame.renderSize});
+            recordScene(cmd, frameSlot, timer, {c.images, c.plan, frame.renderSize, c.desc.settings});
             run(cmd, captureAdd_, plain, {{c.images.color, As::Read}, {c.sum, As::ReadWrite}}, frame.renderSize);
             timer.endPass(cmd, frameSlot, captureAdd_.name());
         }

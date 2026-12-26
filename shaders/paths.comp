@@ -4,9 +4,11 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
 #include "include/trace.glsl"
+#include "include/front.glsl"
 
 layout(constant_id = 6) const bool BOUNCES = true;
 layout(constant_id = 7) const bool OCCLUSION = false;   // without bounces: a ray looks how closed in the place is
+layout(constant_id = 8) const bool FRONT = false;       // of the transparent surface in front, see front.glsl. All kinds together
 
 layout(set = 1, binding = 0, rgba16f) uniform readonly image2D throughputImage;
 layout(set = 1, binding = 1, rgba32f) uniform readonly image2D positionImage;
@@ -14,25 +16,39 @@ layout(set = 1, binding = 2, rgba32ui) uniform readonly uimage2D surfaceImage;
 layout(set = 1, binding = 3, rgba16f) uniform writeonly image2D diffuseImage;     // a: how far away the light came from
 layout(set = 1, binding = 4, rgba16f) uniform writeonly image2D specularImage;    // likewise
 layout(set = 1, binding = 5, rgba16f) uniform readonly image2D lengthImage;       // how many earlier frames there are, see history.comp
+layout(set = 1, binding = 6, rgba32ui) uniform readonly uimage2D frontImage;
 
-vec3 gathered[2] = vec3[](vec3(0.0), vec3(0.0));   // of each kind of reflection: diffuse, mirrored
+vec3 gathered[3] = vec3[](vec3(0.0), vec3(0.0), vec3(0.0));   // of each kind of reflection: diffuse, mirrored; and through frosted glass
 
 void main() {
     const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(pixel, ivec2(frame.renderSize)))) return;
-    seedRng(uvec2(pixel) + frame.origin, 32u);
+    seedRng(uvec2(pixel) + frame.origin, FRONT ? 64u : 32u);
 
     const uvec4 seen = imageLoad(surfaceImage, pixel);
     const vec4 position = imageLoad(positionImage, pixel);
-    if ((seen.x & kSeen) == 0u) {
-        imageStore(diffuseImage, pixel, vec4(0.0));
-        imageStore(specularImage, pixel, vec4(0.0));
+    if (FRONT ? (seen.x & kHasFront) == 0u || ((frame.options & kOneWay) != 0u && ((uint(pixel.x + pixel.y) + step_.sampleIndex) & 1u) != 0u) : (seen.x & kSeen) == 0u) {
+        imageStore(diffuseImage, pixel, vec4(vec3(0.0), FRONT ? -1.0 : 0.0));
+        if (!FRONT) imageStore(specularImage, pixel, vec4(0.0));
         return;
     }
-    const Hit start = unpackHit(position.xyz, position.w, seen.x, seen.y, seen.z);
-    const vec3 startV = -unpackDirection(seen.w);
-    const Surface startSurface = surfaceSeen(start, seen);
-    if ((seen.x & kSeenParticle) != 0u) {   // too small and too quick for more than this
+    Hit start;
+    vec3 startV;
+    Surface startSurface;
+    Front front;
+    uint kinds[3] = uint[](0u, 0u, 0u);     // of what light does there: each has a path of its own, if it matters
+    uint kindCount = 0u;
+    if (FRONT) {
+        front = frontAt(pixel, imageLoad(frontImage, pixel));
+        start = front.hit;
+        startV = -front.dir;
+        startSurface = front.surface;
+    } else {
+        start = unpackHit(position.xyz, position.w, seen.x, seen.y, seen.z);
+        startV = -unpackDirection(seen.w);
+        startSurface = surfaceSeen(start, seen);
+    }
+    if (!FRONT && (seen.x & kSeenParticle) != 0u) {   // too small and too quick for more than this
         imageStore(diffuseImage, pixel, vec4(skyGradient(start.normal), 0.0));
         imageStore(specularImage, pixel, vec4(0.0));
         return;
@@ -44,19 +60,29 @@ void main() {
     const float brightest = frame.brightestDot / max(frame.exposure, 1e-6);
 
     // More paths where no earlier frame helps.
-    const uint paths = !BOUNCES ? 1u : 1u + (frame.extraPaths > 0u && imageLoad(lengthImage, pixel).x < 1.0 ? frame.extraPaths : 0u);
-    float reach[2] = float[](0.0, 0.0);
+    if (FRONT) {
+        const vec3 need = vec3(largest(startSurface.diffuse), startMirrors ? largest(startShare) : 0.0, isFrosted(start.material) ? front.transmission : 0.0);
+        for (uint i = 0u; i < 3u; ++i)
+            if (need[i] > 0.03 * (need.x + need.y + need.z)) kinds[kindCount++] = i;
+    }
+    const uint paths = FRONT && BOUNCES ? max(kindCount, 1u) : !BOUNCES ? 1u : 1u + (frame.extraPaths > 0u && imageLoad(lengthImage, pixel).x < 1.0 ? frame.extraPaths : 0u);
+    float reach[3] = float[](0.0, 0.0, 0.0);
     // The ray that is on its way. One loop with one place that traces, because every such place is a copy of all that it needs.
     Path path;
     vec3 light = vec3(0.0);     // of a shadow ray: what it brings. Of a path: the part of the light found there that counts
     bool isShadow = false;
     vec3 shadowDiffuse = vec3(0.0), shadowSpecular = vec3(0.0);
+    // The path that goes on after a shadow ray from glass or water on its way: the highlight there.
+    Path waiting;
+    vec3 waitingLight = vec3(0.0);
+    bool isWaiting = false;
     // The surface that the path has reached
     Hit hit = start;
     Surface surface = startSurface;
     vec3 v = startV, throughput = vec3(1.0);
     float showsMirrored = 0.0;  // how much the last bounce was like that of a mirror
     float likely = 0.0;         // how likely the last bounce was, for each unit of solid angle
+    const uint bounces = FRONT ? min(frame.bounces, 2u) : frame.bounces;
     uint bounce = 0u, lobe = 0u, samples = 0u, transparent = 0u, done = 0u;
     float travelled = 0.0;
     vec3 found = vec3(0.0);     // by this path after its first bounce
@@ -66,11 +92,22 @@ void main() {
         if (!isUnderway) {
             // At a surface: first ask the lights, then go on.
             const bool isFirst = bounce == 0u;
-            const bool canGoOn = BOUNCES && bounce < frame.bounces;
+            const bool canGoOn = BOUNCES && bounce < bounces;
             const float mirrorNeed = largest(isFirst ? startShare : mirroredShare(surface, max(dot(hit.normal, v), 0.0))), diffuseNeed = largest(surface.diffuse);
             const bool mirrors = isFirst ? startMirrors : REFLECTIONS;
             float mirrorShare = mirrors ? clamp(mirrorNeed / max(mirrorNeed + diffuseNeed, 1e-6), diffuseNeed > 0.0 ? 0.1 : 1.0, 0.9) : 0.0;
             if (diffuseNeed <= 0.0) mirrorShare = mirrors ? 1.0 : 0.0;
+            float throughShare = 0.0, diffuseShare = 1.0 - mirrorShare, specularShare = mirrorShare;
+            if (FRONT && isFirst) {
+                const uint kind = kinds[done];
+                mirrorShare = kind == 1u ? 1.0 : 0.0;
+                throughShare = kind == 2u ? 1.0 : 0.0;
+                diffuseShare = specularShare = 0.0;
+                for (uint k = 0u; k < kindCount; ++k) {
+                    if (kinds[k] == 0u) diffuseShare = 1.0;
+                    if (kinds[k] == 1u) specularShare = 1.0;
+                }
+            }
             const uint lights = isFirst ? frame.directLamps + frame.lightSamples : 1u;
             if (samples < lights) {
                 const uint n = samples++;
@@ -85,11 +122,12 @@ void main() {
                     ray.specular *= bright;
                     isUseful = largest(ray.diffuse) + largest(ray.specular) > 0.0;
                     if (isUseful && frame.shadows == kShadowsSoft) softenShadow(lamp, hit.rayOrigin, ray.direction, ray.distance);
-                } else if (scene.entryCount > 0u || !isFirst) {
-                    isUseful = chooseLight(hit.rayOrigin, hit.normal, v, surface, !isFirst, canGoOn ? 1.0 - mirrorShare : 0.0, canGoOn ? mirrorShare : 0.0, ray);
+                } else if (scene.entryCount > 0u || !isFirst || FRONT) {
+                    isUseful = chooseLight(hit.rayOrigin, hit.normal, v, surface, !isFirst || FRONT, canGoOn ? diffuseShare : 0.0, canGoOn ? specularShare : 0.0, ray);
                     if (isFirst) {
-                        ray.diffuse /= float(frame.lightSamples);
-                        ray.specular /= float(frame.lightSamples);
+                        const float count = float(frame.lightSamples * (FRONT ? paths : 1u));   // each path asks again
+                        ray.diffuse /= count;
+                        ray.specular /= count;
                     }
                 }
                 if (!isUseful) continue;
@@ -100,12 +138,12 @@ void main() {
                 isShadow = true;
                 isUnderway = true;
                 transparent = 0u;
-                if (frame.shadows == kShadowsOff) path.distance = 0.0;
+                if (frame.shadows == kShadowsOff || (FRONT && isFirst && SURFACE_SHADOWS == kNoShadows)) path.distance = 0.0;
                 continue;
             }
             samples = 0u;
             const vec2 choice = nextSample2D(), random = nextSample2D();
-            const bool isMirrored = choice.x < mirrorShare;
+            const bool isMirrored = choice.x < mirrorShare, goesThrough = FRONT && !isMirrored && choice.x < mirrorShare + throughShare;
             bool ends = !canGoOn;
             if (OCCLUSION && !BOUNCES) {
                 // The light of the sky, less where something is near.
@@ -124,7 +162,7 @@ void main() {
                 else throughput /= goesOn;
             }
             if (!ends) {
-                vec3 dir, weight;
+                vec3 dir = -v, weight = vec3(0.0);
                 if (isMirrored) {
                     const vec3 h = BLURRY_REFLECTIONS ? sampleVisibleNormal(hit.normal, v, surface.alpha, random) : hit.normal;
                     dir = reflect(-v, h);
@@ -132,24 +170,32 @@ void main() {
                     if (nl <= 0.0) ends = true;
                     weight = fresnelSchlick(surface.f0, max(dot(v, h), 0.0)) * (BLURRY_REFLECTIONS ? mirrorShadowing(nv, nl, surface.alpha) : 1.0) / mirrorShare;
                     likely = BLURRY_REFLECTIONS ? mirrorShare * mirrorPdf(hit.normal, v, dir, surface.alpha) : 1e30;
+                } else if (FRONT && goesThrough) {
+                    weight = (1.0 - fresnelSchlick(surface.f0, max(dot(v, hit.normal), 0.0))) * front.transmission / throughShare;
+                    likely = 1e30;
                 } else {
                     if (mirrorShare >= 1.0) ends = true;
                     dir = sampleCosineHemisphere(hit.normal, random);
                     const float nl = max(dot(dir, hit.normal), 1e-6);
                     const vec3 h = normalize(v + dir);
-                    weight = vec3((1.0 - largest(fresnelSchlick(surface.f0, max(dot(v, h), 0.0)))) / max(1.0 - mirrorShare, 1e-6)) * (isFirst ? vec3(1.0) : surface.diffuse);
-                    likely = (1.0 - mirrorShare) * nl / PI;
+                    weight = vec3((1.0 - largest(fresnelSchlick(surface.f0, max(dot(v, h), 0.0)))) / max(1.0 - mirrorShare - throughShare, 1e-6)) * (isFirst ? vec3(1.0) : surface.diffuse);
+                    likely = (1.0 - mirrorShare - throughShare) * nl / PI;
                 }
                 if (!ends) {
                     if (isFirst) {
-                        lobe = isMirrored ? 1u : 0u;
+                        lobe = isMirrored ? 1u : goesThrough ? 2u : 0u;
                         travelled = 0.0;
                         found = vec3(0.0);
                         throughput = vec3(1.0);
                     }
-                    showsMirrored = isMirrored ? 1.0 - smoothstep(0.1, 0.4, sqrt(surface.alpha)) : 0.0;
+                    showsMirrored = isMirrored ? 1.0 - smoothstep(0.1, 0.4, sqrt(surface.alpha)) : goesThrough ? 1.0 : 0.0;
                     throughput *= weight;
-                    path = Path(Ray(hit.rayOrigin, dir), hit.medium, frame.camera.maxDistance);
+                    if (FRONT && goesThrough) {
+                        path = Path(Ray(hit.position + v, -v), hit.medium, frame.camera.maxDistance);
+                        goThrough(path, hit, hit.normal, random);
+                    } else {
+                        path = Path(Ray(hit.rayOrigin, dir), hit.medium, frame.camera.maxDistance);
+                    }
                     light = vec3(1.0);
                     isShadow = false;
                     isUnderway = true;
@@ -182,6 +228,14 @@ void main() {
                     continue;
                 }
             }
+            if (isWaiting) {
+                if (!isHit && !ranOut) found += light * shadowSpecular;
+                path = waiting;
+                light = waitingLight;
+                isWaiting = isShadow = false;
+                transparent = 0u;
+                continue;
+            }
             isUnderway = false;
             if (isHit || ranOut) continue;
             if (bounce == 0u) {
@@ -190,7 +244,7 @@ void main() {
             } else {
                 vec3 arrived = throughput * light * (surface.diffuse * shadowDiffuse + shadowSpecular);
                 // What more bounces would add: the same again, each time less.
-                if (bounce == frame.bounces) arrived /= 1.0 - frame.restOfBounces * min(surface.diffuse, vec3(0.9));
+                if (bounce == bounces) arrived /= 1.0 - frame.restOfBounces * min(surface.diffuse, vec3(0.9));
                 found += arrived;
             }
             continue;
@@ -223,7 +277,7 @@ void main() {
             v = startV;
             continue;
         }
-        const Material material = seenMaterial(next, path.ray.dir, position.w + travelled);
+        const Material material = seenMaterial(next, path.ray.dir, start.t + travelled);
         const float transmission = TRANSPARENCY && transparent < frame.maxTransparentSurfaces ? transmissionOf(material) : 0.0;
         Surface reached = surfaceOf(material);
         reached.diffuse *= 1.0 - transmission;
@@ -235,8 +289,28 @@ void main() {
         }
         if (transmission > 0.0) {
             ++transparent;
+            LightRay highlight;
+            bool hasHighlight = false;
+            if (showsMirrored > 0.0 && frame.shadows != kShadowsOff) {
+                Surface shiny = reached;
+                shiny.diffuse = vec3(0.0);
+                shiny.f0 = bentF0(reached.f0, next);
+                hasHighlight = chooseLight(next.rayOrigin, next.normal, -path.ray.dir, shiny, true, 0.0, 1.0, highlight);
+                highlight.specular *= showsMirrored * throughput * light;
+                hasHighlight = hasHighlight && largest(highlight.specular) * frame.exposure > 1e-3;
+            }
             const uint way = passSurface(path, light, next, next.normal, reached, transmission, REFLECTIONS, vec3(nextSample2D().x, nextSample2D()));
-            if (way != kScattered) continue;
+            if (way != kScattered) {
+                if (hasHighlight) {
+                    waiting = path;
+                    waitingLight = light;
+                    path = Path(Ray(next.rayOrigin, highlight.direction), next.medium, highlight.distance);
+                    light = vec3(1.0);
+                    shadowSpecular = highlight.specular;
+                    isWaiting = isShadow = true;
+                }
+                continue;
+            }
             reached.f0 = vec3(0.0);
         }
         if (bounce == 1u) reach[lobe] = max(reach[lobe], travelled);
@@ -248,11 +322,18 @@ void main() {
         isUnderway = false;
     }
 
+    if (FRONT) {
+        if (!startMirrors || !BOUNCES) gathered[1] += startShare * skyGradient(reflect(-startV, start.normal)) * scene.ambient * (1.0 - startSurface.alpha);
+        const vec3 all = (gathered[0] * startSurface.diffuse + gathered[1] + gathered[2]) / frontWeight(front);
+        imageStore(diffuseImage, pixel, vec4(min(all, vec3(60000.0)), startMirrors ? reach[1] : 0.0));
+        return;
+    }
+
     // Direct light was asked for each path. Surfaces that send no ray mirror as much light as comes from everywhere.
     vec3 diffuse = gathered[0] / float(paths), specular = gathered[1] / (float(paths) * startShare);
     if (!startMirrors || !BOUNCES) specular += BOUNCES ? diffuse : skyGradient(reflect(-startV, start.normal)) * scene.ambient * (1.0 - startSurface.alpha);
     if (largest(startSurface.f0) <= 0.0) specular = vec3(0.0);
     if (!isRough) diffuse = vec3(0.0);
     imageStore(diffuseImage, pixel, vec4(min(diffuse, vec3(60000.0)), reach[0]));
-    imageStore(specularImage, pixel, vec4(min(specular, vec3(60000.0)), reach[1]));
+    imageStore(specularImage, pixel, vec4(min(specular, vec3(60000.0)), startMirrors ? reach[1] : 10000.0));
 }
