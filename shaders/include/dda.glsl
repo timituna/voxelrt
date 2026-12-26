@@ -279,6 +279,11 @@ float surfaceBias(vec3 a, vec3 b) {
     return 2e-3 + 1e-6 * (magnitude.x + magnitude.y + magnitude.z);
 }
 
+// The first node of the tree in which what is near comes first for this ray.
+uint treeFor(GridRay ray) {
+    return scene.nodeCount * uint(ray.forward.x + 2 * ray.forward.y + 4 * ray.forward.z);
+}
+
 // Nearest hit over all volumes. Where several have a voxel in the same cell, the highest priority is seen.
 // `endsWithMedium`: what is behind the place where the ray leaves the medium is not looked for.
 bool traceScene(Ray ray, float tMax, uint medium, bool endsWithMedium, out Hit hit, out Leave leave) {
@@ -288,8 +293,9 @@ bool traceScene(Ray ray, float tMax, uint medium, bool endsWithMedium, out Hit h
     hit.medium = medium;
     leave = Leave(0.0, vec3(0.0));
     uint priority = 0u;
+    const uint tree = treeFor(r);
     for (uint n = 0u; n < scene.nodeCount;) {
-        const Node node = nodes[n];
+        const Node node = nodes[tree + n];
         if (!reaches(node, r, hit.t)) {
             n = node.next;
             continue;
@@ -344,8 +350,9 @@ bool traceScene(Ray ray, float tMax, uint medium, out Hit hit) {
 
 bool isOccluded(Ray ray, float tMax) {
     const GridRay r = gridRay(ray);
+    const uint tree = treeFor(r);
     for (uint n = 0u; n < scene.nodeCount;) {
-        const Node node = nodes[n];
+        const Node node = nodes[tree + n];
         if (!reaches(node, r, tMax)) {
             n = node.next;
             continue;

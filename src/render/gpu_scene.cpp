@@ -705,11 +705,12 @@ void GpuScene::updateInstances(const SceneView& view, uint32_t causticSize, gpu:
     if (boxes != boxes_ || view.waters.size() != watersInTree_) {
         boxes_ = std::move(boxes);
         watersInTree_ = view.waters.size();
-        std::vector<gpu::Node> nodes = buildTree(boxes_, watersInTree_);
+        std::vector<gpu::Node> nodes = buildTree(boxes_, watersInTree_, gpu::kTreeOrders);
         if (!nodes.empty()) update(nodes_, std::move(nodes));
     }
+    const std::size_t nodeCount = boxes_.empty() ? 0 : nodes_.contents.size() / gpu::kTreeOrders;
     for (const uint32_t above : covering)
-        forEachOverlap(nodes_.contents, boxes_[above], [&](uint32_t below) {
+        forEachOverlap(std::span(nodes_.contents).first(nodeCount), boxes_[above], [&](uint32_t below) {
             if (instances[below].priority < instances[above].priority && !(instances[below].flags & gpu::kWater)) instances[below].flags |= gpu::kMayBeCovered;
         });
     // Something that has just stopped is where it was in the last frame. That changes no picture.
@@ -722,7 +723,7 @@ void GpuScene::updateInstances(const SceneView& view, uint32_t causticSize, gpu:
     unseenWrites_ = update(instances_, std::move(instances)) && isSame ? 1 : 0;
     scene.waterCount = uint32_t(view.waters.size());
     scene.firstWater = uint32_t(boxes_.size()) - scene.waterCount;
-    scene.nodeCount = boxes_.empty() ? 0u : static_cast<uint32_t>(nodes_.contents.size());
+    scene.nodeCount = static_cast<uint32_t>(nodeCount);
 }
 
 // Both change in every frame, so the tree is made anew.

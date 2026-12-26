@@ -11,6 +11,7 @@
 #include "core/voxel_ops.h"
 #include "gpu/barrier.h"
 #include "io/project_file.h"
+#include "render/bvh.h"
 #include "render/empty_space.h"
 #include "temp_dir.h"
 
@@ -537,6 +538,49 @@ VX_TEST("render.groups_come_and_go") { // memory is reused; the image is always 
         }
         CHECK(definitions.size() > 5 && entities.size() > 5);
     });
+}
+
+VX_TEST("render.all_orders_of_the_tree_find_the_same") {
+    std::mt19937 rng(11);
+    std::uniform_real_distribution<float> place(-500.0f, 500.0f), size(1.0f, 60.0f), direction(-1.0f, 1.0f);
+    for (const std::size_t count : {std::size_t(1), std::size_t(2), std::size_t(300)}) {
+        std::vector<render::Box> boxes;
+        for (std::size_t i = 0; i < count; ++i) {
+            const glm::vec3 lo = i % 7 == 6 ? boxes.back().lo : glm::vec3(place(rng), place(rng), place(rng)); // some in the same place
+            boxes.push_back({lo, lo + glm::vec3(size(rng), size(rng), size(rng))});
+        }
+        const std::size_t waters = count > 2 ? 3 : 0;
+        const std::vector<gpu::Node> trees = render::buildTree(boxes, waters, gpu::kTreeOrders);
+        const std::size_t nodes = trees.size() / gpu::kTreeOrders;
+        std::size_t visited = 0, visitedInWrongOrder = 0;
+        for (int i = 0; i < 400; ++i) {
+            const glm::vec3 from(place(rng), place(rng), place(rng)), dir(direction(rng), direction(rng), direction(rng));
+            const auto reach = [&](glm::vec3 lo, glm::vec3 hi) { // where the ray enters the box; a large number if it does not
+                const glm::vec3 a = (lo - from) / dir, b = (hi - from) / dir, near = glm::min(a, b), far = glm::max(a, b);
+                const float begin = std::max({near.x, near.y, near.z, 0.0f});
+                return begin <= std::min({far.x, far.y, far.z}) ? begin : 1e30f;
+            };
+            float expected = 1e30f;
+            for (const render::Box& box : boxes) expected = std::min(expected, reach(box.lo, box.hi));
+            const uint32_t right = (dir.x > 0 ? 1u : 0u) + (dir.y > 0 ? 2u : 0u) + (dir.z > 0 ? 4u : 0u);
+            for (uint32_t order = 0; order < gpu::kTreeOrders; ++order) {
+                const std::span<const gpu::Node> tree = std::span(trees).subspan(order * nodes, nodes);
+                CHECK(count < 3 || tree[0].instance == gpu::kNone);
+                float found = 1e30f;
+                for (uint32_t n = 0; n < nodes;) {
+                    ++(order == right ? visited : visitedInWrongOrder);
+                    if (reach(tree[n].lo, tree[n].hi) >= found) {
+                        n = tree[n].next;
+                        continue;
+                    }
+                    if (tree[n].instance != gpu::kNone) found = std::min(found, reach(tree[n].lo, tree[n].hi));
+                    ++n;
+                }
+                CHECK(found == expected);
+            }
+        }
+        CHECK(count < 3 || visited * 7 < visitedInWrongOrder); // what is near comes first, so less has to be looked at
+    }
 }
 
 VX_TEST("render.many_groups") { // the tree over them must not lose or swap any

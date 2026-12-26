@@ -129,7 +129,9 @@ struct PhotonTarget {                  // 48 B
     uint  isCone;      uint  _r;                // the light shines on a part of the box only
 };
 
-// The instances' boxes as a tree in depth-first order. `next` is the node after everything below this one.
+// The instances' boxes as a tree in depth-first order. `next` is the node after everything below this one, counted from the first
+// one of the tree. There are kTreeOrders of them, scene.nodeCount nodes each, for rays in different directions (see bvh.h).
+VX_CONST uint kTreeOrders     = 8u;
 struct Node {
     vec3 lo; uint next;
     vec3 hi; uint instance;            // kNone: an inner node

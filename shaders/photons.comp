@@ -104,8 +104,10 @@ bool sendTo(PhotonTarget target, out Photon photon) {
     float back = distance;
     if (i == 0u) {   // from outside of everything
         const vec3 inv = 1.0 / mix(l, vec3(1e-20), lessThan(abs(l), vec3(1e-20)));
-        const vec3 out_ = max((nodes[0].lo - place) * inv, (nodes[0].hi - place) * inv);
-        back = max(min(out_.x, min(out_.y, out_.z)), 0.0) + 1.0;
+        for (uint n = 0u; n < scene.nodeCount; n = nodes[n].next) {   // water has a tree of its own
+            const vec3 end = max((nodes[n].lo - place) * inv, (nodes[n].hi - place) * inv);
+            back = max(n == 0u ? 0.0 : back, min(end.x, min(end.y, end.z)) + 1.0);
+        }
     }
     photon.ray = Ray(place + l * back, -l);
     return true;
