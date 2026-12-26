@@ -10,12 +10,13 @@ layout(set = 1, binding = 2, rgba32f) uniform readonly image2D positionImage;
 layout(set = 1, binding = 3, rgba32ui) uniform readonly uimage2D surfaceImage;
 layout(set = 1, binding = 4, rgba32ui) uniform readonly uimage2D frontImage;
 
-// What the ray meets. `distance` is how far away it starts from the camera, and `weight` is the part that the pixel gets.
-vec3 lightAlong(Ray ray, uint medium, float distance, vec3 weight) {
+// What the ray meets. `distance` is how far away it starts from the camera, `weight` is the part that the pixel gets, and
+// `blur` how rough the mirror is.
+vec3 lightAlong(Ray ray, uint medium, float distance, vec3 weight, float blur) {
     Hit hit;
-    if (!traceScene(ray, frame.camera.maxDistance, medium, hit)) return throughHaze(skyGradient(ray.dir), ray.origin, ray.dir, frame.camera.maxDistance);
+    if (!traceScene(ray, frame.camera.maxDistance, medium, hit)) return throughHaze(skyAt(ray.dir, blur), ray.origin, ray.dir, frame.camera.maxDistance);
     const Surface surface = surfaceOf(seenMaterial(hit, ray.dir, distance + hit.t));
-    const vec3 light = surface.emission + sunAndLights(hit, surface, -ray.dir, weight, kAllShadows) + surface.diffuse * skyGradient(hit.normal) * scene.ambient;
+    const vec3 light = surface.emission + sunAndLights(hit, surface, -ray.dir, weight, kAllShadows) + surface.diffuse * skyLight(hit.normal) * scene.ambient;
     return throughHaze(light, ray.origin, ray.dir, hit.t);
 }
 
@@ -56,7 +57,7 @@ void main() {
             const float cosine = dot(reflected, hit.normal);
             if (cosine > 0.0) {
                 const vec3 weight = share * fresnelSchlick(surface.f0, dot(v, h)) * (BLURRY_REFLECTIONS ? smithG1(cosine, surface.alpha) : 1.0 - surface.alpha);
-                radiance += throughput * weight * lightAlong(Ray(hit.rayOrigin, reflected), hit.medium, hit.t, throughput * weight);
+                radiance += throughput * weight * lightAlong(Ray(hit.rayOrigin, reflected), hit.medium, hit.t, throughput * weight, surface.alpha);
             }
         }
     }

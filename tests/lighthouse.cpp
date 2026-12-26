@@ -294,7 +294,7 @@ void buildLighthouse(World& world) {
     look.planks = textured("Planks", glm::vec3(1.0f), 0.7f, plankImage);
     look.metal = material("Metal", {.albedo = {0.12f, 0.13f, 0.15f}, .roughness = 0.4f, .metallic = 0.6f});
     look.glass = material("Glass", {.albedo = {0.85f, 0.95f, 0.95f}, .roughness = 0.05f, .transmission = 0.92f, .tintDistance = 20.0f, .bending = 1.5f, .castsCaustics = false});
-    look.lamp = material("Lamp", {.albedo = {1.0f, 0.88f, 0.6f}, .roughness = 0.4f, .emission = 6.0f});
+    look.lamp = material("Lamp", {.albedo = {1.0f, 0.88f, 0.6f}, .roughness = 0.4f, .emission = 8.0f});
     look.coat = material("Coat", {.albedo = {0.9f, 0.62f, 0.06f}, .roughness = 0.6f});
     look.skin = material("Skin", {.albedo = {0.8f, 0.55f, 0.42f}, .roughness = 0.7f});
     look.dark = material("Boots", {.albedo = {0.05f, 0.05f, 0.07f}, .roughness = 0.5f});
@@ -305,7 +305,7 @@ void buildLighthouse(World& world) {
         apply(CreateScript{id(n), path});
         return id(n);
     };
-    const Uuid lampScript = script(200, "lamp.lua"), playerScript = script(201, "player.lua"), doorScript = script(202, "door.lua"), liftScript = script(203, "lift.lua"), seaScript = script(204, "sea.lua");
+    const Uuid lampScript = script(200, "lamp.lua"), playerScript = script(201, "player.lua"), doorScript = script(202, "door.lua"), liftScript = script(203, "lift.lua"), seaScript = script(204, "sea.lua"), dayScript = script(205, "day.lua");
 
     // ---- the groups ----------------------------------------------------------------------------
     const auto define = [&](uint64_t n, const char* name, const std::vector<VoxelRun>& runs) {
@@ -327,8 +327,8 @@ void buildLighthouse(World& world) {
     apply(SetComponent{door, Scripts{{{doorScript, {{"who", id(405)}}}}}, door});
     apply(SetComponent{lift, Scripts{{{liftScript, {}}}}, lift});
     apply(SetComponent{lamp, Scripts{{{lampScript, {}}}}, lamp});
-    const SpotLight beam{.color = {1.0f, 0.86f, 0.6f}, .intensity = 60.0f, .range = 1100.0f, .innerAngle = glm::radians(16.0f), .outerAngle = glm::radians(27.0f), .important = true};
-    const glm::quat down = glm::angleAxis(glm::radians(-24.0f), glm::vec3(1, 0, 0));
+    const SpotLight beam{.color = {1.0f, 0.86f, 0.6f}, .intensity = 14.0f, .range = 1100.0f, .innerAngle = glm::radians(6.0f), .outerAngle = glm::radians(9.0f), .important = true};
+    const glm::quat down = glm::angleAxis(glm::radians(-14.0f), glm::vec3(1, 0, 0));
     apply(CreateEntity{id(310), {Name{"Beam"}, Transform{{0, 0, -7.5f}, down}, beam}, lamp});
     apply(CreateEntity{id(311), {Name{"Beam to the other side"}, Transform{{0, 0, 7.5f}, glm::angleAxis(glm::pi<float>(), glm::vec3(0, 1, 0)) * down}, beam}, lamp});
 
@@ -343,10 +343,12 @@ void buildLighthouse(World& world) {
 
     // ---- the scene -------------------------------------------------------------------------------
     setVoxels(world, {}, terrain(look));
-    apply(CreateEntity{id(400), {Name{"Scene settings"}, Environment{{0.08f, 0.13f, 0.3f}, {0.62f, 0.4f, 0.32f}, 0.55f}}});
-    apply(CreateEntity{id(401), {Name{"Camera"}, Transform{{42, 62, 214}, glm::angleAxis(glm::radians(12.0f), glm::vec3(0, 1, 0)) * glm::angleAxis(glm::radians(4.0f), glm::vec3(1, 0, 0))}, Camera{.fovY = 1.0f}, ActiveCamera{},
+    apply(CreateEntity{id(400), {Name{"Scene settings"}, Environment{.skyTop = {0.08f, 0.13f, 0.3f}, .skyBottom = {0.62f, 0.4f, 0.32f}, .ambient = 0.55f, .visibility = 3500.0f,
+                                                                                    .sky = SkyKind::Realistic, .skyBrightness = 2.0f, .timeOfDay = 17.4f},
+                                      Scripts{{{dayScript, {}}}}}});
+    apply(CreateEntity{id(401), {Name{"Camera"}, Transform{{42, 62, 214}, glm::angleAxis(glm::radians(12.0f), glm::vec3(0, 1, 0)) * glm::angleAxis(glm::radians(4.0f), glm::vec3(1, 0, 0))}, Camera{.fovY = 1.0f}, ActiveCamera{}, kNewCameraEffects,
                                       FollowCamera{.target = id(405), .distance = 55.0f, .height = 16.0f}}});
-    apply(CreateEntity{id(402), {Name{"Evening sun"}, Transform{{}, glm::angleAxis(glm::radians(-62.0f), glm::vec3(0, 1, 0)) * glm::angleAxis(glm::radians(-13.0f), glm::vec3(1, 0, 0))}, SunLight{{1.0f, 0.55f, 0.3f}, 1.8f}}});
+    apply(CreateEntity{id(402), {Name{"Sun"}, Transform{{}, glm::angleAxis(glm::radians(-62.0f), glm::vec3(0, 1, 0)) * glm::angleAxis(glm::radians(-13.0f), glm::vec3(1, 0, 0))}, SunLight{{1.0f, 0.95f, 0.88f}, 4.0f}}});
     apply(CreateEntity{id(403), {Name{"Lighthouse"}, at(kTower), GroupRef{tower}}});
     const int beach = 104;
     const int startX = int(9.0f * std::sin(float(beach) / 28.0f));

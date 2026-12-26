@@ -1,5 +1,6 @@
 #include "render/extract.h"
 
+#include "core/sky.h"
 #include "core/systems.h"
 #include "core/voxel_ops.h"
 #include "core/world.h"
@@ -31,6 +32,8 @@ void extractCamera(const entt::registry& registry, const ViewOptions& options, S
                        .forward = -glm::normalize(glm::vec3(m[2])),
                        .fovY = camera.fovY,
                        .maxDistance = camera.maxDistance};
+        const CameraEffects* const effects = registry.try_get<CameraEffects>(entity);
+        if (effects && options.cameraEffects) view.effects = *effects;
     }
     if (options.camera) {
         const glm::mat3 axes = glm::mat3_cast(options.camera->rotation);
@@ -59,11 +62,28 @@ void extractEnvironment(const World& world, gpu::Scene& scene) {
         scene.fogHeight = environment.fogHeight;
     }
     scene.sunDirection = {0.0f, -1.0f, 0.0f};
+    scene.skyLight = 0.0f;
     if (const Entity sun = renderedSun(world); sun != entt::null) {
         scene.sunDirection = -glm::normalize(glm::vec3(worldMatrix(registry, sun)[2]));
         scene.sunColor = registry.get<SunLight>(sun).color;
         scene.sunIntensity = registry.get<SunLight>(sun).intensity;
         scene.sunSize = registry.get<SunLight>(sun).size * 0.5f;
+    }
+    for (const auto [entity, environment] : registry.view<const Environment>(entt::exclude<Hidden>).each()) {
+        scene.skyKind = static_cast<uint32_t>(environment.sky);
+        scene.skyBrightness = environment.skyBrightness;
+        scene.skyTurn = environment.skyRotation;
+        scene.night = 1.0f;
+        if (environment.sky != SkyKind::Realistic) continue;
+        const SkySun sun = sunOf(environment);
+        scene.dust = dustOf(environment.air);
+        scene.night = nightOf(sun);
+        scene.towardsSun = sun.towards;
+        scene.skyLight = scene.sunIntensity;
+        // The sun of the scene gives the light, and the time of day the rest.
+        scene.sunDirection = -sun.towards;
+        scene.sunColor = sun.color;
+        if (sun.color == glm::vec3(0.0f)) scene.sunIntensity = 0.0f;
     }
 }
 
@@ -104,12 +124,16 @@ void extractLights(const entt::registry& registry, SceneView& view) {
 
 void extractMaterials(const World& world, SceneView& view) {
     view.materialsRevision = world.materialsRevision();
+    Uuid sky;
+    for (const auto [entity, environment] : world.registry().view<const Environment>(entt::exclude<Hidden>).each())
+        if (environment.sky != SkyKind::Simple) sky = environment.skyImage;
     std::unordered_map<Uuid, uint32_t> images; // one more than the index
     world.assets().images.forEach([&](AssetHandle<ImageAsset> handle, const AssetInfo& info, const ImageAsset& image) {
         if (!image.file) return; // without it the material is plain
         if (view.images.size() <= handle.index) view.images.resize(std::size_t(handle.index) + 1);
         view.images[handle.index] = image.file; // indices stay below kMaxImages, see AssetTable
         images.emplace(info.id, handle.index + 1);
+        if (info.id == sky) view.scene.skyImage = handle.index + 1;
     });
     world.assets().materials.forEach([&](AssetHandle<MaterialAsset>, const AssetInfo& info, const MaterialAsset& m) {
         if (view.materials.size() <= info.number) view.materials.resize(std::size_t(info.number) + 1);

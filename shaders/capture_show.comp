@@ -4,8 +4,11 @@
 #include "include/image_pass.glsl"
 #include "include/tonemap.glsl"
 
+layout(constant_id = 6) const bool GLOW = false;
+
 layout(set = 1, binding = 0, rgba32f) uniform readonly image2D sumImage;
 layout(set = 1, binding = 1, rgba8) uniform writeonly image2D outputImage;
+layout(set = 1, binding = 2) uniform sampler2D glowImage;
 
 void main() {
     const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
@@ -21,7 +24,9 @@ void main() {
             for (int x = 0; x < n; ++x) {
                 const vec2 place = lo + ((vec2(x, y) + 0.5) / float(n) - 0.5) * scale;
                 const vec4 sum = imageLoad(sumImage, clamp(ivec2(floor(place)), ivec2(0), ivec2(size) - 1));
-                color += toneMap(sum.rgb / max(sum.a, 1.0) * frame.exposure);
+                vec3 light = sum.rgb / max(sum.a, 1.0);
+                if (GLOW) light = mix(light, textureLod(glowImage, place / size, 0.0).rgb, frame.glow);
+                color += toneMap(light * frame.exposure);
             }
         color = srgbEncode(color / float(n * n));
     }

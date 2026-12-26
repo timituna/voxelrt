@@ -83,14 +83,26 @@ struct PointLight {
     Falloff falloff = Falloff::ByRange;
     bool operator==(const PointLight&) const = default;
 };
+enum class SkyKind : uint32_t { Simple, Image, Realistic };
+inline constexpr const char* kSkyKindNames[]{"simple", "image", "realistic"};
 struct Environment { // at most one entity ("Scene settings"), enforced by World::apply
-    glm::vec3 skyTop{0.0f}, skyBottom{0.0f};
+    glm::vec3 skyTop{0.0f}, skyBottom{0.0f}; // of the simple sky
     float ambient = 0.2f;
     float visibility = 0.0f; // how far one can see through the haze, in voxels. 0: there is none
     glm::vec3 hazeColor{0.85f, 0.9f, 1.0f};
     float glare = 0.5f;      // how much more of the light goes on ahead than to the side: the haze is brighter towards a light
     float fogStrength = 0.0f; // near the ground, from 0 to 1
     float fogHeight = 10.0f; // up to there, in the world
+    SkyKind sky = SkyKind::Simple;
+    // All around the scene, or at night if the sky is realistic. Null: a sky with stars that comes with the program.
+    Uuid skyImage;
+    float skyBrightness = 1.0f;
+    float skyRotation = 0.0f; // around the vertical axis
+    // Of the realistic sky, see sky.h:
+    float timeOfDay = 12.0f;  // in hours
+    float sunHeight = 0.87f;  // above the horizon at noon
+    float north = 0.0f;       // seen from above, clockwise from -Z
+    float air = 0.2f;         // 0: clear. 1: full of dust
     bool operator==(const Environment&) const = default;
 };
 
@@ -167,9 +179,24 @@ struct ParticleEmitter { // makes small coloured cubes during play: smoke, spark
     bool operator==(const ParticleEmitter&) const = default;
 };
 
+struct CameraEffects { // on cameras: what an eye or a lens adds to the picture
+    // The picture is this many times brighter. If it is automatic, after everything else.
+    float exposure = 1.0f;
+    bool automaticExposure = false;
+    float exposureSpeed = 1.0f;
+    float lowestExposure = 0.25f, highestExposure = 4.0f; // of the automatic one, so that a night stays dark
+    float glow = 0.0f;      // how much light spreads around what is bright, 0 to 1
+    float glowSize = 0.6f;  // how far, 0 to 1
+    float blur = 0.0f;      // of what is nearer or farther than the focus, 0 to 1
+    float focusDistance = 0.0f; // in voxels. 0: what is in the middle of the picture is sharp
+    bool operator==(const CameraEffects&) const = default;
+};
+// What a new camera gets. Those of old projects have no such component, and look as they always did.
+inline constexpr CameraEffects kNewCameraEffects{.automaticExposure = true, .glow = 0.25f};
+
 // The component types that are saved, undoable and shown in the inspector.
 using AnyComponent = std::variant<Name, Transform, Disabled, GroupRef, Camera, ActiveCamera, SunLight, PointLight, Environment,
-                                  SpotLight, Scripts, Collision, Character, FollowCamera, Water, ParticleEmitter>;
+                                  SpotLight, Scripts, Collision, Character, FollowCamera, Water, ParticleEmitter, CameraEffects>;
 
 inline constexpr std::size_t kComponentTypeCount = std::variant_size_v<AnyComponent>;
 
@@ -204,7 +231,7 @@ constexpr bool isOnlyForGroups(std::size_t type) { return type == componentIndex
 // Whether it makes sense to give this component to something that has, or does not have, the others.
 constexpr bool isUseful(std::size_t type, bool isGroup, bool isCamera) {
     if (type == componentIndex<Water>()) return !isGroup && !isCamera;
-    return (isGroup || !isOnlyForGroups(type)) && (isCamera || type != componentIndex<FollowCamera>());
+    return (isGroup || !isOnlyForGroups(type)) && (isCamera || (type != componentIndex<FollowCamera>() && type != componentIndex<CameraEffects>()));
 }
 
 struct NotForCamera {}; // a tag of a play copy: rays from the camera pass through it, but it casts a shadow

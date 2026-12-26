@@ -595,7 +595,7 @@ ApplyResult World::applyOne(const DestroyImage& c) {
     const AssetHandle<ImageAsset> handle = assets_.images.find(c.id);
     const AssetInfo* info = assets_.images.info(handle);
     if (!info) return fail("DestroyImage: the image does not exist");
-    if (isImageUsed(*this, c.id)) return fail("DestroyImage: materials still have the image");
+    if (isImageUsed(*this, c.id)) return fail("DestroyImage: a material or the sky still has the image");
     CreateImage inverse{c.id, info->name, *assets_.images.get(handle)};
     assets_.images.destroy(handle);
     materialsRevision_ = ++revision_;
@@ -746,6 +746,7 @@ bool isImageUsed(const World& world, Uuid image) {
     world.assets().materials.forEach([&](AssetHandle<MaterialAsset>, const AssetInfo&, const MaterialAsset& material) {
         isUsed |= std::find(material.images.begin(), material.images.end(), image) != material.images.end();
     });
+    for (const auto [entity, environment] : world.registry().view<const Environment>().each()) isUsed |= environment.skyImage == image;
     return isUsed;
 }
 

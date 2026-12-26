@@ -22,11 +22,12 @@ std::vector<std::byte> encodePng(const ImageRgba8& image);
 void writeCapturedPng(const std::filesystem::path& path, uint32_t width, uint32_t height, std::span<const uint32_t> rgba);
 void writeCapturedHdr(const std::filesystem::path& path, uint32_t width, uint32_t height, std::span<const uint32_t> rgbe);
 
-// ---- images of materials (design v3 6): PNG or JPEG ---------------------------------------------
+// ---- images of materials (design v3 6): PNG, JPEG or HDR ---------------------------------------------
 // Looks at the beginning of the file only. Throws std::runtime_error with the reason if it cannot be used.
 ImageAsset imageFrom(std::vector<std::byte> file);
 ImageRgba8 decodeImage(std::span<const std::byte> file); // throws std::runtime_error
-const char* imageExtension(std::span<const std::byte> file); // ".png" or ".jpg"
+const char* imageExtension(std::span<const std::byte> file); // ".png", ".jpg" or ".hdr"
+bool isHdr(std::span<const std::byte> file);
 
 struct ImageDifference {
     double meanAbsolute = 0.0;    // over all colour channels, in 8-bit steps

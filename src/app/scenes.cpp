@@ -527,7 +527,7 @@ void buildNewProject(World& world, float voxelSize) {
     scene.addMaterial(kGlass);
     scene.looseVoxels(buildGround({128, 8, 128}, kGrass, kDirt));
     scene.add("Scene settings", {Environment{{0.20f, 0.42f, 0.85f}, {0.75f, 0.78f, 0.80f}, 0.9f}});
-    scene.add("Camera", {lookingAt({88.0f, 72.0f, 138.0f}, {0.0f, 4.0f, 0.0f}), Camera{}, ActiveCamera{}});
+    scene.add("Camera", {lookingAt({88.0f, 72.0f, 138.0f}, {0.0f, 4.0f, 0.0f}), Camera{}, ActiveCamera{}, kNewCameraEffects});
     scene.add("Sun", {lookingAt({120.0f, 170.0f, 80.0f}, {0.0f, 0.0f, 0.0f}), SunLight{{1.0f, 0.95f, 0.88f}, 4.0f}});
 }
 

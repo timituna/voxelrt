@@ -1,0 +1,114 @@
+// Prepares the sky, whenever it has changed: tables for the realistic one, and for all kinds, what of its light arrives from
+// each side (design v4 9.2). step_.pass says which part; each one needs the ones before it.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_nonuniform_qualifier : require
+#define SKY_IS_WRITTEN
+#include "include/common.glsl"
+#include "include/sky.glsl"
+#include "include/atmosphere.glsl"
+
+layout(local_size_x = kLocalSize, local_size_y = kLocalSize) in;
+
+const uint kLost = 0u, kSpread = 1u, kRows = 2u, kSides = 3u;   // as in Renderer::recordSky
+
+vec3 onSphere(uint i, uint count) {   // evenly spread
+    const float z = 1.0 - (2.0 * float(i) + 1.0) / float(count), phi = 2.399963 * float(i);
+    return vec3(sqrt(max(1.0 - z * z, 0.0)) * vec2(cos(phi), sin(phi)), z).xzy;
+}
+
+vec3 lost(uvec2 at) {
+    float radius, up;
+    fromPlaceInTable(vec2(at) / vec2(kLostSize - 1u), radius, up);
+    bool isGround;
+    const float distance = throughAir(radius, max(up, -1.0), isGround);
+    const float whole = isGround ? -radius * up + sqrt(max(radius * radius * (up * up - 1.0) + kTopRadius * kTopRadius, 0.0)) : distance;
+    vec3 sum = vec3(0.0);
+    const uint steps = 48u;
+    for (uint i = 0u; i < steps; ++i) {
+        const float t = (float(i) + 0.5) / float(steps) * whole;
+        sum += airAt(sqrt(radius * radius + t * t + 2.0 * radius * t * up)).loses;
+    }
+    return exp(-sum * whole / float(steps));
+}
+
+// Along one ray: what the sun of strength 1 sends towards its beginning. `again`: what a light of strength 1 from all around does.
+vec3 alongRay(float radius, vec3 dir, vec3 sun, uint steps, bool isEven, bool withSpread, out vec3 again) {
+    bool isGround;
+    const float whole = throughAir(radius, dir.y, isGround), cosine = dot(dir, sun);
+    const float ofAir = isEven ? 0.25 / PI : airPhase(cosine), ofDust = isEven ? 0.25 / PI : dustPhase(cosine);
+    vec3 light = vec3(0.0), left = vec3(1.0);
+    again = vec3(0.0);
+    float before = 0.0;
+    for (uint i = 0u; i < steps; ++i) {
+        const float part = float(i + 1u) / float(steps), end = whole * part * part, t = mix(before, end, 0.4), length_ = end - before;
+        before = end;
+        const vec3 place = vec3(0.0, radius, 0.0) + dir * t;
+        const float r = length(place), sunUp = dot(place, sun) / r;
+        const Air air = airAt(r);
+        const vec3 scatters = air.scattersAir + air.scattersDust, through = exp(-air.loses * length_), lasts = (1.0 - through) / max(air.loses, vec3(1e-9));
+        vec3 source = arrivesFrom(r, sunUp) * (air.scattersAir * ofAir + air.scattersDust * ofDust);
+        if (withSpread) source += spreadAt(r, sunUp) * scatters;
+        light += left * source * lasts;
+        again += left * scatters * lasts;
+        left *= through;
+    }
+    if (isGround) {
+        const vec3 place = normalize(vec3(0.0, radius, 0.0) + dir * whole);
+        const float sunUp = dot(place, sun);
+        light += left * kGround / PI * (arrivesFrom(kPlanetRadius, sunUp) * max(sunUp, 0.0) + (withSpread ? spreadAt(kPlanetRadius, sunUp) * PI : vec3(0.0)));
+    }
+    return light;
+}
+
+vec3 spread(uvec2 at) {
+    const vec2 part = vec2(at) / vec2(kSpreadSize - 1u);
+    const float up = part.x * 2.0 - 1.0, radius = kPlanetRadius + clamp(part.y * kAirTop, 0.01, kAirTop - 0.01);
+    const vec3 sun = vec3(sqrt(max(1.0 - up * up, 0.0)), up, 0.0);
+    vec3 second = vec3(0.0), share = vec3(0.0);
+    const uint count = 64u;
+    for (uint i = 0u; i < count; ++i) {
+        vec3 again;
+        second += alongRay(radius, onSphere(i, count), sun, 20u, true, false, again);
+        share += again;
+    }
+    // And again and again, each time the same share of it.
+    return second / float(count) / (1.0 - share / float(count));
+}
+
+vec3 row(uvec2 at) {
+    const vec2 part = vec2(at) / vec2(kSkySize - 1u);
+    const float around = part.x * PI, down = 2.0 * part.y - 1.0, height = -sign(down) * down * down * 0.5 * PI;
+    const float up = scene.towardsSun.y;
+    const vec3 sun = vec3(sqrt(max(1.0 - up * up, 0.0)), up, 0.0), dir = vec3(cos(height) * cos(around), sin(height), cos(height) * sin(around));
+    vec3 again;
+    vec3 light = alongRay(kPlanetRadius + kCameraHeight, dir, sun, 40u, false, true, again);
+    if (height < 0.0) {   // worlds end long before the horizon, so there the sky goes on for a little instead of the ground
+        const vec3 level = normalize(vec3(cos(around), 0.001, sin(around)));
+        light = mix(alongRay(kPlanetRadius + kCameraHeight, level, sun, 40u, false, true, again), light, smoothstep(0.0, 0.35, -height));
+    }
+    return PI * light;   // because lights here are that much stronger than their number says
+}
+
+vec3 side(uint i) {
+    vec3 normal = vec3(0.0), sum = vec3(0.0);
+    normal[i / 2u] = (i & 1u) == 0u ? 1.0 : -1.0;
+    float weights = 0.0;
+    for (uint n = 0u; n < 1024u; ++n) {
+        const vec3 dir = onSphere(n, 1024u);
+        const float weight = dot(dir, normal);
+        if (weight <= 0.0) continue;
+        sum += weight * skyAt(dir, 0.1);
+        weights += weight;
+    }
+    return sum / weights;
+}
+
+void main() {
+    const uvec2 at = gl_GlobalInvocationID.xy;
+    if (step_.pass == kLost && all(lessThan(at, kLostSize))) skyLost[at.y * kLostSize.x + at.x] = vec4(lost(at), 0.0);
+    if (step_.pass == kSpread && all(lessThan(at, kSpreadSize))) skySpread[at.y * kSpreadSize.x + at.x] = vec4(spread(at), 0.0);
+    if (step_.pass == kRows && all(lessThan(at, kSkySize))) skyRow[at.y * kSkySize.x + at.x] = vec4(row(at), 0.0);
+    if (step_.pass == kSides && at.y == 0u && at.x < 6u) skySide[at.x] = vec4(side(at.x), 0.0);
+}

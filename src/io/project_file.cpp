@@ -114,7 +114,6 @@ public:
         readSettings(project);
         readImages(project);
         readMaterials(true);
-        removeUnusedImages();
         readScripts(project);
         readInput();
 
@@ -129,6 +128,7 @@ public:
         for (const Uuid id : listed) createGroup(id);
 
         readScene(scenePath(project));
+        removeUnusedImages();
         readUnlistedGroups();
         keepLostGroups();
     }
@@ -143,14 +143,14 @@ private:
             else lost("An image without a valid id was skipped.");
         }
     }
-    // Only images that a material has are in the list. If one is not, that material is gone, and may come back.
+    // Only images that something uses are in the list. If nothing does, a material is gone, and may come back.
     void removeUnusedImages() {
         std::vector<std::pair<Uuid, std::string>> all;
         world_.assets().images.forEach([&](AssetHandle<ImageAsset>, const AssetInfo& info, const ImageAsset&) { all.emplace_back(info.id, info.name); });
         for (const auto& [id, name] : all) {
-            if (!apply(DestroyImage{id})) continue; // refused if a material has it
-            warn(std::format("No material has the image \"{}\" any more. Its file stays where it is: {}.", name, imageFile(id, "")));
-            for (const char* extension : {".png", ".jpg"}) out_.saved.states.erase(imageFile(id, extension));
+            if (!apply(DestroyImage{id})) continue; // refused if something uses it
+            warn(std::format("Nothing uses the image \"{}\" any more. Its file stays where it is: {}.", name, imageFile(id, "")));
+            for (const char* extension : {".png", ".jpg", ".hdr"}) out_.saved.states.erase(imageFile(id, extension));
         }
     }
     void readScripts(const Json& project) {

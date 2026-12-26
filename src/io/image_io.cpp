@@ -2,6 +2,8 @@
 
 #include "io/files.h"
 
+#include <glm/gtc/packing.hpp>
+
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
@@ -20,6 +22,7 @@
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
 #define STBI_ONLY_JPEG
+#define STBI_ONLY_HDR
 #define STBI_NO_STDIO
 #include <stb_image.h>
 #define STB_IMAGE_WRITE_STATIC
@@ -75,8 +78,21 @@ std::vector<std::byte> encodePng(const ImageRgba8& image) {
     return bytes;
 }
 
+bool isHdr(std::span<const std::byte> file) {
+    return stbi_is_hdr_from_memory(reinterpret_cast<const stbi_uc*>(file.data()), static_cast<int>(file.size())) != 0;
+}
+
 ImageRgba8 decodeImage(std::span<const std::byte> file) {
     int width = 0, height = 0, channels = 0;
+    if (isHdr(file)) {
+        const std::unique_ptr<float, decltype(&stbi_image_free)> data(
+            stbi_loadf_from_memory(reinterpret_cast<const stbi_uc*>(file.data()), static_cast<int>(file.size()), &width, &height, &channels, 4), &stbi_image_free);
+        if (!data) throw std::runtime_error(std::format("the image is damaged ({})", stbi_failure_reason()));
+        ImageRgba8 image{static_cast<uint32_t>(width), static_cast<uint32_t>(height), {}};
+        image.bright.resize(std::size_t(image.width) * image.height * 4);
+        std::transform(data.get(), data.get() + image.bright.size(), image.bright.begin(), [](float v) { return glm::packHalf1x16(std::clamp(v, 0.0f, 65504.0f)); });
+        return image;
+    }
     const std::unique_ptr<stbi_uc, decltype(&stbi_image_free)> data(
         stbi_load_from_memory(reinterpret_cast<const stbi_uc*>(file.data()), static_cast<int>(file.size()), &width, &height, &channels, 4), &stbi_image_free);
     if (!data) throw std::runtime_error(std::format("the image is damaged ({})", stbi_failure_reason()));
@@ -95,15 +111,15 @@ ImageRgba8 readPng(const std::filesystem::path& path) {
 }
 
 const char* imageExtension(std::span<const std::byte> file) {
-    return !file.empty() && file.front() == std::byte{0x89} ? ".png" : ".jpg";
+    return isHdr(file) ? ".hdr" : !file.empty() && file.front() == std::byte{0x89} ? ".png" : ".jpg";
 }
 
 ImageAsset imageFrom(std::vector<std::byte> file) {
     int width = 0, height = 0, channels = 0;
     if (file.size() > (std::size_t(1) << 30) || stbi_info_from_memory(reinterpret_cast<const stbi_uc*>(file.data()), static_cast<int>(file.size()), &width, &height, &channels) == 0)
-        throw std::runtime_error("it is not a PNG or JPEG image");
+        throw std::runtime_error("it is not a PNG, JPEG or HDR image");
     const int most = static_cast<int>(kMaxImageSize);
-    if (width < 1 || height < 1 || width > most || height > most)
+    if (width < 1 || height < 1 || height > most || (width > most && width != 2 * height))
         throw std::runtime_error(std::format("it has {} x {} pixels, and at most {} x {} are possible", width, height, most, most));
     return {std::make_shared<const std::vector<std::byte>>(std::move(file)), glm::uvec2(width, height)};
 }

@@ -66,6 +66,8 @@ struct Renderer::Capture {
     bool isReady = false;
     VkExtent2D tile;       // of the images
     Images images;
+    Glow glow;
+    bool hasGlow = false; // there is something in it
     RenderImage sum;
     CameraView camera;
     bool hasCamera = false;
@@ -89,6 +91,7 @@ struct Renderer::Capture {
         done = 0;
         at = {0, 0};
         perPass = 1;
+        hasGlow = false;
     }
     // The next piece. It is on its way when this returns.
     std::pair<glm::uvec2, glm::uvec2> nextPiece() {

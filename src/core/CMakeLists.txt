@@ -5,6 +5,7 @@ add_library(vx_core STATIC
     log.cpp
     raycast.cpp
     settings_info.cpp
+    sky.cpp
     systems.cpp
     undo.cpp
     uuid.cpp

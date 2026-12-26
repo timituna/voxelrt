@@ -102,6 +102,7 @@ constexpr Binding kBindings[]{
     {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, // 17 all lights except the main ones
     {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, // 18 some of these lights for each region
     {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, // 19 maps of caustics
+    {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER}, // 20 the sky, see sky.glsl
 };
 
 template <class T> bool sameBytes(const T& a, const T& b) {
@@ -129,6 +130,8 @@ GpuScene::GpuScene(gpu::Context& context, ImageDecoder decodeImage)
     mirror(entries_, "light entries", 16);
     entries_.contents.clear();
     caustics_ = gpu::Buffer(context_, {.size = 1024, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, .memory = gpu::Memory::Device, .name = "caustics"});
+    constexpr uint32_t kSkyPlaces = 6 + gpu::kLostSize.x * gpu::kLostSize.y + gpu::kSpreadSize.x * gpu::kSpreadSize.y + gpu::kSkySize.x * gpu::kSkySize.y;
+    sky_ = gpu::Buffer(context_, {.size = kSkyPlaces * sizeof(glm::vec4), .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, .memory = gpu::Memory::Device, .name = "sky"});
     lightGrid_ = gpu::Buffer(context_, {.size = VkDeviceSize(gpu::kGridSize.x) * gpu::kGridSize.y * gpu::kGridSize.z * gpu::kGridLights * sizeof(glm::uvec2), .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, .memory = gpu::Memory::Device, .name = "light grid"});
     mirror(tables_, "chunk tables", 1024);
     blueNoise_.name = "blue noise";
@@ -211,7 +214,7 @@ void GpuScene::writeDescriptors() {
     images.push_back({smooth_.get(), VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED});
     std::vector<VkDescriptorBufferInfo> buffers{{frames_.handle(), 0, sizeof(gpu::Frame)}};
     for (const gpu::Buffer* buffer : {&scene_.buffer, &cells_, &bricks_, &blueNoise_.buffer, &lights_.buffer, &instances_.buffer, &materials_.buffer,
-                                      &pickBuffer_, &tables_.buffer, &nodes_.buffer, &water_, &particles_.buffer, &glowBricks_.buffer, &entries_.buffer, &lightGrid_, &caustics_})
+                                      &pickBuffer_, &tables_.buffer, &nodes_.buffer, &water_, &particles_.buffer, &glowBricks_.buffer, &entries_.buffer, &lightGrid_, &caustics_, &sky_})
         buffers.push_back({buffer->handle(), 0, VK_WHOLE_SIZE});
 
     std::vector<VkWriteDescriptorSet> writes;
@@ -508,11 +511,13 @@ void GpuScene::updateTextures(const SceneView& view) {
         for (std::size_t i = 0; i < decoded.size(); ++i) {
             try {
                 const ImageRgba8 pixels = decoded[i].get();
-                textures_[changed[first + i]].image = gpu::makeTexture(context_, {pixels.width, pixels.height}, std::as_bytes(std::span(pixels.pixels)), "material image");
+                textures_[changed[first + i]].image = pixels.bright.empty()
+                                                         ? gpu::makeTexture(context_, {pixels.width, pixels.height}, std::as_bytes(std::span(pixels.pixels)), "image")
+                                                         : gpu::makeTexture(context_, {pixels.width, pixels.height}, std::as_bytes(std::span(pixels.bright)), "bright image", VK_FORMAT_R16G16B16A16_SFLOAT);
             } catch (const gpu::Error& error) { // most likely out of memory
-                log::warn("an image of a material is not shown: {}", error.what());
+                log::warn("an image is not shown: {}", error.what());
             } catch (const std::runtime_error& error) {
-                log::warn("an image of a material is not shown: {}", error.what());
+                log::warn("an image is not shown: {}", error.what());
                 textures_[changed[first + i]].isDamaged = true;
             }
         }

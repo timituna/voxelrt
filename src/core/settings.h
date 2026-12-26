@@ -91,6 +91,11 @@ struct RenderSettings {
     HazeGrid hazeGrid = HazeGrid::Coarse; // how well things throw shadows in them
     uint32_t hazeFrames = 8; // until every part of the grid has been looked at again
 
+    // What the camera of the scene has, see CameraEffects:
+    bool automaticExposure = true;
+    float fixedExposure = 1.0f; // instead of it
+    bool glow = true;
+
     bool colourImages = true;
 
     uint32_t maxSteps = 512; // DDA step limit per ray
@@ -209,6 +214,9 @@ template <class V> void visit(RenderSettings& s, V& v) {
     v("beams", s.beams);
     v("hazeGrid", s.hazeGrid, Choices{kHazeGridNames});
     v("hazeFrames", s.hazeFrames, OneOf{kHazeFrames});
+    v("automaticExposure", s.automaticExposure);
+    v("fixedExposure", s.fixedExposure, Range{0.05f, 20.0f});
+    v("glow", s.glow);
     v("colourImages", s.colourImages);
     v("maxSteps", s.maxSteps, Range{16.0f, 4096.0f});
     v("lightCutoff", s.lightCutoff, Choices{kLightCutoffNames});

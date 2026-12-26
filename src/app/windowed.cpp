@@ -465,9 +465,11 @@ private:
 #if VX_HAS_EDITOR
             if (!game_ && !capture_.isRunning()) {
                 const editor::ViewAdditions additions = editor_.additions(session_->world());
-                options = {additions.openGroup, additions.selection, additions.selectionOrigin, {}};
+                options = {additions.openGroup, additions.selection, additions.selectionOrigin, {}, additions.cameraEffects};
             }
 #endif
+            const auto now = std::chrono::steady_clock::now();
+            options.seconds = isScripted() ? Game::kStep : std::chrono::duration<float>(now - std::exchange(lastView_, now)).count();
             if (game_) options.particles = game_->particles();
             view = render::extract(shownWorld(), options);
             view->spreadUploads = game_ != nullptr;
@@ -647,7 +649,7 @@ private:
                 dialogAnswer_ = [this](const std::string& path) { if (session_) editor_.onVoxFileChosen(path); };
             break;
         case editor::Request::BrowseForImage:
-            if (fileDialog_.chooseFile(window_.handle(), "Images", "png;jpg;jpeg"))
+            if (fileDialog_.chooseFile(window_.handle(), "Images", "png;jpg;jpeg;hdr"))
                 dialogAnswer_ = [this](const std::string& path) { if (session_) editor_.onImageChosen(path); };
             break;
         case editor::Request::BrowseForPreset:
@@ -686,7 +688,7 @@ private:
         std::string error;
         try {
             World& world = session_->world();
-            error = session_->history().perform(world, {"Add " + name, io::importImage(choice.path, world, choice.material, choice.side), 0, true});
+            error = session_->history().perform(world, {"Add " + name, choice.material.isNull() ? io::importSkyImage(choice.path, world) : io::importImage(choice.path, world, choice.material, choice.side), 0, true});
         } catch (const std::exception& failure) {
             error = failure.what();
         }
@@ -840,7 +842,7 @@ private:
     InputGate gate_; // between the user and the game
     PlayState playState_ = PlayState::Edit;
     bool stepsOnce_ = false;
-    std::chrono::steady_clock::time_point lastFrame_{};
+    std::chrono::steady_clock::time_point lastFrame_{}, lastView_{};
     std::deque<ConsoleLine> lastConsole_; // of the last game
     uint64_t lastLines_ = 0, linesBefore_ = 0;
     std::unique_ptr<render::Renderer> renderer_; // exists exactly while a session does

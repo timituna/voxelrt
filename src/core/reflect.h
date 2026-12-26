@@ -113,7 +113,19 @@ template <class V> void visit(ParticleEmitter& c, V& v) {
     v("endColor", c.endColor, Color{});
     v("contact", c.contact, Choices{kParticleContactNames});
 }
+template <class V> void visit(CameraEffects& c, V& v) {
+    v("exposure", c.exposure, Range{0.01f, 100.0f});
+    v("automaticExposure", c.automaticExposure);
+    v("exposureSpeed", c.exposureSpeed, Range{0.1f, 10.0f});
+    v("lowestExposure", c.lowestExposure, Range{0.01f, 100.0f});
+    v("highestExposure", c.highestExposure, Range{0.01f, 100.0f});
+    v("glow", c.glow, Range{0.0f, 1.0f});
+    v("glowSize", c.glowSize, Range{0.0f, 1.0f});
+    v("blur", c.blur, Range{0.0f, 1.0f});
+    v("focusDistance", c.focusDistance, Range{0.0f, 10000.0f});
+}
 template <class V> void visit(Environment& c, V& v) {
+    v("sky", c.sky, Choices{kSkyKindNames});
     v("skyTop", c.skyTop, Color{});
     v("skyBottom", c.skyBottom, Color{});
     v("ambient", c.ambient, Range{0.0f, 10.0f});
@@ -122,6 +134,13 @@ template <class V> void visit(Environment& c, V& v) {
     v("glare", c.glare, Range{0.0f, 1.0f});
     v("fogStrength", c.fogStrength, Range{0.0f, 1.0f});
     v("fogHeight", c.fogHeight, Range{-10000.0f, 10000.0f});
+    v("skyImage", c.skyImage, ImageRef{});
+    v("skyBrightness", c.skyBrightness, Range{0.0f, 100.0f});
+    v("skyRotation", c.skyRotation, Angle{-3.141593f, 3.141593f});
+    v("timeOfDay", c.timeOfDay, Range{0.0f, 24.0f});
+    v("sunHeight", c.sunHeight, Angle{0.0f, 1.570797f});
+    v("north", c.north, Angle{-3.141593f, 3.141593f});
+    v("air", c.air, Range{0.0f, 1.0f});
 }
 
 // Not a component, but edited, saved and validated in the same way.
@@ -165,6 +184,7 @@ template <> constexpr std::string_view componentName<Character>() { return "Char
 template <> constexpr std::string_view componentName<FollowCamera>() { return "FollowCamera"; }
 template <> constexpr std::string_view componentName<Water>() { return "Water"; }
 template <> constexpr std::string_view componentName<ParticleEmitter>() { return "ParticleEmitter"; }
+template <> constexpr std::string_view componentName<CameraEffects>() { return "CameraEffects"; }
 
 // Name of the component type with the given AnyComponent index.
 constexpr std::string_view componentName(std::size_t typeIndex) {

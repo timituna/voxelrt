@@ -12,7 +12,7 @@ const uint kNoShadows = 0u, kOneShadow = 1u, kAllShadows = 2u;
 
 // Light on a surface. `weight` is the part of the result that the pixel gets.
 vec3 sunAndLights(Hit hit, Surface surface, vec3 v, vec3 weight, uint shadows) {
-    const float darkest = TRANSPARENCY ? frame.unseen / max(largest(weight), 1e-20) : 0.0;
+    const float darkest = TRANSPARENCY ? frame.unseen / max(largest(weight) * frame.exposure, 1e-20) : 0.0;
     if (frame.shadows == kShadowsOff) shadows = kNoShadows;
     const float choice = shadows == kOneShadow ? nextSample2D().x : 0.0;
     vec3 radiance = vec3(0.0), chosen = vec3(0.0), direction = vec3(0.0);
@@ -69,8 +69,8 @@ float reflectedShare(Surface surface) {
 vec3 ambientLight(Hit hit, Surface surface, vec3 v, bool hasRay) {
     const vec3 fresnel = fresnelSchlick(surface.f0, max(dot(hit.normal, v), 0.0));
     const float share = hasRay ? reflectedShare(surface) : 0.0;
-    return (surface.diffuse * skyGradient(hit.normal) +
-            fresnel * (1.0 - surface.alpha) * (1.0 - share) * skyGradient(reflect(-v, hit.normal))) * scene.ambient;
+    return (surface.diffuse * skyLight(hit.normal) +
+            fresnel * (1.0 - surface.alpha) * (1.0 - share) * skyLight(reflect(-v, hit.normal))) * scene.ambient;
 }
 
 #endif

@@ -79,7 +79,7 @@ private:
 };
 
 // An image for shaders to sample, with all of its smaller versions. Waits for the GPU.
-Image makeTexture(Context& context, VkExtent2D extent, std::span<const std::byte> rgba8, const char* name); // colours in sRGB
+Image makeTexture(Context& context, VkExtent2D extent, std::span<const std::byte> pixels, const char* name, VkFormat format = VK_FORMAT_R8G8B8A8_SRGB);
 
 // Copies a whole 2D image to the CPU, tightly packed. Waits for the GPU.
 std::vector<std::byte> readImage(Context& context, const Image& image, uint32_t bytesPerPixel);

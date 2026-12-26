@@ -110,15 +110,15 @@ Image::~Image() {
     if (handle_) vmaDestroyImage(allocator_, handle_, allocation_);
 }
 
-Image makeTexture(Context& context, VkExtent2D extent, std::span<const std::byte> rgba8, const char* name) {
+Image makeTexture(Context& context, VkExtent2D extent, std::span<const std::byte> pixels, const char* name, VkFormat format) {
     const uint32_t levels = static_cast<uint32_t>(std::bit_width(std::max(extent.width, extent.height)));
     Image image(context, {.extent = {extent.width, extent.height, 1},
-                          .format = VK_FORMAT_R8G8B8A8_SRGB,
+                          .format = format,
                           .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                           .mipLevels = levels,
                           .name = name});
-    const Buffer staging(context, {.size = rgba8.size(), .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT, .memory = Memory::Upload, .name = "texture upload"});
-    std::memcpy(staging.mapped(), rgba8.data(), rgba8.size());
+    const Buffer staging(context, {.size = pixels.size(), .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT, .memory = Memory::Upload, .name = "texture upload"});
+    std::memcpy(staging.mapped(), pixels.data(), pixels.size());
     staging.flush(0, VK_WHOLE_SIZE);
     context.submitImmediate([&](VkCommandBuffer cmd) {
         VkBufferImageCopy region{};

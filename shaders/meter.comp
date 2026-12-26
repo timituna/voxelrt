@@ -1,0 +1,18 @@
+// How bright the picture is in some places, for the exposure of the next frames (design v4 10, see exposure.h).
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "include/image_pass.glsl"
+
+layout(set = 1, binding = 0) uniform sampler2D pictureImage;
+layout(set = 1, binding = 1, scalar) writeonly buffer PlaceBlock { float places[kMeterSize.x * kMeterSize.y]; };
+
+void main() {
+    const uvec2 place = gl_GlobalInvocationID.xy;
+    if (any(greaterThanEqual(place, kMeterSize))) return;
+    float sum = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        const vec3 color = textureLod(pictureImage, (vec2(place) + 0.25 + 0.5 * vec2(i & 1, i >> 1)) / vec2(kMeterSize), 0.0).rgb;
+        sum += 0.25 * log2(clamp(luminance(color), 1e-6, 1e6));
+    }
+    places[place.y * kMeterSize.x + place.x] = sum;
+}

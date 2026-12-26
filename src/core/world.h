@@ -214,7 +214,7 @@ EditVolume voxelEdit(const World& world, Uuid owner, std::span<const VoxelRun> r
 
 // Whether an object or a definition of the project has this script.
 bool isScriptUsed(const World& world, Uuid script);
-bool isImageUsed(const World& world, Uuid image); // by a material, even if its layout does not show it
+bool isImageUsed(const World& world, Uuid image); // by the sky or a material, even if its layout does not show it
 
 // How many voxels of the project have this material.
 uint64_t voxelsWith(const World& world, MaterialNumber material);

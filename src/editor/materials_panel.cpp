@@ -60,21 +60,8 @@ struct VisibleFields {
     void operator()(const char* name, Uuid& image, ImageRef) {
         const Side side = sideOf(name);
         if (imageSide(before.layout, side) != side) return;
-        const auto& images = c.world.assets().images;
-        const AssetInfo* current = images.info(image);
         rowLabel(sideLabel(before.layout, side));
-        if (ImGui::BeginCombo((std::string("##") + name).c_str(), !current ? "None" : current->missing ? (current->name + " (missing)").c_str() : current->name.c_str())) {
-            choose(image, {}, "None");
-            images.forEach([&](AssetHandle<ImageAsset>, const AssetInfo& info, const ImageAsset&) { choose(image, info.id, info.name); });
-            ImGui::Separator();
-            ImGui::BeginDisabled(c.isPlaying());
-            if (ImGui::Selectable("Add an image...")) {
-                c.state.image = {c.state.image.path, id, side};
-                c.state.openImage = true;
-            }
-            ImGui::EndDisabled();
-            ImGui::EndCombo();
-        }
+        editor.changed |= chooseImage(c, name, image, "None", {c.state.image.path, id, side});
         helpTooltip(sideHelp(before.layout, side));
     }
 
@@ -82,14 +69,6 @@ private:
     static Side sideOf(std::string_view field) {
         constexpr std::string_view kFields[kSides] = {"imageEast", "imageWest", "imageTop", "imageBottom", "imageSouth", "imageNorth"};
         return Side(std::find(std::begin(kFields), std::end(kFields), field) - std::begin(kFields));
-    }
-    void choose(Uuid& image, Uuid other, const std::string& name) {
-        ImGui::PushID(toString(other).c_str());
-        if (ImGui::Selectable(name.c_str(), image == other) && image != other) {
-            image = other;
-            editor.changed = true;
-        }
-        ImGui::PopID();
     }
 };
 
@@ -150,6 +129,33 @@ void drawMakeUnique(const PanelContext& c, MaterialNumber material) {
 }
 
 } // namespace
+
+bool chooseImage(const PanelContext& c, const char* name, Uuid& image, const char* nothing, const ImageChoice& target) {
+    const auto& images = c.world.assets().images;
+    const AssetInfo* const current = images.info(image);
+    const std::string shown = !current ? nothing : current->missing ? current->name + " (missing)" : current->name;
+    if (!ImGui::BeginCombo(std::format("##{}", name).c_str(), shown.c_str())) return false;
+    bool changed = false;
+    const auto offer = [&](Uuid id, const char* text) {
+        ImGui::PushID(toString(id).c_str());
+        if (ImGui::Selectable(text, image == id) && image != id) {
+            image = id;
+            changed = true;
+        }
+        ImGui::PopID();
+    };
+    offer({}, nothing);
+    images.forEach([&](AssetHandle<ImageAsset>, const AssetInfo& info, const ImageAsset&) { offer(info.id, info.name.c_str()); });
+    ImGui::Separator();
+    ImGui::BeginDisabled(c.isPlaying());
+    if (ImGui::Selectable("Add an image...")) {
+        c.state.image = target;
+        c.state.openImage = true;
+    }
+    ImGui::EndDisabled();
+    ImGui::EndCombo();
+    return changed;
+}
 
 void drawMaterialsPanel(const PanelContext& c) {
     if (!ImGui::Begin(kMaterialsWindow)) return ImGui::End();

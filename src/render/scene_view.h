@@ -1,6 +1,7 @@
 // What the renderer sees of the world: plain data, rebuilt every frame by extract (design 4.1).
 #pragma once
 
+#include "core/components.h"
 #include "core/gpu_shared.h"
 #include "core/particle.h"
 #include "core/uuid.h"
@@ -62,6 +63,7 @@ struct ViewOptions {
     glm::ivec3 selectionOrigin{0};
     // What the simulation has made (design v3 9). Valid until the view is drawn.
     std::span<const VisibleParticle> particles = {};
+    bool cameraEffects = true; // those of the active camera, also if `camera` is another one
     struct Pose {
         glm::vec3 position{0.0f};
         glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
@@ -74,6 +76,7 @@ struct ViewOptions {
 struct SceneView {
     bool hasCamera = false; // false: `camera` is a default and the UI should say so
     CameraView camera;
+    CameraEffects effects;
     gpu::Scene scene{};
     std::vector<gpu::Light> lights; // the most important ones first; the settings say how many are used. exact: 1 = marked as important
     std::vector<Uuid> lightIds;     // whose they are

@@ -178,7 +178,7 @@ private:
     gpu::Buffer frames_; // one gpu::Frame for each frame in flight
     VkDeviceSize frameStride_ = 0;
     gpu::Buffer water_;
-    gpu::Buffer lightGrid_, caustics_; // written by passes
+    gpu::Buffer lightGrid_, caustics_, sky_; // written by passes
     uint32_t causticWaters_ = 0;
     std::vector<uint32_t> waterWords_;     // what is in it, see gpu::kWater
     std::vector<WaterPlace> waterPlaces_;  // of each one in SceneView::waters

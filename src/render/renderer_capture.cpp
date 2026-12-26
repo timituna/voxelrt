@@ -10,6 +10,16 @@
 #include <tuple>
 
 namespace vx::render {
+namespace {
+
+Variant showVariant(bool withGlow) {
+    Variant variant(static_cast<std::size_t>(SpecId::FirstOfPass));
+    variant.push_back(withGlow);
+    return variant;
+}
+
+} // namespace
+
 uint64_t Renderer::captureMemory(glm::uvec2 size) {
     return uint64_t(size.x) * size.y * 4 * sizeof(float) + uint64_t(kLargestTile) * kLargestTile * 128 + uint64_t(size.x) * kRowsAtOnce * 4;
 }
@@ -22,7 +32,7 @@ void Renderer::startCapture(const CaptureDesc& desc) {
     context_.waitIdle();
     dropImages();
     capture_ = std::make_unique<Capture>();
-    causticsAreOld_ = true;
+    causticsAreOld_ = skyIsOld_ = true;
     capture_->desc = desc;
     // Every sample is one of its own, and all of them count the same.
     RenderSettings& settings = capture_->desc.settings;
@@ -47,7 +57,7 @@ void Renderer::stopCapture() {
     context_.waitIdle();
     dropImages();
     capture_.reset();
-    hasChanged_ = causticsAreOld_ = true;
+    hasChanged_ = causticsAreOld_ = skyIsOld_ = true;
 }
 
 std::optional<Renderer::CaptureProgress> Renderer::captureProgress() const {
@@ -65,16 +75,18 @@ void Renderer::prepareCapture(const SceneView& view) {
     Capture& c = *capture_;
     if (!c.hasCamera) c.camera = view.camera;
     c.hasCamera = true;
+    effects_ = view.effects;
     // Main lamps have their full part at once: nothing fades in a still picture.
     if (scene_.prepare(view, lightOptions(c.desc.settings, true, 1e3f))) {
-        causticsAreOld_ = true;
+        causticsAreOld_ = skyIsOld_ = true;
         c.restart();
     }
     const Plan plan = planFor(c.desc.settings, true, true);
     if (!c.isReady || plan != c.plan) {
         c.isReady = request(plan);
         const bool canAdd = captureAdd_.request(Variant(std::size_t(SpecId::FirstOfPass)));
-        const bool canShow = captureShow_.request(Variant(std::size_t(SpecId::FirstOfPass)));
+        bool canShow = captureShow_.request(showVariant(false));
+        if (!plan.glow.empty()) canShow &= captureShow_.request(showVariant(true));
         if (!compileInBackground_) {
             captureAdd_.finishCompiling();
             captureShow_.finishCompiling();
@@ -84,6 +96,9 @@ void Renderer::prepareCapture(const SceneView& view) {
         dropImages();
         c.plan = plan;
         createImages(c.images, c.plan, c.tile);
+        c.glow.clear();
+        c.hasGlow = false;
+        createGlow(c.glow, c.plan, c.desc.size);
     }
     makeRoomForShadows(c.images, c.plan, c.tile);
 }
@@ -140,6 +155,8 @@ void Renderer::recordCapture(VkCommandBuffer cmd, uint32_t frameSlot, const Scen
         if (isLast) {
             c.at = {0, 0};
             c.done += c.perPass;
+            if (!c.plan.glow.empty()) recordGlow(cmd, frameSlot, timer, c.plan.glow, c.sum, c.desc.size, c.glow);
+            c.hasGlow = !c.plan.glow.empty();
         }
     } else {
         scene_.setFrame(frameSlot, frame);
@@ -148,7 +165,7 @@ void Renderer::recordCapture(VkCommandBuffer cmd, uint32_t frameSlot, const Scen
     }
     step_ = {};
     step_.values = {float(extent_.width), float(extent_.height), float(c.desc.size.x), float(c.desc.size.y)};
-    run(cmd, captureShow_, plain, {{c.sum, As::Read}, {output_, As::Write}}, {extent_.width, extent_.height});
+    run(cmd, captureShow_, showVariant(c.hasGlow), {{c.sum, As::Read}, {output_, As::Write}, {c.hasGlow ? c.glow.front() : c.sum, As::Sampled}}, {extent_.width, extent_.height});
     gpu::imageBarrier(cmd, output_.image.handle(), kComputeWrite, kFragmentRead);
     timer.endPass(cmd, frameSlot, captureShow_.name());
 }
@@ -157,6 +174,8 @@ void Renderer::readCapture(bool fullRange, const std::function<void(std::span<co
     Capture& c = *capture_;
     Variant variant(static_cast<std::size_t>(SpecId::FirstOfPass));
     variant.push_back(fullRange);
+    const bool showsGlow = c.hasGlow && !fullRange;
+    variant.push_back(showsGlow);
     captureSave_.request(variant);
     captureSave_.finishCompiling();
     context_.waitIdle();
@@ -171,7 +190,7 @@ void Renderer::readCapture(bool fullRange, const std::function<void(std::span<co
             waitForLastFrame(cmd);
             step_ = {};
             step_.values = {float(y), float(count), float(size.x), float(size.y)};
-            run(cmd, captureSave_, variant, {{c.sum, As::Read}, {rows, As::BufferWrite}}, {size.x, count});
+            run(cmd, captureSave_, variant, {{c.sum, As::Read}, {rows, As::BufferWrite}, {showsGlow ? c.glow.front() : c.sum, As::Sampled}}, {size.x, count});
             gpu::memoryBarrier(cmd, kComputeWrite, kHostRead);
         });
         rows.buffer.invalidate();

@@ -873,9 +873,18 @@ void buildSampleProject(World& world, int version) { // what it is in memory, wh
         environment.glare = 0.6f;
         environment.fogStrength = 0.25f;
         environment.fogHeight = 14.0f;
+        environment.sky = SkyKind::Realistic;
+        environment.skyImage = id(40);
+        environment.skyBrightness = 0.5f;
+        environment.skyRotation = 1.25f;
+        environment.timeOfDay = 19.5f;
+        environment.sunHeight = 1.0f;
+        environment.north = -0.75f;
+        environment.air = 0.375f;
     }
     apply(CreateEntity{id(20), {Name{"Settings"}, environment}});
     apply(CreateEntity{id(21), {Name{"Camera"}, Transform{{0, 40, 60}, {0.9659258f, -0.2588190f, 0, 0}}, Camera{0.9f, 500.0f}, ActiveCamera{}}});
+    if (version >= 5) apply(SetComponent{id(21), CameraEffects{1.5f, true, 2.0f, 0.5f, 8.0f, 0.375f, 0.75f, 0.25f, 40.0f}});
     apply(CreateEntity{id(22), {Name{"Sun"}, Transform{{0, 50, 0}, {0.8660254f, -0.5f, 0, 0}}, SunLight{{1.0f, 0.95f, 0.9f}, 2.5f}}});
     apply(CreateEntity{id(26), {Name{"Lamp"}, at({10, 9, 5}), PointLight{{1.0f, 0.7f, 0.3f}, 5.0f, 45.0f}}});
     if (version >= 4) apply(SetComponent{id(21), FollowCamera{.target = id(23), .distance = 25.0f, .turnSpeed = 1.0f}});

@@ -96,11 +96,12 @@ void ProjectReader::readSettings(const Json& project) {
 void ProjectReader::readImage(Uuid id, const std::string& name) {
     CreateImage command{id, name, {}};
     std::string file = imageFile(id, ".png"), error;
-    if (std::error_code ignored; !fs::exists(folder_ / file, ignored)) file = imageFile(id, ".jpg");
+    for (const char* const extension : {".jpg", ".hdr"})
+        if (std::error_code ignored; !fs::exists(folder_ / file, ignored)) file = imageFile(id, extension);
     try {
         command.image = imageFrom(io::readFile(folder_ / file));
     } catch (const std::runtime_error& failure) { // a placeholder: references and files stay as they are
-        warn(std::format("The image \"{}\" is missing or damaged, and materials that have it are plain. {}: {}.", name, file, failure.what()));
+        warn(std::format("The image \"{}\" is missing or damaged, so it is not shown. {}: {}.", name, file, failure.what()));
     }
     if (!apply(command, &error)) return lost(std::format("The image \"{}\" was left out: {}.", name, error));
     if (command.image.file) out_.saved.states[file] = kNeverChanges;

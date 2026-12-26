@@ -153,6 +153,22 @@ On cameras.
 | `fov_y` | number | 60 | how much it sees from top to bottom; 1.003 to 171.9 degrees |
 | `max_distance` | number | 2000 | how far it sees, in voxels; 1 to 100000 |
 
+### object.cameraeffects
+
+On cameras: what an eye or a lens adds to the picture. The graphics settings can turn it off.
+
+| Field | Type | At first | |
+|---|---|---|---|
+| `exposure` | number | 1 | how many times brighter the picture is; 0.01 to 100 |
+| `automatic_exposure` | true/false | false | whether it follows the light, as an eye does |
+| `exposure_speed` | number | 1 | of the automatic one; 0.1 to 10 |
+| `lowest_exposure` | number | 0.25 | of the automatic one; 0.01 to 100 |
+| `highest_exposure` | number | 4 | of the automatic one, so that a night stays dark; 0.01 to 100 |
+| `glow` | number | 0 | how much light spreads around what is bright; 0 to 1 |
+| `glow_size` | number | 0.6 | how far it spreads; 0 to 1 |
+| `blur` | number | 0 | of what is nearer or farther than the focus; 0 to 1 |
+| `focus_distance` | number | 0 | in voxels; 0: the middle of the picture is sharp; 0 to 10000 |
+
 ### object.sunlight
 
 On the sun. It shines along the direction in which the object looks.
@@ -197,14 +213,21 @@ The sky, on the scene settings.
 
 | Field | Type | At first | |
 |---|---|---|---|
-| `sky_top` | vec3 | vec3(0, 0, 0) | colour of the sky; red, green and blue, 0 to 1 each |
-| `sky_bottom` | vec3 | vec3(0, 0, 0) | colour at the horizon; red, green and blue, 0 to 1 each |
+| `sky` | text | "simple" | simple: two colours; image: a picture or stars; realistic: from the time of day; "simple", "image", "realistic" |
+| `sky_top` | vec3 | vec3(0, 0, 0) | colour of the simple sky; red, green and blue, 0 to 1 each |
+| `sky_bottom` | vec3 | vec3(0, 0, 0) | its colour at the horizon; red, green and blue, 0 to 1 each |
 | `ambient` | number | 0.2 | light that comes from everywhere; 0 to 10 |
 | `visibility` | number | 0 | how far one can see through the haze, in voxels; 0: there is none; 0 to 100000 |
 | `haze_color` | vec3 | vec3(0.85, 0.9, 1) | colour of haze and fog; red, green and blue, 0 to 1 each |
 | `glare` | number | 0.5 | how much brighter haze is towards a light; 0 to 1 |
 | `fog_strength` | number | 0 | of fog near the ground; 0: there is none; 0 to 1 |
 | `fog_height` | number | 10 | how high it reaches, in the world; -10000 to 10000 |
+| `sky_brightness` | number | 1 | of the picture or the stars; 0 to 100 |
+| `sky_rotation` | number | 0 | of the picture or the stars, around the vertical axis; -180 to 180 degrees |
+| `time_of_day` | number | 12 | of the realistic sky, in hours. After 24 comes 0: use time % 24; 0 to 24 |
+| `sun_height` | number | 49.847 | how high the sun of the realistic sky is at noon; 0 to 90 degrees |
+| `north` | number | 0 | where that is, clockwise from -z; -180 to 180 degrees |
+| `air` | number | 0.2 | of the realistic sky; 0: clear, 1: full of dust; 0 to 1 |
 
 ### object.collision
 
@@ -573,6 +596,9 @@ The settings of the Graphics tab. Changes are gone when play stops.
 | `beams` | true/false | true | The sun and main lamps show their beams in haze. |
 | `haze_grid` | text | "coarse" | How exactly things throw shadows into beams.; "coarse", "medium", "fine" |
 | `haze_frames` | number | 8 | After how many frames every part of the grid has been looked at again. More is faster, but shadows in beams are later.; 1, 2, 4, 8 or 16 |
+| `automatic_exposure` | true/false | true | The picture gets brighter in the dark and darker in bright light, if the camera of the scene wants that. |
+| `fixed_exposure` | number | 1 | How bright the picture is instead.; 0.05 to 20 |
+| `glow` | true/false | true | Light spreads around what is very bright, if the camera of the scene wants that. |
 | `colour_images` | true/false | true | Draws the images of materials. |
 | `max_steps` | number | 512 | How many cells a ray may visit before it gives up. Lower is faster, but distant voxels disappear.; 16 to 4096 |
 | `light_cutoff` | text | "medium" | How much light behind glass and water may be left out because it is hard to see. Higher is faster.; "low", "medium", "high" |

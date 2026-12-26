@@ -220,7 +220,7 @@ void Editor::endPlay() {
 }
 
 ViewAdditions Editor::additions(const World& world) {
-    ViewAdditions result{.openGroup = state_->openGroup};
+    ViewAdditions result{.openGroup = state_->openGroup, .cameraEffects = state_->previewEffects};
     const std::optional<Level> level = levelOf(world, state_->openGroup);
     if (!level || state_->shown.chunks.empty()) return result;
     result.selection = &state_->shown;

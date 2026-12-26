@@ -72,9 +72,10 @@ struct ImageAsset {
 struct ImageRgba8 { // decoded
     uint32_t width = 0, height = 0;
     std::vector<uint8_t> pixels; // 4 bytes per pixel, rows top to bottom
+    std::vector<uint16_t> bright = {}; // instead of them, of an HDR image: 4 half floats per pixel
 };
 inline constexpr std::size_t kMaxImages = gpu::kImages; // different ones, per project
-inline constexpr uint32_t kMaxImageSize = 4096; // width and height
+inline constexpr uint32_t kMaxImageSize = 4096; // width and height. One that is twice as wide as high may be twice as wide: it can be the sky
 
 inline constexpr Uuid kDefaultMaterial{0xdefa017000004000ull, 0x8000000000000001ull}; // its number is kDefaultNumber
 inline constexpr std::size_t kMaxMaterials = 4096; // per project; numbers may be higher after many deletions

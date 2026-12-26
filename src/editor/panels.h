@@ -200,6 +200,7 @@ struct Editor::State {
     EditedText actionName; // in the Input panel
 
     bool previewWaves = false; // design v3 8.1
+    bool previewEffects = true; // those of the camera, while the scene is edited
 
     // play (design v3 3)
     HeldValue held;
@@ -259,6 +260,8 @@ void drawPlayFrame();                         // around the window that is being
 bool drawScripts(const PanelContext& c, Entity entity, Scripts& scripts);
 // A list of the objects that something of `entity` can mean. Returns true if another one was chosen.
 bool drawObjectChoice(const PanelContext& c, Entity entity, const char* name, Uuid& value);
+// `nothing` is what null is called, and `target` where an image goes that the user adds here. True: `image` is another one.
+bool chooseImage(const PanelContext& c, const char* name, Uuid& image, const char* nothing, const ImageChoice& target);
 void drawScriptMenu(const PanelContext& c, Uuid entity); // the items: attach one of them, or a new one
 void drawNewScriptDialog(const PanelContext& c);
 

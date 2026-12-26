@@ -153,6 +153,7 @@ struct Lister {
     }
     void operator()(const char*, std::vector<ScriptUse>&) {}
     void operator()(const char*, Uuid&, AssetRef) {}
+    void operator()(const char*, Uuid&, ImageRef) {}
     void operator()(const char* name, Uuid&, MaterialRef) { fields.push_back({scriptName(name), ApiType::Text, "a name in the Materials panel", "Default"}); }
     void operator()(const char*, glm::quat&) {}
 };
@@ -201,6 +202,7 @@ struct Known {
 };
 constexpr Known kKnown[] = {
     {componentIndex<Camera>(), "camera", "On cameras."},
+    {componentIndex<CameraEffects>(), "cameraeffects", "On cameras: what an eye or a lens adds to the picture. The graphics settings can turn it off."},
     {componentIndex<SunLight>(), "sunlight", "On the sun. It shines along the direction in which the object looks."},
     {componentIndex<PointLight>(), "pointlight", "On lights that shine in all directions."},
     {componentIndex<SpotLight>(), "spotlight", "On lights that shine as a cone, in the direction in which the object looks."},
@@ -311,9 +313,17 @@ std::string_view fieldDescription(std::string_view component, std::string_view f
                        {"important", "used before all others when there are more lights than the graphics settings allow"},
                        {"size", "its radius, in voxels; the larger, the softer its shadows"},
                        {"falloff", "whether its light ends at the range, or gets weaker as real light does"}}},
-        {"environment", {{"sky_top", "colour of the sky"}, {"sky_bottom", "colour at the horizon"}, {"ambient", "light that comes from everywhere"},
+        {"cameraeffects", {{"exposure", "how many times brighter the picture is"}, {"automatic_exposure", "whether it follows the light, as an eye does"},
+                           {"exposure_speed", "of the automatic one"}, {"lowest_exposure", "of the automatic one"}, {"highest_exposure", "of the automatic one, so that a night stays dark"},
+                           {"glow", "how much light spreads around what is bright"}, {"glow_size", "how far it spreads"},
+                           {"blur", "of what is nearer or farther than the focus"}, {"focus_distance", "in voxels; 0: the middle of the picture is sharp"}}},
+        {"environment", {{"sky", "simple: two colours; image: a picture or stars; realistic: from the time of day"}, {"sky_top", "colour of the simple sky"}, {"sky_bottom", "its colour at the horizon"}, {"ambient", "light that comes from everywhere"},
                          {"visibility", "how far one can see through the haze, in voxels; 0: there is none"}, {"haze_color", "colour of haze and fog"},
-                         {"glare", "how much brighter haze is towards a light"}, {"fog_strength", "of fog near the ground; 0: there is none"}, {"fog_height", "how high it reaches, in the world"}}},
+                         {"glare", "how much brighter haze is towards a light"}, {"fog_strength", "of fog near the ground; 0: there is none"}, {"fog_height", "how high it reaches, in the world"},
+                         {"sky_brightness", "of the picture or the stars"}, {"sky_rotation", "of the picture or the stars, around the vertical axis"},
+                         {"time_of_day", "of the realistic sky, in hours. After 24 comes 0: use time % 24"},
+                         {"sun_height", "how high the sun of the realistic sky is at noon"}, {"north", "where that is, clockwise from -z"},
+                         {"air", "of the realistic sky; 0: clear, 1: full of dust"}}},
         {"collision", {{"solid", "characters collide with it"}}},
         {"character", {{"width", "of the box that bumps into things, in voxels"}, {"height", "of that box"}, {"jump_height", "in voxels"},
                        {"step_height", "it walks up steps that are not higher, in voxels"}}},

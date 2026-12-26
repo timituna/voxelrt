@@ -55,7 +55,7 @@ struct LightEntry {                    // 16 B
     float power;        float upTo;             // upTo: the share of all power that this one and those before it have
 };
 
-struct Scene {                         // uniform buffer, 128 B. What belongs to the project
+struct Scene {                         // uniform buffer, 176 B. What belongs to the project
     vec3 sunDirection; float sunIntensity;      // direction the light travels in (-Z of the entity)
     vec3 sunColor;     uint  lightCount;
     vec3 skyTop;       float ambient;
@@ -67,6 +67,11 @@ struct Scene {                         // uniform buffer, 128 B. What belongs to
                                        // of the instances are water
     vec3 hazeColor;    float hazeDensity;       // near the ground, for each voxel; it becomes less with the height, see haze.glsl
     float hazeHeight;  float glare;     float fogDensity; float fogHeight;
+    vec3 towardsSun;   float skyLight;          // of the realistic sky: how strong the sun is above the air
+    uint skyKind;      uint  skyImage;          // as SkyKind; one more than its index in the images, 0 = the stars of sky.glsl
+    float skyBrightness; float skyTurn;         // of the image or the stars
+    float dust;        float night;             // how much of it is in the air, see sky.h; how much of the stars can be seen
+    float _s0;         float _s1;
 };
 
 // What a chunk that is not all one material has in it, so that a ray can cross the empty parts in few steps.
@@ -125,6 +130,8 @@ struct PickResult {                    // what the ray through the cursor pixel 
 
 VX_CONST uint kBlueNoiseSize  = 64u;   // edge of the pattern of blue_noise.h
 
+VX_CONST uvec2 kMeterSize     = uvec2(48u, 27u); // places of the picture where its brightness is measured
+
 VX_CONST uint kRippleTile     = 64u;   // voxels after which the ripples of water repeat, see ripples.glsl
 VX_CONST float kRipplePeriod  = 256.0f; // and seconds
 VX_CONST uint kCausticMaps    = 6u;    // depths, see caustics.glsl
@@ -135,6 +142,17 @@ VX_CONST uint kGridCell       = 32u;   // edge of a region, in voxels
 VX_CONST uvec3 kGridSize      = uvec3(32u, 16u, 32u);
 VX_CONST uint kGridLights     = 16u;   // in each region
 VX_CONST uint kLookAtAll      = 16u;   // if there are not more lights than that, no such list is needed
+
+// The air of the realistic sky: scattering and absorption near the ground, for each kilometre, and heights in kilometres
+// (Hillaire 2020, Bruneton 2008).
+VX_CONST vec3 kAirScatters    = vec3(5.802e-3f, 13.558e-3f, 33.1e-3f);
+VX_CONST vec3 kOzoneAbsorbs   = vec3(0.650e-3f, 1.881e-3f, 0.085e-3f);
+VX_CONST float kDustScatters  = 3.996e-3f, kDustAbsorbs = 0.444e-3f;
+VX_CONST float kAirHeight     = 8.0f, kDustHeight = 1.2f; // where only 1/e is left
+VX_CONST float kPlanetRadius  = 6360.0f, kAirTop = 100.0f, kCameraHeight = 0.2f;
+VX_CONST uvec2 kLostSize      = uvec2(256u, 64u);  // of the tables of sky.comp
+VX_CONST uvec2 kSpreadSize    = uvec2(32u, 32u);
+VX_CONST uvec2 kSkySize       = uvec2(192u, 128u);
 
 struct View { vec3 position; float tanHalfFovY; vec3 right; float aspect; vec3 up; float maxDistance; vec3 forward; float _r; };
 
@@ -163,6 +181,7 @@ struct Frame {                         // uniform buffer, one per frame in fligh
     float brightestDot; float restOfBounces;    // light of a path beyond the first is cut off there; what the bounces after the
     uint  historyFrames; uint extraPaths;       // last one are taken to add, as a part of the light of the last one
     uint  causticSize; float hazeFar;           // edge of the maps of caustics.glsl; 0: there are none. hazeFar: where the grid ends
+    float glow;        float glowSize;          // how much of the picture is spread light, and how far it goes
     uvec4 hazeGrid;                             // its cells; in w, in how many frames each of them looks again
 };
 VX_CONST uint kUseColourImages = 1u;
@@ -187,7 +206,7 @@ struct Step {                          // push constants, 48 B: what differs bet
 
 #ifdef __cplusplus
   static_assert(sizeof(Material) == 64 && sizeof(Light) == 68 && sizeof(GlowBrick) == 96 && sizeof(LightEntry) == 16);
-  static_assert(sizeof(Scene) == 128);
+  static_assert(sizeof(Scene) == 176);
   static_assert(sizeof(VolumeInstance) == 252 && sizeof(Node) == 32 && sizeof(PickResult) == 24);
   static_assert(sizeof(View) == 64 && sizeof(Step) == 48 && sizeof(ChunkBricks) == 264);
   static_assert(kChunk == 32 && kBrick == 8 && kRegion == 8); // the shader shifts by their logarithms

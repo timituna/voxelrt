@@ -1,6 +1,7 @@
 // The selected entity's components, drawn generically from their visit() field lists (design 5.5).
 // A new component type needs no change here.
 #include "core/reflect.h"
+#include "core/sky.h"
 #include "core/systems.h"
 #include "editor/field_editor.h"
 #include "editor/panels.h"
@@ -77,11 +78,29 @@ void groupPosition(const PanelContext& c, Entity entity, Uuid id, Transform& tra
     fields.changed = true;
 }
 
+constexpr const char* kSunFollowsTime = "Follows from the time of day in the scene settings,\nbecause the sky is realistic.";
+const Environment* realisticSky(const World& world) { // null: the scene has another kind
+    for (const auto [entity, environment] : world.registry().view<const Environment>(entt::exclude<Hidden>).each())
+        if (environment.sky == SkyKind::Realistic) return &environment;
+    return nullptr;
+}
+
 // The sun only has a direction (its position would change nothing).
 void sunDirection(const PanelContext& c, Entity entity, Uuid id, Transform& transform, FieldEditor& fields) {
     const WorldTransform* pose = c.world.registry().try_get<WorldTransform>(entity);
     if (!pose) return;
     const glm::vec3 towards = glm::normalize(glm::vec3(pose->worldFromLocal[2]));
+    if (const Environment* const environment = realisticSky(c.world); environment && entity == renderedSun(c.world)) {
+        SunAngles angles = sunAngles(sunOf(*environment).towards);
+        ImGui::BeginDisabled();
+        rowLabel("Direction");
+        ImGui::DragFloat("##direction", &angles.direction, 0.5f, 0.0f, 360.0f, "%.1f°");
+        rowLabel("Height");
+        ImGui::DragFloat("##height", &angles.height, 0.5f, -90.0f, 90.0f, "%.1f°");
+        ImGui::EndDisabled();
+        ImGui::TextDisabled("%s", kSunFollowsTime);
+        return;
+    }
     SunCache& sun = c.state.sun;
     if (sun.entity != id || glm::dot(towardsSun(sun.angles), towards) < 0.999999f) sun = {id, sunAngles(towards)};
     rowLabel("Direction");
@@ -161,6 +180,72 @@ void drawWater(const PanelContext& c, Water& water, FieldEditor& fields) {
     ImGui::SetItemTooltip("Lets the waves of all waters move while you edit. Otherwise they stand still.");
 }
 
+// Only what the chosen kind of sky needs.
+void drawEnvironment(const PanelContext& c, Environment& environment, FieldEditor& fields) {
+    static const std::map<std::string, std::string, std::less<>> kHelp{
+        {"sky", "Simple: two colours. Image: a picture all around, or stars. Realistic: its colours and the sun follow from the time of day"},
+        {"ambient", "Light from everywhere, in the same colours as the sky. Path traced pictures do not need it"},
+        {"skyBrightness", "0: it is black"}, {"skyRotation", "Around the vertical axis"},
+        {"timeOfDay", "In hours. The sun rises at 6 and sets at 18"}, {"sunHeight", "How high the sun is at noon"},
+        {"north", "Seen from above: 0° is towards -z, 90° towards +x. The sun rises in the east"}, {"air", "0: clear. 1: full of dust, for hazy days and red evenings"},
+        {"visibility", "How far one can see, in voxels. 0: the air is clear. Beams of light can only be seen in haze"},
+        {"hazeColor", "White is what it gets from the sky and the lights"}, {"glare", "How much brighter haze is when one looks towards a light"},
+        {"fogStrength", "Of fog near the ground. 0: there is none"}, {"fogHeight", "Up to there, in the world"}};
+    fields.help = &kHelp;
+    const auto image = [&](const char* label, const char* help) {
+        rowLabel(label);
+        fields.changed |= chooseImage(c, "skyImage", environment.skyImage, "Stars", {c.state.image.path, {}, {}});
+        helpTooltip(help);
+        fields("skyBrightness", environment.skyBrightness, Range{0.0f, 100.0f});
+        fields("skyRotation", environment.skyRotation, Angle{-3.141593f, 3.141593f});
+    };
+    ImGui::SeparatorText("Sky");
+    fields("sky", environment.sky, Choices{kSkyKindNames});
+    if (environment.sky == SkyKind::Simple) {
+        fields("skyTop", environment.skyTop, Color{});
+        fields("skyBottom", environment.skyBottom, Color{});
+    } else if (environment.sky == SkyKind::Image) {
+        image("Image", "A picture of everything around, twice as wide as high. It also lights the scene");
+    } else {
+        fields("timeOfDay", environment.timeOfDay, Range{0.0f, 24.0f});
+        fields("sunHeight", environment.sunHeight, Angle{0.0f, 1.570797f});
+        fields("north", environment.north, Angle{-3.141593f, 3.141593f});
+        fields("air", environment.air, Range{0.0f, 1.0f});
+        if (renderedSun(c.world) == entt::null) warningText("It is dark without a sun. Add one with Add > Sun light.");
+        ImGui::SeparatorText("Night");
+        image("Image", "It appears after sunset");
+    }
+    fields("ambient", environment.ambient, Range{0.0f, 10.0f});
+    ImGui::SeparatorText("Haze");
+    fields("visibility", environment.visibility, Range{0.0f, 100000.0f});
+    fields("hazeColor", environment.hazeColor, Color{});
+    fields("glare", environment.glare, Range{0.0f, 1.0f});
+    fields("fogStrength", environment.fogStrength, Range{0.0f, 1.0f});
+    fields("fogHeight", environment.fogHeight, Range{-10000.0f, 10000.0f});
+    fields.help = nullptr;
+}
+
+void drawEffects(const PanelContext& c, CameraEffects& effects, FieldEditor& fields) {
+    static const std::map<std::string, std::string, std::less<>> kHelp{
+        {"exposure", "How many times brighter the picture is"},
+        {"automaticExposure", "The picture gets brighter in the dark and darker in bright light, as if an eye got used to it"},
+        {"exposureSpeed", "How fast it does that"}, {"lowestExposure", "It does not get darker than that"}, {"highestExposure", "It does not get brighter than that, so that a night stays dark"},
+        {"glow", "Light spreads around what is very bright"}, {"glowSize", "How far it spreads"}};
+    static const std::string kNotAutomatic = "Only if the exposure is automatic", kNoGlow = "Needs glow";
+    FieldEditor::Unavailable unavailable;
+    if (!effects.automaticExposure) unavailable = {{"exposureSpeed", kNotAutomatic}, {"lowestExposure", kNotAutomatic}, {"highestExposure", kNotAutomatic}};
+    if (effects.glow == 0.0f) unavailable["glowSize"] = kNoGlow;
+    fields.help = &kHelp;
+    fields.unavailable = &unavailable;
+    visit(effects, fields);
+    fields.unavailable = nullptr;
+    fields.help = nullptr;
+    if (c.isPlaying()) return;
+    ImGui::Separator();
+    ImGui::Checkbox("Preview effects", &c.state.previewEffects);
+    ImGui::SetItemTooltip("Shows the picture with the effects of the active camera while you edit.");
+}
+
 void drawEmitter(const PanelContext& c, ParticleEmitter& emitter, FieldEditor& fields) {
     static const std::map<std::string, std::string, std::less<>> kHelp{
         {"source", "Where they begin: at the object, anywhere in a box around it, or where waves meet the land"},
@@ -213,11 +298,15 @@ void drawComponent(const PanelContext& c, Entity entity, Uuid id, std::size_t ty
         else if (transform && registry.all_of<Water>(entity) && !c.isPlaying()) waterPosition(*transform, visitor);
         else if (Water* water = std::get_if<Water>(&*component)) drawWater(c, *water, visitor);
         else if (ParticleEmitter* emitter = std::get_if<ParticleEmitter>(&*component)) drawEmitter(c, *emitter, visitor);
+        else if (Environment* environment = std::get_if<Environment>(&*component)) drawEnvironment(c, *environment, visitor);
+        else if (CameraEffects* effects = std::get_if<CameraEffects>(&*component)) drawEffects(c, *effects, visitor);
         else if (transform && registry.all_of<GroupRef>(entity) && !c.isPlaying()) groupPosition(c, entity, id, *transform, visitor);
         else if (group) groupContents(c, id, *group);
         else if (Scripts* scripts = std::get_if<Scripts>(&*component)) visitor.changed |= drawScripts(c, entity, *scripts);
         else {
             if (type == componentIndex<SunLight>() || type == componentIndex<PointLight>() || type == componentIndex<SpotLight>()) visitor.help = &kLightHelp;
+            const FieldEditor::Unavailable followsTime{{"color", kSunFollowsTime}};
+            if (type == componentIndex<SunLight>() && realisticSky(c.world)) visitor.unavailable = &followsTime;
             std::visit([&](auto& value) { visit(value, visitor); }, *component);
         }
         if (visitor.changed) {

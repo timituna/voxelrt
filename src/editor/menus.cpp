@@ -148,7 +148,8 @@ void importDialog(const PanelContext& c) {
 
 void imageDialog(const PanelContext& c) {
     if (!beginDialog("Add an image", c.state.openImage)) return;
-    if (const auto path = pathDialog(c, "PNG or JPEG file. It is copied into the project.", c.state.image.path, Request::BrowseForImage, "Add")) {
+    if (const auto path = pathDialog(c, c.state.image.material.isNull() ? "A picture of everything around: PNG, JPEG or HDR file, twice as wide as high. It is copied into the project."
+                                                                          : "PNG or JPEG file. It is copied into the project.", c.state.image.path, Request::BrowseForImage, "Add")) {
         c.out.importImage = c.state.image;
         c.out.importImage->path = *path;
     }

@@ -1,0 +1,51 @@
+// Light that spreads in the eye and in a lens (design v4 10). The picture gets smaller in steps, each half as wide, and then
+// comes back up, where every step adds its own, wider blur. Nothing is cut off: also dim light spreads, only nobody sees it.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "include/image_pass.glsl"
+
+layout(constant_id = 6) const bool UP = false;
+
+layout(set = 1, binding = 0) uniform sampler2D fromImage;
+layout(set = 1, binding = 1, rgba16f) uniform image2D toImage;
+
+// step_.values: the size of the image it reads, and of the one it writes. step_.pass: 1 for the picture itself.
+vec3 from(vec2 uv) {
+    vec4 color = textureLod(fromImage, uv, 0.0);
+    if (step_.pass == 1u) color.rgb = min(color.rgb / max(color.a, 1.0), vec3(60000.0));   // in a capture, a is the number of samples
+    return color.rgb;
+}
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    const vec2 fromSize = step_.values.xy, toSize = step_.values.zw;
+    if (any(greaterThanEqual(pixel, ivec2(toSize)))) return;
+    const vec2 uv = (vec2(pixel) + 0.5) / toSize, d = 1.0 / fromSize;
+    if (UP) {
+        vec3 sum = vec3(0.0);
+        for (int y = -1; y <= 1; ++y)
+            for (int x = -1; x <= 1; ++x) sum += from(uv + vec2(x, y) * d) * float((2 - abs(x)) * (2 - abs(y)));
+        const vec4 own = imageLoad(toImage, pixel);
+        imageStore(toImage, pixel, vec4(mix(own.rgb, sum / 16.0, frame.glowSize), 1.0));
+        return;
+    }
+    // 13 places in five overlapping squares, so that small bright dots do not flicker when they move (Jimenez 2014).
+    vec3 at[13];
+    int n = 0;
+    for (int y = -2; y <= 2; ++y)
+        for (int x = -2; x <= 2; ++x)
+            if (((x + y) & 1) == 0) at[n++] = from(uv + vec2(x, y) * d);
+    // Row by row: 0 1 2 at y = -2, 3 4 at -1, 5 6 7 at 0, 8 9 at 1, 10 11 12 at 2.
+    const int squares[20] = int[](3, 4, 8, 9, 0, 1, 5, 6, 1, 2, 6, 7, 5, 6, 10, 11, 6, 7, 11, 12);
+    vec3 sum = vec3(0.0);
+    float weights = 0.0;
+    for (int s = 0; s < 5; ++s) {
+        vec3 mean = vec3(0.0);
+        for (int i = 0; i < 4; ++i) mean += 0.25 * at[squares[4 * s + i]];
+        float weight = s == 0 ? 0.5 : 0.125;
+        if (step_.pass == 1u) weight /= 1.0 + 0.1 * largest(mean) * frame.exposure;   // single bright dots count less
+        sum += weight * mean;
+        weights += weight;
+    }
+    imageStore(toImage, pixel, vec4(sum / weights, 1.0));
+}

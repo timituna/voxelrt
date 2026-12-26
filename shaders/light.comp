@@ -31,7 +31,7 @@ void main() {
     }
 
     float open = 1.0;
-    if (AMBIENT_OCCLUSION && largest(imageLoad(ambientImage, pixel).rgb) > (TRANSPARENCY ? frame.unseen : 0.0)) {
+    if (AMBIENT_OCCLUSION && largest(imageLoad(ambientImage, pixel).rgb) * frame.exposure > (TRANSPARENCY ? frame.unseen : 0.0)) {
         if ((seen.x & kAoOfFront) != 0u) {
             const uvec4 front = imageLoad(frontImage, pixel);
             const float distance = uintBitsToFloat(front.x);

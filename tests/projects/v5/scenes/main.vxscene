@@ -79,6 +79,7 @@
           "value": "Settings"
         },
         "Environment": {
+          "sky": "realistic",
           "skyTop": [
             0.20000000298023224,
             0.4000000059604645,
@@ -98,7 +99,14 @@
           ],
           "glare": 0.6000000238418579,
           "fogStrength": 0.25,
-          "fogHeight": 14.0
+          "fogHeight": 14.0,
+          "skyImage": "5a3b1e00-0000-4000-8000-000000000028",
+          "skyBrightness": 0.5,
+          "skyRotation": 1.25,
+          "timeOfDay": 19.5,
+          "sunHeight": 1.0,
+          "north": -0.75,
+          "air": 0.375
         }
       }
     },
@@ -133,6 +141,17 @@
           "turnSpeed": 1.0,
           "lowestAngle": -1.3962630033493042,
           "highestAngle": 1.3962630033493042
+        },
+        "CameraEffects": {
+          "exposure": 1.5,
+          "automaticExposure": true,
+          "exposureSpeed": 2.0,
+          "lowestExposure": 0.5,
+          "highestExposure": 8.0,
+          "glow": 0.375,
+          "glowSize": 0.75,
+          "blur": 0.25,
+          "focusDistance": 40.0
         }
       }
     },

@@ -4,6 +4,7 @@
 
 #include "core/settings.h"
 #include "gpu/gpu_timer.h"
+#include "render/exposure.h"
 #include "render/gpu_scene.h"
 #include "render/passes/compute_pass.h"
 #include "render/resolution_scaler.h"
@@ -104,7 +105,7 @@ public:
 private:
     // Which passes run, and with which pipelines. It follows from the settings and from what is in the scene.
     struct Plan {
-        Variant pick, primary, light, reflect, filter, combine, grid, caustics, shadows, reuse, paths, frontPaths, history, frontHistory, lightFilter, frontFilter, shadowHistory, shadowFilter, resolve, hazeGrid, haze, upscale, finish;
+        Variant pick, sky, primary, light, reflect, filter, combine, grid, caustics, shadows, reuse, paths, frontPaths, history, frontHistory, lightFilter, frontFilter, shadowHistory, shadowFilter, resolve, hazeGrid, haze, upscale, glow, meter, finish;
         glm::uvec3 hazeCells{0}; // of the grid
         bool hasReflections = false;
         bool keepsRaw = false; // the picture that is shown is not the one that the traced light alone would give
@@ -127,6 +128,8 @@ private:
         std::array<RenderBuffer, 2> hazeCells; // now and in the last frame, see haze.glsl
     };
 
+    using Glow = std::vector<RenderImage>; // each one half as wide as the one before; empty: not needed
+
     struct Target { // of the passes that light the scene
         Images& images;
         const Plan& plan;
@@ -140,6 +143,7 @@ private:
     void createImage(RenderImage& image, VkExtent2D extent, VkFormat format, const char* name, bool isNeeded = true);
     void createImages(Images& images, const Plan& plan, VkExtent2D extent);
     void createImages(); // all that are missing
+    void createGlow(Glow& glow, const Plan& plan, glm::uvec2 size);
     void dropImages();
     bool makeRoomForShadows(Images& images, const Plan& plan, VkExtent2D extent); // true: the buffers are new
     void prepareScene(const SceneView& view);
@@ -148,7 +152,11 @@ private:
     void waitForLastFrame(VkCommandBuffer cmd);
     void run(VkCommandBuffer cmd, ComputePass& pass, const Variant& variant, std::initializer_list<Use> uses, glm::uvec2 pixels);
     void recordScene(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer, const Target& target); // everything before the upscaler
+    void recordSky(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer, const Plan& plan);
     void recordHaze(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer, const Target& target);
+    void recordGlow(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer, const Variant& down, RenderImage& picture, glm::uvec2 size, Glow& glow);
+    void recordMeter(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer);
+    float exposureFor(const RenderSettings& settings) const;
     void recordFast(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer, const Target& target);
     void recordPaths(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer, const Target& target);
     LightOptions lightOptions(const RenderSettings& settings, bool followsPaths, float seconds) const;
@@ -167,15 +175,21 @@ private:
     Plan plan_;
     bool isReady_ = false, isCompiling_ = false; // is there a plan with pipelines? is there going to be a new one?
 
-    ComputePass pick_, primary_, light_, reflect_, filter_, combine_, grid_, caustics_, shadows_, reuse_, paths_, frontPaths_, lightHistory_, lightFilter_, frontHistory_, frontFilter_, shadowHistory_, shadowFilter_, resolve_, hazeGrid_, haze_, upscale_, finish_, captureAdd_, captureShow_, captureSave_;
+    ComputePass pick_, sky_, primary_, light_, reflect_, filter_, combine_, grid_, caustics_, shadows_, reuse_, paths_, frontPaths_, lightHistory_, lightFilter_, frontHistory_, frontFilter_, shadowHistory_, shadowFilter_, resolve_, hazeGrid_, haze_, upscale_, glow_, meter_, finish_, captureAdd_, captureShow_, captureSave_;
     std::unique_ptr<Capture> capture_; // while a large picture is made
     std::chrono::steady_clock::time_point nextShaderCheck_{};
 
     Images images_;
     std::array<RenderImage, 2> history_; // of the upscaler
     RenderImage still_, picture_, output_;
+    Glow glowImages_;
     Barriers barriers_;
     uint32_t historyIndex_ = 0; // the one that was written last
+
+    CameraEffects effects_; // of the last view
+    AutomaticExposure exposure_;
+    std::array<RenderBuffer, gpu::kFramesInFlight> measured_; // see meter.comp
+    std::array<bool, gpu::kFramesInFlight> isMeasured_{};     // in these frames
 
     ResolutionScaler scaler_;
     float refreshRate_ = 0.0f;
@@ -186,6 +200,8 @@ private:
     std::vector<Uuid> lastMainLamps_;
     bool hasChanged_ = true, forgetHistory_ = true, forgetShadows_ = true;
     bool causticsAreOld_ = true;
+    glm::vec2 skyIsFor_{-1.0f};    // how high the sun was and how dusty the air when the tables of the realistic sky were made
+    bool skyIsOld_ = true;         // something else of it has changed
     uint32_t stillSamples_ = 0; // since anything has changed
     uint32_t sampleIndex_ = 0;  // of the random numbers: it never starts again
     uint32_t frameIndex_ = 0;

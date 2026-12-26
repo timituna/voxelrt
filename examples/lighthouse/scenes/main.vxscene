@@ -16,6 +16,7 @@
           "value": "Scene settings"
         },
         "Environment": {
+          "sky": "realistic",
           "skyTop": [
             0.07999999821186066,
             0.12999999523162842,
@@ -26,7 +27,31 @@
             0.4000000059604645,
             0.3199999928474426
           ],
-          "ambient": 0.550000011920929
+          "ambient": 0.550000011920929,
+          "visibility": 3500.0,
+          "hazeColor": [
+            0.8500000238418579,
+            0.8999999761581421,
+            1.0
+          ],
+          "glare": 0.5,
+          "fogStrength": 0.0,
+          "fogHeight": 10.0,
+          "skyImage": null,
+          "skyBrightness": 2.0,
+          "skyRotation": 0.0,
+          "timeOfDay": 17.399999618530273,
+          "sunHeight": 0.8700000047683716,
+          "north": 0.0,
+          "air": 0.20000000298023224
+        },
+        "Scripts": {
+          "list": [
+            {
+              "script": "11687400-e000-4000-8000-0000000000cd",
+              "properties": {}
+            }
+          ]
         }
       }
     },
@@ -61,6 +86,17 @@
           "turnSpeed": 1.570796012878418,
           "lowestAngle": -1.3962630033493042,
           "highestAngle": 1.3962630033493042
+        },
+        "CameraEffects": {
+          "exposure": 1.0,
+          "automaticExposure": true,
+          "exposureSpeed": 1.0,
+          "lowestExposure": 0.25,
+          "highestExposure": 4.0,
+          "glow": 0.25,
+          "glowSize": 0.6000000238418579,
+          "blur": 0.0,
+          "focusDistance": 0.0
         }
       }
     },
@@ -68,7 +104,7 @@
       "id": "11687400-e000-4000-8000-000000000192",
       "components": {
         "Name": {
-          "value": "Evening sun"
+          "value": "Sun"
         },
         "Transform": {
           "position": [
@@ -86,10 +122,10 @@
         "SunLight": {
           "color": [
             1.0,
-            0.550000011920929,
-            0.30000001192092896
+            0.949999988079071,
+            0.8799999952316284
           ],
-          "intensity": 1.7999999523162842,
+          "intensity": 4.0,
           "size": 0.00925000011920929
         }
       }

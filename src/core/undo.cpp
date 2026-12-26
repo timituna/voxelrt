@@ -90,7 +90,7 @@ void addInverse(std::vector<Command>& inverses, Command inverse) {
 }
 
 // The definitions that lose a user, a blueprint or their outer group with the change that `inverse` takes back, and the
-// images that lose a material.
+// images that lose a material or are not the sky any more.
 void addReleased(const Command& inverse, std::vector<Uuid>& released, std::vector<Uuid>& images) {
     const auto addImages = [&](const MaterialAsset& material) {
         for (const Uuid id : material.images)
@@ -101,6 +101,7 @@ void addReleased(const Command& inverse, std::vector<Uuid>& released, std::vecto
     if (const auto* c = std::get_if<DestroyImage>(&inverse)) images.push_back(c->id); // new, but maybe for nothing
     const auto add = [&](const AnyComponent& component) {
         if (const GroupRef* ref = std::get_if<GroupRef>(&component)) released.push_back(ref->definition);
+        if (const Environment* environment = std::get_if<Environment>(&component); environment && !environment->skyImage.isNull()) images.push_back(environment->skyImage);
     };
     if (const auto* c = std::get_if<CreateEntity>(&inverse)) std::for_each(c->components.begin(), c->components.end(), add);
     if (const auto* c = std::get_if<SetComponent>(&inverse)) add(c->value);

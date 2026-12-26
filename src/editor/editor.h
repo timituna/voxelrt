@@ -97,9 +97,9 @@ struct FrameInfo {
 enum class Request { Undo, Redo, Save, CloseProject, Quit, BrowseForProject, BrowseForVoxFile, BrowseForImage, Play, Pause, Step, Stop, BrowseForPreset, BrowseForCaptures };
 enum class UnsavedAnswer { Save, Discard, Cancel };
 
-struct ImageChoice { // a file for one side of a material
+struct ImageChoice { // a file for one side of a material, or for the sky
     std::string path;
-    Uuid material;
+    Uuid material; // null: the sky
     Side side = Side::Top;
 };
 
@@ -127,6 +127,7 @@ struct ViewAdditions {
     Uuid openGroup;                    // seen first; everything else is dimmed
     VoxelVolume* selection = nullptr;  // the selected voxels, also while they are moved; null = there are none
     glm::ivec3 selectionOrigin{0};
+    bool cameraEffects = true;         // of the active camera
 };
 
 class Editor {

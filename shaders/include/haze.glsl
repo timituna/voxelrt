@@ -43,7 +43,7 @@ float hazeReaches(vec3 origin, vec3 dir, float amount, float most) {
 
 // The light of the sky that haze scatters towards the camera, for each part of light that it takes away.
 vec3 hazeGlow() {
-    return scene.hazeColor * mix(scene.skyBottom, scene.skyTop, 0.5) * scene.ambient;
+    return scene.hazeColor * mix(skyLight(vec3(0.0, -1.0, 0.0)), skyLight(vec3(0.0, 1.0, 0.0)), 0.5) * scene.ambient;
 }
 
 // Of light from this far away. For reflections: there are no beams in them.

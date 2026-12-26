@@ -4,11 +4,17 @@
 #include "include/image_pass.glsl"
 #include "include/tonemap.glsl"
 
+layout(constant_id = 6) const bool GLOW = false;
+
 layout(set = 1, binding = 0, rgba16f) uniform readonly image2D pictureImage;
 layout(set = 1, binding = 1, rgba8) uniform writeonly image2D outputImage;
+layout(set = 1, binding = 2) uniform sampler2D glowImage;
 
 vec3 colorAt(ivec2 pixel) {
-    return toneMap(imageLoad(pictureImage, clamp(pixel, ivec2(0), ivec2(frame.outputSize) - 1)).rgb * frame.exposure);
+    pixel = clamp(pixel, ivec2(0), ivec2(frame.outputSize) - 1);
+    vec3 color = imageLoad(pictureImage, pixel).rgb;
+    if (GLOW) color = mix(color, textureLod(glowImage, (vec2(pixel) + 0.5) / vec2(frame.outputSize), 0.0).rgb, frame.glow);
+    return toneMap(color * frame.exposure);
 }
 
 void main() {

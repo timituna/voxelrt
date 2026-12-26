@@ -89,12 +89,12 @@ struct SetMaterial {
     Uuid id;
     MaterialAsset value;
 };
-struct CreateImage { // for materials to use
+struct CreateImage { // for materials and the sky
     Uuid id;
     std::string name; // of the file it came from
     ImageAsset image; // without a file: a placeholder for one that is missing
 };
-struct DestroyImage { // rejected while materials have it
+struct DestroyImage { // rejected while something uses it
     Uuid id;
 };
 // Script files are found in the project's folder. The project remembers which id belongs to which file (design v3 10.2).

@@ -81,14 +81,17 @@ HeadlessResult renderHeadless(gpu::Context& context, World& world, const Headles
 
     // The same phases as the windowed loop, minus platform, UI and present.
     const auto isDone = [&] { return desc.capture ? renderer.captureProgress() && renderer.captureProgress()->isDone : renderer.samples() >= desc.samples; };
+    const bool hasEffects = !world.registry().view<const CameraEffects>().empty();
+    const uint32_t before = std::max(desc.playFrames, desc.capture && hasEffects ? gpu::kFramesInFlight + 2 : 0); // so that the exposure is known
     for (uint32_t frame = 0; frame < desc.playFrames || !isDone(); ++frame) {
-        if (desc.capture && frame >= desc.playFrames && !renderer.captureProgress()) renderer.startCapture(captureDesc(*desc.capture));
+        if (desc.capture && frame >= before && !renderer.captureProgress()) renderer.startCapture(captureDesc(*desc.capture));
         if (desc.game && frame < desc.playFrames) {
             const auto start = std::chrono::steady_clock::now();
             desc.game->advance(Game::kStep);
             play.add("play", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         } else if (!desc.game) updateDerived(world);
         render::ViewOptions options;
+        if (!desc.game) options.seconds = 1e3f; // what changes gradually has had its time
         if (desc.game) options.particles = desc.game->particles();
         if (desc.camera) options.camera = render::ViewOptions::Pose{desc.camera->position, rotation(*desc.camera), desc.camera->fov ? std::optional(glm::radians(*desc.camera->fov)) : std::nullopt};
         const render::SceneView view = render::extract(desc.game ? desc.game->world() : world, options);

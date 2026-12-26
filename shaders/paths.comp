@@ -51,7 +51,7 @@ void main() {
         startSurface = surfaceSeen(start, seen);
     }
     if (!FRONT && (seen.x & kSeenParticle) != 0u) {   // too small and too quick for more than this
-        imageStore(diffuseImage, pixel, vec4(skyGradient(start.normal), 0.0));
+        imageStore(diffuseImage, pixel, vec4(skyLight(start.normal), 0.0));
         imageStore(specularImage, pixel, vec4(0.0));
         return;
     }
@@ -160,7 +160,7 @@ void main() {
                 throughput = vec3(1.0);
                 continue;
             }
-            if (!BOUNCES && isFirst) gathered[0] += skyGradient(hit.normal) * scene.ambient;
+            if (!BOUNCES && isFirst) gathered[0] += skyLight(hit.normal) * scene.ambient;
             if (!ends && bounce >= 2u) {   // dark paths end early, and the others make up for them
                 const float goesOn = clamp(largest(throughput), 0.05, 1.0);
                 if (choice.y >= goesOn) ends = true;
@@ -257,7 +257,7 @@ void main() {
         }
         if (OCCLUSION && !BOUNCES) {
             const float open = isHit ? mix(1.0, next.t / frame.aoDistance, frame.aoStrength) : 1.0;
-            gathered[0] += skyGradient(hit.normal) * scene.ambient * open;
+            gathered[0] += skyLight(hit.normal) * scene.ambient * open;
             break;
         }
         travelled += isHit ? next.t : 0.0;
@@ -272,7 +272,7 @@ void main() {
             isLost = true;
         }
         if (!isHit || isLost) {
-            if (!isLost) found += throughput * light * skyGradient(path.ray.dir);
+            if (!isLost) found += throughput * light * skyAt(path.ray.dir, bounce == 1u && showsMirrored > 0.5 ? startSurface.alpha : 0.25);
             if (bounce == 1u) reach[lobe] = max(reach[lobe], 10000.0);
             isUnderway = false;
             // Nothing is there that could reflect more.
@@ -337,7 +337,7 @@ void main() {
     }
 
     if (FRONT) {
-        if (!startMirrors || !BOUNCES) gathered[1] += startShare * skyGradient(reflect(-startV, start.normal)) * scene.ambient * (1.0 - startSurface.alpha);
+        if (!startMirrors || !BOUNCES) gathered[1] += startShare * skyLight(reflect(-startV, start.normal)) * scene.ambient * (1.0 - startSurface.alpha);
         const vec3 all = (gathered[0] * startSurface.diffuse + gathered[1] + gathered[2]) / frontWeight(front);
         imageStore(diffuseImage, pixel, vec4(min(all, vec3(60000.0)), startMirrors ? reach[1] : 0.0));
         return;
@@ -345,7 +345,7 @@ void main() {
 
     // Direct light was asked for each path. Surfaces that send no ray mirror as much light as comes from everywhere.
     vec3 diffuse = gathered[0] / float(paths), specular = gathered[1] / (float(paths) * startShare);
-    if (!startMirrors || !BOUNCES) specular += BOUNCES ? diffuse : skyGradient(reflect(-startV, start.normal)) * scene.ambient * (1.0 - startSurface.alpha);
+    if (!startMirrors || !BOUNCES) specular += BOUNCES ? diffuse : skyLight(reflect(-startV, start.normal)) * scene.ambient * (1.0 - startSurface.alpha);
     if (largest(startSurface.f0) <= 0.0) specular = vec3(0.0);
     if (!isRough) diffuse = vec3(0.0);
     imageStore(diffuseImage, pixel, vec4(min(diffuse, vec3(60000.0)), reach[0]));

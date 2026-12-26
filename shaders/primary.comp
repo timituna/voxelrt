@@ -52,7 +52,7 @@ void main() {
         isFromCamera = false;
         seesParticles = false;
         if (!isHit) {
-            radiance += throughput * (isMirrored ? skyGradient(path.ray.dir) : sky(path.ray.dir));   // the sun lights the mirror already
+            radiance += throughput * (isMirrored ? skyAt(path.ray.dir, 0.0) : sky(path.ray.dir));   // the sun lights the mirror already
             if (i == 0u && scene.dimSky != 0u) seen.x |= kShownDimmed;
             break;
         }
@@ -97,7 +97,7 @@ void main() {
                 }
             } else {   // no ray for the second one: it mirrors the sky
                 radiance += throughput * sunAndLights(shaded, surface, v, throughput, SURFACE_SHADOWS);
-                radiance += throughput * scene.ambient * (surface.diffuse * skyGradient(hit.normal) + (1.0 - surface.alpha) * fresnel * skyGradient(reflect(path.ray.dir, shaded.normal)));
+                radiance += throughput * scene.ambient * (surface.diffuse * skyLight(hit.normal) + (1.0 - surface.alpha) * fresnel * skyLight(reflect(path.ray.dir, shaded.normal)));
             }
             throughput *= transmission * (1.0 - fresnel);
             goThrough(path, hit, shaded.normal, nextSample2D());

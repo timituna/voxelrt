@@ -92,7 +92,7 @@ private:
         if (ImGui::MenuItem("Camera")) {
             Transform pose = inFrontOfCamera(c_.world, level, 0.0f);
             pose.rotation = cameraRotation();
-            create("Camera", {pose, Camera{}});
+            create("Camera", {pose, Camera{}, kNewCameraEffects});
         }
         if (ImGui::MenuItem("Particles")) create("Particles", {inFrontOfCamera(c_.world, level, 40.0f), ParticleEmitter{}});
         ImGui::SetItemTooltip("Small coloured cubes for smoke, sparks or spray. They appear when the scene is played.");
