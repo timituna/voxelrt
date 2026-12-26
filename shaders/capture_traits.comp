@@ -1,0 +1,42 @@
+// What the pixels of a captured picture show on the mean of all samples, and how much these differ. With that the picture can be
+// cleaned when it is done, see capture_clean.comp (design v4 4).
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "include/trace.glsl"
+
+layout(set = 1, binding = 0, rgba16f) uniform readonly image2D colorImage;
+layout(set = 1, binding = 1, rgba16f) uniform readonly image2D throughputImage;
+layout(set = 1, binding = 2, rgba32f) uniform readonly image2D positionImage;
+layout(set = 1, binding = 3, rgba32ui) uniform readonly uimage2D surfaceImage;
+layout(set = 1, binding = 4, rgba16f) uniform image2D colourSeenImage;  // rgb: of the surface; a: how much of it is seen in a mirror or through something that bends light
+layout(set = 1, binding = 5, rgba16f) uniform image2D placeSeenImage;   // rgb: its normal; a: how far away it is
+layout(set = 1, binding = 6, r32f) uniform image2D squaresImage;        // the sum of the squares of the brightness
+
+const uint kEnough = 256u;   // more samples do not change what is seen
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, ivec2(frame.renderSize)))) return;
+    const ivec2 place = pixel + ivec2(frame.origin);
+    const uint n = step_.stillSamples;
+    const float brightness = luminance(imageLoad(colorImage, pixel).rgb);
+    imageStore(squaresImage, place, vec4((n > 1u ? imageLoad(squaresImage, place).r : 0.0) + brightness * brightness));
+    if (n > kEnough) return;
+
+    const uvec4 seen = imageLoad(surfaceImage, pixel);
+    vec4 colour = vec4(1.0, 1.0, 1.0, 0.0), where = vec4(0.0, 0.0, 0.0, frame.camera.maxDistance);
+    if ((seen.x & (kSeen | kSeenParticle)) == kSeen) {
+        const vec4 position = imageLoad(positionImage, pixel);
+        Hit hit = unpackHit(position.xyz, position.w, seen.x, seen.y, seen.z);
+        const Surface surface = surfaceSeen(hit, seen);
+        const vec3 share = mirroredShare(surface, max(dot(hit.normal, -unpackDirection(seen.w)), 0.0));
+        colour = vec4(imageLoad(throughputImage, pixel).rgb * (surface.diffuse + share), (seen.x & kMirrored) != 0u ? 1.0 : 0.0);
+        where = vec4(hit.normal, min(position.w, frame.camera.maxDistance));
+    }
+    if (n > 1u) {
+        colour = mix(imageLoad(colourSeenImage, place), colour, 1.0 / float(n));
+        where = mix(imageLoad(placeSeenImage, place), where, 1.0 / float(n));
+    }
+    imageStore(colourSeenImage, place, colour);
+    imageStore(placeSeenImage, place, where);
+}

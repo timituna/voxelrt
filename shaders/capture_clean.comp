@@ -1,0 +1,79 @@
+// Takes the grain out of a captured picture (design v4 4). As in the filter of the real-time picture, every pass looks at 5 x 5
+// pixels, each time twice as far apart, and takes those that belong to the same surface. Here it is also known how much the samples
+// of each pixel differ, and only what differs less than that from its neighbours is smoothed. So the more samples there are, the
+// less this changes.
+// step_.pass: 0: light without the colour of the surfaces, and how uncertain it is; then the passes; the last one also puts the
+// colour back.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "include/trace.glsl"
+
+layout(constant_id = 6) const uint LAST_PASS = 1u;
+
+layout(set = 1, binding = 0, rgba32f) uniform readonly image2D sumImage;
+layout(set = 1, binding = 1, r32f) uniform readonly image2D squaresImage;
+layout(set = 1, binding = 2, rgba16f) uniform readonly image2D colourSeenImage;
+layout(set = 1, binding = 3, rgba16f) uniform readonly image2D placeSeenImage;
+layout(set = 1, binding = 4, rgba16f) uniform readonly image2D sourceImage;
+layout(set = 1, binding = 5, rgba16f) uniform writeonly image2D targetImage;   // a: standard deviation of the brightness
+
+vec3 colourAt(ivec2 pixel) { return max(imageLoad(colourSeenImage, pixel).rgb, vec3(0.02)); }
+
+vec4 prepared(ivec2 pixel) {
+    const vec4 sum = imageLoad(sumImage, pixel);
+    const float n = max(sum.a, 1.0);
+    const vec3 mean = sum.rgb / n, colour = colourAt(pixel);
+    const float brightness = luminance(mean), variance = max(imageLoad(squaresImage, pixel).r / n - brightness * brightness, 0.0);
+    // With a single sample nothing is known about the others.
+    const float deviation = n > 1.5 ? sqrt(variance / (n - 1.0)) : brightness;
+    return min(vec4(mean / colour, deviation / luminance(colour)), vec4(60000.0));
+}
+
+vec3 placeOf(ivec2 pixel, float distance) { return rayThrough((vec2(pixel) + 0.5) / vec2(frame.pictureSize)).dir * distance; }
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy), size = ivec2(frame.pictureSize);
+    if (any(greaterThanEqual(pixel, size))) return;
+    if (step_.pass == 0u) {
+        imageStore(targetImage, pixel, prepared(pixel));
+        return;
+    }
+    const float weights[3] = float[](1.0, 2.0 / 3.0, 1.0 / 6.0);
+    const int spacing = 1 << (step_.pass - 1u);
+    const vec4 own = imageLoad(sourceImage, pixel), colour = imageLoad(colourSeenImage, pixel), seen = imageLoad(placeSeenImage, pixel);
+    // A few samples say little about how much a pixel can differ, so those next to it are asked as well.
+    float variance = 0.0, all = 0.0;
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x) {
+            const ivec2 other = clamp(pixel + ivec2(x, y), ivec2(0), size - 1);
+            const float weight = float((2 - abs(x)) * (2 - abs(y))), deviation = imageLoad(sourceImage, other).a;
+            variance += weight * deviation * deviation;
+            all += weight;
+        }
+    const float unsure = 3.0 * sqrt(variance / all) + 1e-6, brightness = luminance(own.rgb);
+    const vec3 place = placeOf(pixel, seen.a);
+    const float pixelSize = frame.footprint * seen.a, isMirrored = colour.a;
+
+    vec3 sum = own.rgb;
+    float total = 1.0, variances = own.a * own.a;
+    for (int y = -2; y <= 2; ++y)
+        for (int x = -2; x <= 2; ++x) {
+            const ivec2 other = pixel + ivec2(x, y) * spacing;
+            if ((x == 0 && y == 0) || any(lessThan(other, ivec2(0))) || any(greaterThanEqual(other, size))) continue;
+            const vec4 light = imageLoad(sourceImage, other), otherColour = imageLoad(colourSeenImage, other), otherSeen = imageLoad(placeSeenImage, other);
+            const vec3 turned = otherSeen.xyz - seen.xyz, painted = otherColour.rgb - colour.rgb;
+            // How far the other place is in front of this surface or behind it. What a mirror shows is not where it seems to be, so there
+            // only the distance counts.
+            const float apart = mix(abs(dot(placeOf(other, otherSeen.a) - place, seen.xyz)) / (1.0 + 2.0 * pixelSize),
+                                    abs(otherSeen.a - seen.a) / (1.0 + 0.1 * seen.a), isMirrored);
+            const float weight = weights[abs(x)] * weights[abs(y)] *
+                                 exp(-abs(luminance(light.rgb) - brightness) / unsure - 20.0 * dot(turned, turned) - 10.0 * dot(painted, painted) - apart -
+                                     10.0 * abs(otherColour.a - colour.a));
+            sum += weight * light.rgb;
+            variances += weight * weight * light.a * light.a;
+            total += weight;
+        }
+    vec3 result = sum / total;
+    if (step_.pass == LAST_PASS) result = min(result * colourAt(pixel), vec3(60000.0));
+    imageStore(targetImage, pixel, vec4(result, step_.pass == LAST_PASS ? 1.0 : sqrt(variances) / total));
+}

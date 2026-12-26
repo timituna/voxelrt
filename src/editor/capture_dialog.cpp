@@ -71,7 +71,9 @@ void drawSetup(const PanelContext& c, CaptureSettings& s, bool& changed) {
         {"width", "In pixels, up to 7680. Independent of the size of the window."}, {"height", "In pixels, up to 7680."},
         {"samples", "More means less grain and takes longer, in proportion. 0: until you stop it."},
         {"bounces", "How often light goes on from one surface to the next. Closed rooms need more than places under the sky."},
-        {"format", "PNG: as it looks on the screen. HDR: with the full range of brightness, for changing it in other programs."}};
+        {"format", "PNG: as it looks on the screen. HDR: with the full range of brightness, for changing it in other programs."},
+        {"denoise", "Smooths the grain that is left when the picture is saved, for example in rooms with a small window. Fine patterns of light can get softer. "
+                    "It needs more of the graphics memory."}};
     FieldEditor fields;
     fields.help = &kHelp;
     fields("width", s.width, Range{16.0f, 7680.0f});
@@ -85,6 +87,7 @@ void drawSetup(const PanelContext& c, CaptureSettings& s, bool& changed) {
     fields("samples", s.samples, Range{0.0f, 1000000.0f});
     fields("bounces", s.bounces, Range{0.0f, 32.0f});
     fields("format", s.format, Choices{kCaptureFormatNames});
+    fields("denoise", s.denoise);
     changed |= fields.changed;
 
     if (ImGui::TreeNode("Light and materials")) {

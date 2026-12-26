@@ -590,6 +590,17 @@ void GpuScene::updateTextures(const SceneView& view) {
     }
 }
 
+VkDeviceSize GpuScene::imageMemory() const {
+    VkDeviceSize sum = 0;
+    for (const Texture& texture : textures_) {
+        if (texture.image.handle() == VK_NULL_HANDLE) continue;
+        const VkExtent3D extent = texture.image.extent();
+        const VkDeviceSize perPixel = texture.image.format() == VK_FORMAT_R16G16B16A16_SFLOAT ? 8 : 4;
+        sum += VkDeviceSize(extent.width) * extent.height * perPixel * 4 / 3; // with the smaller ones for far away
+    }
+    return sum;
+}
+
 // The heights of all waters, one after another. They change in every frame while there are waves.
 void GpuScene::updateWater(const SceneView& view) {
     std::vector<uint64_t> revisions;

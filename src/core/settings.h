@@ -154,6 +154,7 @@ struct CaptureSettings {
     uint32_t samples = 512;  // of each pixel; 0: until the user stops it
     uint32_t bounces = 8;    // instead of those in `render`
     CaptureFormat format = CaptureFormat::Png;
+    bool denoise = false;    // takes out the grain that is left at the end
     RenderSettings render = captureSettings(); // the parts about light and materials
     bool operator==(const CaptureSettings&) const = default;
 };
@@ -245,6 +246,7 @@ template <class V> void visit(CaptureSettings& s, V& v) {
     v("samples", s.samples, Range{0.0f, 1000000.0f});
     v("bounces", s.bounces, Range{0.0f, 32.0f});
     v("format", s.format, Choices{kCaptureFormatNames});
+    v("denoise", s.denoise);
 }
 template <class V> void visit(DisplaySettings& s, V& v) {
     v("vsync", s.vsync);

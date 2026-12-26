@@ -294,6 +294,7 @@ void openGroup(const PanelContext& c, Uuid group); // null: back to the scene
 void leaveGroup(const PanelContext& c);            // to the level above
 std::string describe(const PanelContext& c, std::size_t voxels, const std::vector<Uuid>& entities); // "12 voxels, 2 groups"
 std::string describeSelection(const PanelContext& c);
+std::string memoryWarning(const FrameInfo& f); // empty: there is enough left on the graphics card
 
 // What the menus, buttons and keys do with whatever is selected.
 void deleteSelected(const PanelContext& c);

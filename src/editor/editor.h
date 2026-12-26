@@ -90,6 +90,8 @@ struct FrameInfo {
     std::string renderProblem; // why some voxels are not shown
     uint64_t memoryUsed = 0, memoryBudget = 0; // bytes
     uint64_t voxelMemory = 0;                  // of these, for voxels
+    uint64_t imageMemory = 0;                  // and for the images of materials and the sky
+    uint32_t lampsMarked = 0, lampsUsed = 0;   // as important, and those that are main lights
     bool validationActive = false;
     uint32_t validationMessages = 0;
 };

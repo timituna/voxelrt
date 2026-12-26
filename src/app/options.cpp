@@ -110,6 +110,8 @@ Options parseOptions(int argc, const char* const* argv) {
             options.mode = Mode::Headless;
             options.capture = true;
             options.headlessOutput = value();
+        } else if (flag == "--denoise") {
+            options.denoise = true;
         } else if (flag == "--scene") {
             const std::string_view name = value();
             if (name == "default") options.scene = SceneKind::Default;
@@ -163,6 +165,7 @@ std::string usage() {
            "  --headless FILE.png   render without a window and write a PNG; prints GPU times\n"
            "  --capture FILE        the same with path tracing and no limit for the size, which can be up to 8K:\n"
            "                        a .png, or a .hdr with the full range of brightness\n"
+           "  --denoise             with --capture: smooth the grain that is left\n"
            "  --self-test           report Vulkan devices, render a test image and compare it\n"
            "  --version, --help\n"
            "\n"

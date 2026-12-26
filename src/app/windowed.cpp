@@ -549,6 +549,9 @@ private:
         info.memoryUsed = memory.used;
         info.memoryBudget = memory.budget;
         info.voxelMemory = renderer_->voxelMemory();
+        info.imageMemory = renderer_->imageMemory();
+        info.lampsMarked = renderer_->lamps().marked();
+        info.lampsUsed = renderer_->lamps().used();
         info.validationMessages = validation_->messages;
         info.gpuPasses.clear();
         for (const gpu::PassTime& pass : passTimes_) info.gpuPasses.push_back({pass.name, pass.ms});
@@ -562,7 +565,7 @@ private:
                               .isSaving = capture_.isSaving(), .samples = progress ? progress->samples : 0, .wanted = progress ? progress->wanted : 0,
                               .part = progress ? progress->part : 0.0, .seconds = capture_.seconds(), .secondsLeft = capture_.secondsLeft(),
                               .folder = captureFolder().string(), .savedAs = capture_.savedAs(), .problem = capture_.problem(),
-                              .bytesNeeded = render::Renderer::captureMemory({wanted.width, wanted.height})};
+                              .bytesNeeded = render::Renderer::captureMemory({wanted.width, wanted.height}, wanted.denoise)};
     }
     // The one of the project, unless the user has chosen another one.
     fs::path captureFolder() const {

@@ -215,17 +215,18 @@ VX_TEST("quality.each_setting_works_alone") { // design v4 13.2: no message, and
     withGpu([](gpu::Context& context) {
         Corner corner;
         Session session(context, {96, 54});
-        for (const auto& [name, value] : allValues()) {
-            RenderSettings settings = fixedScale({});
-            std::string problem;
-            CHECK_MSG(setByText(settings, name, value, problem), "{}", problem);
-            session.settings = settings;
-            const std::vector<uint8_t> image = session.image(corner.world, settings.samplesPerPixel);
-            double brightness = 0.0;
-            for (const uint8_t v : image) brightness += v;
-            brightness /= double(image.size());
-            CHECK_MSG(brightness > 60.0 && brightness < 230.0, "{} = {}: {}", name, value, brightness);
-        }
+        for (const RenderMode mode : {RenderMode::Fast, RenderMode::PathTraced})
+            for (const auto& [name, value] : allValues()) {
+                RenderSettings settings = fixedScale(defaultsOf(mode));
+                std::string problem;
+                CHECK_MSG(setByText(settings, name, value, problem), "{}", problem);
+                session.settings = settings;
+                const std::vector<uint8_t> image = session.image(corner.world, settings.samplesPerPixel);
+                double brightness = 0.0;
+                for (const uint8_t v : image) brightness += v;
+                brightness /= double(image.size());
+                CHECK_MSG(brightness > 60.0 && brightness < 230.0, "{} = {}: {}", name, value, brightness);
+            }
     });
 }
 
@@ -235,8 +236,8 @@ VX_TEST("quality.settings_work_together") { // likewise: random combinations, ch
         Session session(context, {96, 54});
         const std::vector<std::pair<std::string, std::string>> all = allValues();
         std::mt19937 rng(4);
-        session.settings = fixedScale({});
-        for (int i = 0; i < 60; ++i) {
+        for (int i = 0; i < 90; ++i) {
+            if (i % 45 == 0) session.settings = fixedScale(defaultsOf(i == 0 ? RenderMode::Fast : RenderMode::PathTraced));
             for (int change = 0; change < 3; ++change) {
                 const auto& [name, value] = all[rng() % all.size()];
                 std::string problem;
@@ -259,9 +260,10 @@ VX_TEST("quality.settings_work_together") { // likewise: random combinations, ch
 }
 
 VX_TEST("golden.presets") { // what most users see
-    for (const Preset preset : {Preset::Low, Preset::Medium, Preset::High, Preset::Ultra}) {
-        const RenderSettings settings = fixedScale(presetOf(RenderMode::Fast, preset), presetOf(RenderMode::Fast, preset).lowestScale);
-        const std::string name = std::format("preset_fast_{}.png", kPresetNames[std::size_t(preset)]);
-        checkGolden(app::SceneKind::Glass, name.c_str(), {.extent = app::kGoldenExtent, .samples = 4, .settings = settings});
-    }
+    for (const auto& [mode, prefix] : {std::pair{RenderMode::Fast, "preset_fast"}, std::pair{RenderMode::PathTraced, "preset_path_traced"}})
+        for (const Preset preset : {Preset::Low, Preset::Medium, Preset::High, Preset::Ultra}) {
+            const RenderSettings settings = fixedScale(presetOf(mode, preset), presetOf(mode, preset).lowestScale);
+            const std::string name = std::format("{}_{}.png", prefix, kPresetNames[std::size_t(preset)]);
+            checkGolden(app::SceneKind::Glass, name.c_str(), {.extent = app::kGoldenExtent, .samples = 4, .settings = settings});
+        }
 }

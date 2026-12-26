@@ -216,6 +216,7 @@ void drawMaterialsPanel(const PanelContext& c) {
     if (fields.changed) c.change("Change material " + quoted(name), {SetMaterial{id, material}});
     if (material.metallic > 0.5f && !c.frame.settings.render().reflections)
         warningText("Metals look dark while reflections are off (Settings tab).");
+    if (const std::string text = memoryWarning(c.frame); !text.empty()) warningText(text.c_str()); // here images are added
     if (!c.isPlaying()) drawMakeUnique(c, number);
     ImGui::PopID();
     ImGui::End();

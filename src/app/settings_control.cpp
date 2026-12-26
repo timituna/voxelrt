@@ -62,6 +62,7 @@ CaptureSettings headlessCapture(const Options& flags) {
     capture.width = size.x;
     capture.height = size.y;
     capture.samples = flags.samples.value_or(64);
+    capture.denoise = flags.denoise;
     capture.format = flags.headlessOutput.ends_with(".hdr") ? CaptureFormat::Hdr : CaptureFormat::Png;
     capture.render.bounces = 8; // the most that --set accepts
     applyFlags(flags, capture.render, RenderMode::PathTraced);

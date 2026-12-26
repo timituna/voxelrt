@@ -63,8 +63,10 @@ Renderer::Renderer(gpu::Context& context, const RendererDesc& desc)
       meter_(context, scene_.setLayout(), desc.shaderDir, "exposure", {As::Sampled, As::BufferWrite}, false, "meter"),
       finish_(context, scene_.setLayout(), desc.shaderDir, "finish", {As::Read, As::Write, As::Sampled}, false),
       captureAdd_(context, scene_.setLayout(), desc.shaderDir, "capture sum", {As::Read, As::ReadWrite}, false, "capture_add"),
-      captureShow_(context, scene_.setLayout(), desc.shaderDir, "capture view", {As::Read, As::Write, As::Sampled}, false, "capture_show"),
-      captureSave_(context, scene_.setLayout(), desc.shaderDir, "capture file", {As::Read, As::BufferWrite, As::Sampled}, false, "capture_save") {
+      captureTraits_(context, scene_.setLayout(), desc.shaderDir, "capture traits", {As::Read, As::Read, As::Read, As::Read, As::ReadWrite, As::ReadWrite, As::ReadWrite}, true, "capture_traits"),
+      captureClean_(context, scene_.setLayout(), desc.shaderDir, "capture denoiser", {As::Read, As::Read, As::Read, As::Read, As::Read, As::Write}, true, "capture_clean"),
+      captureShow_(context, scene_.setLayout(), desc.shaderDir, "capture view", {As::Sampled, As::Write, As::Sampled}, false, "capture_show"),
+      captureSave_(context, scene_.setLayout(), desc.shaderDir, "capture file", {As::Sampled, As::BufferWrite, As::Sampled}, false, "capture_save") {
     for (RenderBuffer& buffer : measured_)
         buffer.buffer = gpu::Buffer(context_, {.size = sizeof(float) * gpu::kMeterSize.x * gpu::kMeterSize.y, .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, .memory = gpu::Memory::Readback, .name = "measured light"});
     createImages();
@@ -140,7 +142,7 @@ Renderer::Plan Renderer::planFor(const RenderSettings& s, bool followsPaths, boo
 }
 
 std::vector<ComputePass*> Renderer::passes() {
-    return {&pick_, &sky_, &primary_, &light_, &reflect_, &filter_, &combine_, &grid_, &caustics_, &photons_, &shadows_, &reuse_, &paths_, &frontPaths_, &lightHistory_, &frontHistory_, &lightFilter_, &frontFilter_, &shadowHistory_, &shadowFilter_, &resolve_, &hazeGrid_, &haze_, &upscale_, &blur_, &glow_, &meter_, &finish_, &captureAdd_, &captureShow_, &captureSave_};
+    return {&pick_, &sky_, &primary_, &light_, &reflect_, &filter_, &combine_, &grid_, &caustics_, &photons_, &shadows_, &reuse_, &paths_, &frontPaths_, &lightHistory_, &frontHistory_, &lightFilter_, &frontFilter_, &shadowHistory_, &shadowFilter_, &resolve_, &hazeGrid_, &haze_, &upscale_, &blur_, &glow_, &meter_, &finish_, &captureAdd_, &captureTraits_, &captureClean_, &captureShow_, &captureSave_};
 }
 
 bool Renderer::request(const Plan& plan) {
@@ -712,7 +714,7 @@ void Renderer::recordMeter(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTime
     timer.endPass(cmd, frameSlot, meter_.name());
 }
 
-void Renderer::recordGlow(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer, const Variant& down, RenderImage& picture, glm::uvec2 size, Glow& glow) {
+void Renderer::recordGlow(VkCommandBuffer cmd, const Variant& down, RenderImage& picture, glm::uvec2 size, Glow& glow) {
     const Variant up = backUp(down);
     const gpu::Step before = step_;
     std::vector<glm::uvec2> sizes{size};
@@ -730,7 +732,6 @@ void Renderer::recordGlow(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer
         run(cmd, glow_, up, {{glow[i + 1], As::Sampled}, {glow[i], As::ReadWrite}}, sizes[i + 1]);
     }
     step_ = before;
-    timer.endPass(cmd, frameSlot, glow_.name());
 }
 
 // Its passes have written most images, and the interface may still read the picture.
@@ -789,7 +790,10 @@ void Renderer::record(VkCommandBuffer cmd, uint32_t frameSlot, const SceneView& 
     }
     if (!plan_.blur.empty()) recordBlur(cmd, frameSlot, timer);
     if (!plan_.meter.empty()) recordMeter(cmd, frameSlot, timer);
-    if (!plan_.glow.empty()) recordGlow(cmd, frameSlot, timer, plan_.glow, picture_, output, glowImages_);
+    if (!plan_.glow.empty()) {
+        recordGlow(cmd, plan_.glow, picture_, output, glowImages_);
+        timer.endPass(cmd, frameSlot, glow_.name());
+    }
     run(cmd, finish_, plan_.finish, {{picture_, As::Read}, {output_, As::Write}, {plan_.glow.empty() ? picture_ : glowImages_.front(), As::Sampled}}, output);
     gpu::imageBarrier(cmd, output_.image.handle(), kComputeWrite, kFragmentRead);
     timer.endPass(cmd, frameSlot, finish_.name());

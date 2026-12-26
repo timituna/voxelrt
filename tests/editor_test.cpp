@@ -327,7 +327,7 @@ VX_TEST("editor.large_pictures_have_a_dialog") {
     s.click({330, 169}); // the list of qualities
     s.click({200, 189}); // its first entry
     CHECK_MSG(s.settings.capture.samples == 64, "{}", s.settings.capture.samples);
-    s.click({48, 322});
+    s.click({48, 345});
     CHECK(s.captureRequest == editor::CaptureRequest::Start);
 
     s.capture = {.isRunning = true, .samples = 3, .wanted = 64, .part = 0.05, .seconds = 4.0, .secondsLeft = 80.0};

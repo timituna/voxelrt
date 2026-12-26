@@ -81,6 +81,7 @@ public:
     const std::string& problem() const { return problem_; } // non-empty: why something is not shown
     bool isMemoryFull() const { return isMemoryFull_; }     // that is why
     VkDeviceSize voxelMemory() const { return cells_.size() + bricks_.size(); }
+    VkDeviceSize imageMemory() const; // of materials and the sky
     uint64_t chunksUploaded() const { return chunksUploaded_; } // since the start
     uint32_t maxChunks() const; // how many can be stored, not counting those of a single material
 

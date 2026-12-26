@@ -21,7 +21,7 @@ std::filesystem::path unusedFile(const std::filesystem::path& folder, const std:
 } // namespace
 
 render::Renderer::CaptureDesc captureDesc(const CaptureSettings& settings) {
-    return {.size = {settings.width, settings.height}, .samples = settings.samples, .bounces = settings.bounces, .settings = settings.render};
+    return {.size = {settings.width, settings.height}, .samples = settings.samples, .bounces = settings.bounces, .denoise = settings.denoise, .settings = settings.render};
 }
 
 void writeCaptured(const std::filesystem::path& file, const CaptureSettings& settings, const std::vector<uint32_t>& pixels) {

@@ -62,6 +62,7 @@ inline constexpr uint32_t kLargestTile = 512, kSmallestTile = 32, kStep = 8;
 inline constexpr double kPieceMs = 50.0; // long enough to be worth it, and short enough for the window and the driver
 inline constexpr uint32_t kMostPerPass = 16;
 inline constexpr uint32_t kRowsAtOnce = 256;
+inline constexpr uint32_t kCleanPasses = 5;
 
 struct Renderer::Capture {
     CaptureDesc desc;
@@ -72,6 +73,10 @@ struct Renderer::Capture {
     Glow glow;
     bool hasGlow = false; // there is something in it
     RenderImage sum;
+    // For taking the grain out at the end, only if that is wanted: see capture_traits.comp and capture_clean.comp.
+    RenderImage colourSeen, placeSeen, squares;
+    std::array<RenderImage, 2> clean;
+    bool isClean = false; // the first of them is the picture as it is now
     CameraView camera;
     bool hasCamera = false;
 
@@ -94,7 +99,7 @@ struct Renderer::Capture {
         done = 0;
         at = {0, 0};
         perPass = 1;
-        hasGlow = false;
+        hasGlow = isClean = false;
     }
     // The next piece. It is on its way when this returns.
     std::pair<glm::uvec2, glm::uvec2> nextPiece() {

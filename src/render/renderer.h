@@ -76,6 +76,7 @@ public:
         glm::uvec2 size{1920, 1080};
         uint32_t samples = 512; // for each pixel; 0: until stopCapture()
         uint32_t bounces = 8;
+        bool denoise = false; // when it is read
         RenderSettings settings; // the parts about light and materials
     };
     struct CaptureProgress {
@@ -83,7 +84,7 @@ public:
         uint32_t samples = 0, wanted = 0; // that every pixel has, and will have; 0: no end
         double part = 0.0;       // from 0 to 1; 0 if there is no end
     };
-    static uint64_t captureMemory(glm::uvec2 size); // on the GPU, in bytes
+    static uint64_t captureMemory(glm::uvec2 size, bool denoise); // on the GPU, in bytes
     void startCapture(const CaptureDesc& desc);     // throws gpu::Error if there is not enough memory
     void extendCapture(uint32_t samples); // to so many for each pixel
     void stopCapture();
@@ -96,6 +97,8 @@ public:
     const std::string& problem() const { return scene_.problem(); } // non-empty: why something is not shown
     bool isMemoryFull() const { return scene_.isMemoryFull(); }     // that is why
     VkDeviceSize voxelMemory() const { return scene_.voxelMemory(); }
+    VkDeviceSize imageMemory() const { return scene_.imageMemory(); }
+    const MainLamps& lamps() const { return scene_.lamps(); }
     uint64_t chunksUploaded() const { return scene_.chunksUploaded(); } // since the start
     uint32_t maxChunks() const { return scene_.maxChunks(); } // how many can be stored, not counting those of a single material
 
@@ -158,7 +161,7 @@ private:
     void recordScene(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer, const Target& target); // everything before the upscaler
     void recordSky(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer, const Plan& plan);
     void recordHaze(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer, const Target& target);
-    void recordGlow(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer, const Variant& down, RenderImage& picture, glm::uvec2 size, Glow& glow);
+    void recordGlow(VkCommandBuffer cmd, const Variant& down, RenderImage& picture, glm::uvec2 size, Glow& glow);
     void recordBlur(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer);
     void recordMeter(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer);
     float exposureFor(const RenderSettings& settings) const;
@@ -169,6 +172,7 @@ private:
     std::vector<ComputePass*> passes();
     void recordSample(VkCommandBuffer cmd, uint32_t frameSlot, gpu::GpuTimer& timer);
     // renderer_capture.cpp
+    void cleanCapture();
     void prepareCapture(const SceneView& view);
     void recordCapture(VkCommandBuffer cmd, uint32_t frameSlot, const SceneView& view, gpu::GpuTimer& timer);
     void addCaptureTimes(std::span<const gpu::PassTime> passes);
@@ -181,7 +185,7 @@ private:
     Plan plan_;
     bool isReady_ = false, isCompiling_ = false; // is there a plan with pipelines? is there going to be a new one?
 
-    ComputePass pick_, sky_, primary_, light_, reflect_, filter_, combine_, grid_, caustics_, photons_, shadows_, reuse_, paths_, frontPaths_, lightHistory_, lightFilter_, frontHistory_, frontFilter_, shadowHistory_, shadowFilter_, resolve_, hazeGrid_, haze_, upscale_, blur_, glow_, meter_, finish_, captureAdd_, captureShow_, captureSave_;
+    ComputePass pick_, sky_, primary_, light_, reflect_, filter_, combine_, grid_, caustics_, photons_, shadows_, reuse_, paths_, frontPaths_, lightHistory_, lightFilter_, frontHistory_, frontFilter_, shadowHistory_, shadowFilter_, resolve_, hazeGrid_, haze_, upscale_, blur_, glow_, meter_, finish_, captureAdd_, captureTraits_, captureClean_, captureShow_, captureSave_;
     std::unique_ptr<Capture> capture_; // while a large picture is made
     std::chrono::steady_clock::time_point nextShaderCheck_{};
 

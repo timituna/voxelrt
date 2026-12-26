@@ -4,7 +4,9 @@
 #include "core/settings_info.h"
 #include "core/voxel_ops.h"
 
+#include <array>
 #include <cmath>
+#include <map>
 
 using namespace vx;
 using namespace vxtest;
@@ -254,4 +256,98 @@ VX_TEST("paths.a_capture_looks_like_the_view") {
         const float red = (float(pixel & 255u) + 0.5f) * std::ldexp(1.0f, int(pixel >> 24) - 136);
         CHECK_MSG(std::abs(red - 60.0f) < 2.0f, "{}", red);
     });
+}
+
+VX_TEST("paths.a_capture_can_be_cleaned") { // design v4 4
+    withGpu([](gpu::Context& context) {
+        Room room;
+        room.set(room.materials[2], {.albedo = {0.2f, 0.3f, 0.8f}, .roughness = 0.3f, .metallic = 1.0f});
+        room.glowing({24, 10, 24}, {10, 0, -5}, 30.0f, false); // only found by accident, so it is grainy
+        room.place(room.box({14, 20, 14}, room.materials[2]), {-20, -10, 5});
+        CaptureSettings settings{.width = kSmall.width, .height = kSmall.height, .samples = 1024, .bounces = 3};
+        const auto taken = [&](uint32_t samples, bool denoise) {
+            settings.samples = samples;
+            settings.denoise = denoise;
+            const std::vector<uint32_t> pixels = capture(context, room.world, settings);
+            const auto* bytes = reinterpret_cast<const uint8_t*>(pixels.data());
+            return std::vector<uint8_t>(bytes, bytes + pixels.size() * 4);
+        };
+        const std::vector<uint8_t> truth = taken(1024, false);
+        const double grain = meanDifference(taken(16, false), truth), cleaned = meanDifference(taken(16, true), truth), finished = meanDifference(taken(1024, true), truth);
+        CHECK_MSG(cleaned < 0.5 * grain && finished < 0.5 * cleaned, "{} became {}, with many samples {}", grain, cleaned, finished);
+    });
+}
+
+VX_TEST("paths.under_water_the_surface_is_a_mirror_outside_of_a_bright_circle") { // design v4 13.2
+    withGpu([](gpu::Context& context) {
+        Stage stage;
+        mustApply(stage.world, SetComponent{stage.sky, Environment{glm::vec3(1.0f), glm::vec3(1.0f), 1.0f}});
+        stage.set(stage.materials[0], {.albedo = glm::vec3(1.0f), .roughness = 0.0f, .transmission = 1.0f, .tintDistance = 1e4f, .bending = 1.33f});
+        stage.set(stage.materials[1], {.albedo = glm::vec3(0.0f), .roughness = 1.0f});
+        addEntity(stage.world, "Sea", {Transform{{0, 20, 0}, {1, 0, 0, 0}}, Water{.width = 1000, .length = 1000, .depth = 60, .material = stage.world.materialId(stage.materials[0]), .waves = {}}});
+        stage.place(stage.box({1000, 2, 1000}, stage.materials[1]), {0, -41, 0});
+        const glm::quat up = glm::angleAxis(0.9f, glm::vec3(1, 0, 0));
+        Camera lens;
+        for (const auto [entity, id, camera] : stage.world.registry().view<const PersistentId, const Camera, const ActiveCamera>().each()) {
+            lens = camera;
+            mustApply(stage.world, SetComponent{id.value, Transform{{0, 0, 0}, up}});
+        }
+        Session session(context, kSmall);
+        session.settings = paths(1);
+        session.settings.bending = true;
+        const std::vector<uint8_t> image = session.image(stage.world, 32);
+        const float half = std::tan(0.5f * lens.fovY);
+        int inside = 0, outside = 0;
+        for (uint32_t y = 0; y < kSmall.height; ++y)
+            for (uint32_t x = 0; x < kSmall.width; ++x) {
+                const glm::vec2 at = (glm::vec2(x, y) + 0.5f) / glm::vec2(kSmall.width, kSmall.height) * 2.0f - 1.0f;
+                const glm::vec3 dir = up * glm::normalize(glm::vec3(at.x * half * float(kSmall.width) / float(kSmall.height), -at.y * half, -1.0f));
+                const float angle = glm::degrees(std::acos(dir.y));
+                const uint8_t green = image[4 * (y * kSmall.width + x) + 1];
+                if (angle < 45.0f) CHECK_MSG(++inside && green > 150, "{} at {} degrees", green, angle); // 48.75 degrees is where it begins
+                else if (angle > 51.0f && angle < 85.0f) CHECK_MSG(++outside && green < 40, "{} at {} degrees", green, angle);
+            }
+        CHECK_MSG(inside > 500 && outside > 500, "{} {}", inside, outside);
+    });
+}
+
+VX_TEST("paths.lamps_without_a_place_among_the_main_ones_still_give_light") { // design v4 5.2, 13.2
+    withGpu([](gpu::Context& context) {
+        Room room;
+        for (int i = 0; i < 5; ++i)
+            addEntity(room.world, "Lamp", {Transform{{-40 + 20 * i, 5, 10}, {1, 0, 0, 0}}, PointLight{.color = {1.0f, 0.9f, 0.8f}, .intensity = 1.0f + float(i), .range = 150.0f, .important = true}});
+        Session session(context, kSmall);
+        session.settings = paths(1);
+        std::array<std::vector<uint8_t>, 3> images;
+        for (const uint32_t most : {0u, 3u, 16u}) {
+            session.settings.mainLamps = most;
+            images[most == 0 ? 0 : most == 3 ? 1 : 2] = session.image(room.world, 64);
+            CHECK(session.renderer().lamps().marked() == 5 && session.renderer().lamps().used() == std::min(most, 5u));
+        }
+        for (const std::size_t i : {0u, 1u}) CHECK_MSG(largestDifference(images[i], images[2], 30) < 4.0, "{}", largestDifference(images[i], images[2], 30));
+    });
+}
+
+VX_TEST("paths.the_strongest_important_lamps_are_main_lights") {
+    std::vector<Uuid> ids;
+    const auto lamps = [&](std::initializer_list<float> strengths) {
+        std::vector<gpu::Light> lights;
+        for (const float strength : strengths) lights.push_back({.position = {0, 0, -20}, .range = 100.0f, .color = {1, 1, 1}, .intensity = strength, .exact = 1.0f});
+        while (ids.size() < lights.size()) ids.push_back(generateUuid());
+        return lights;
+    };
+    render::MainLamps main;
+    const auto choose = [&](std::vector<gpu::Light> lights, float seconds) {
+        main.choose(lights, ids, {0, 0, 0}, {.mainLamps = 2, .seconds = seconds});
+        std::map<Uuid, float> parts;
+        for (std::size_t i = 0; i < main.chosen().size(); ++i) parts[main.chosen()[i]] = lights[i].exact;
+        return parts;
+    };
+    auto parts = choose(lamps({1, 5, 3}), 0.1f);
+    CHECK(main.marked() == 3 && main.used() == 2 && parts.size() == 2 && parts[ids[1]] == 1.0f && parts[ids[2]] == 1.0f);
+    CHECK(choose(lamps({3.5f, 5, 3}), 0.1f).count(ids[0]) == 0); // not clearly stronger
+    parts = choose(lamps({6, 5, 3}), 0.1f);                      // now it is, and they change places within half a second
+    CHECK(parts.size() == 3 && std::abs(parts[ids[0]] - 0.2f) < 1e-3f && std::abs(parts[ids[2]] - 0.8f) < 1e-3f);
+    parts = choose(lamps({6, 5, 3}), 0.5f);
+    CHECK(parts.size() == 2 && parts[ids[0]] == 1.0f && parts.count(ids[2]) == 0);
 }
