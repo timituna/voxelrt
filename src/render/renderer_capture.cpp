@@ -105,7 +105,7 @@ void Renderer::recordCapture(VkCommandBuffer cmd, uint32_t frameSlot, const Scen
     double& samples = c.pieces[c.next++ % gpu::kFramesInFlight];
     samples = 0.0;
     if (!c.isReady) return;
-    const Variant plain(std::size_t(SpecId::FirstOfPass));
+    const Variant plain(static_cast<std::size_t>(SpecId::FirstOfPass));
     if (c.at == glm::uvec2(0) && !c.isDone()) c.perPass = c.wantedPerPass();
 
     const VkExtent2D whole{c.desc.size.x, c.desc.size.y};
@@ -155,7 +155,7 @@ void Renderer::recordCapture(VkCommandBuffer cmd, uint32_t frameSlot, const Scen
 
 void Renderer::readCapture(bool fullRange, const std::function<void(std::span<const uint32_t>)>& take) {
     Capture& c = *capture_;
-    Variant variant(std::size_t(SpecId::FirstOfPass));
+    Variant variant(static_cast<std::size_t>(SpecId::FirstOfPass));
     variant.push_back(fullRange);
     captureSave_.request(variant);
     captureSave_.finishCompiling();
