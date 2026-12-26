@@ -110,25 +110,32 @@ vec3 realisticSky(vec3 dir) {
 }
 
 // ---- for everyone --------------------------------------------------------------------------------------------------------
+vec3 simpleSky(vec3 dir) {
+    return mix(scene.skyBottom, scene.skyTop, smoothstep(0.0, 1.0, dir.y * 0.5 + 0.5));
+}
+
 // Without the disc of the sun, which gives its light on its own. `blur`: the angle from which light is wanted together.
 vec3 skyAt(vec3 dir, float blur) {
-    if (scene.skyKind == kSimpleSky) return mix(scene.skyBottom, scene.skyTop, smoothstep(0.0, 1.0, dir.y * 0.5 + 0.5));
-    if (scene.skyKind == kImageSky) return nightSky(dir, blur);
-    vec3 light = realisticSky(dir) * scene.skyLight;
-    if (scene.night > 0.0) light += nightSky(dir, blur) * (scene.night * smoothstep(-0.02, 0.12, dir.y));
+    if (scene.skyKind == kSimpleSky) return simpleSky(dir);
+    // The night sky is a lot of code, and every place that names it becomes a copy of it.
+    const bool isImage = scene.skyKind == kImageSky;
+    const float night = isImage ? 1.0 : scene.night * smoothstep(-0.02, 0.12, dir.y);
+    vec3 light = isImage ? vec3(0.0) : realisticSky(dir) * scene.skyLight;
+    if (night > 0.0) light += nightSky(dir, blur) * night;
     return light;
 }
 
 // What a rough surface with this normal gets from the whole sky, or what one sees in it in this direction.
 vec3 skyLight(vec3 normal) {
-    if (scene.skyKind == kSimpleSky) return skyAt(normal, 0.0);
+    if (scene.skyKind == kSimpleSky) return simpleSky(normal);
     const vec3 part = normal * normal;
     return part.x * skySide[normal.x < 0.0 ? 1 : 0].rgb + part.y * skySide[normal.y < 0.0 ? 3 : 2].rgb + part.z * skySide[normal.z < 0.0 ? 5 : 4].rgb;
 }
 
-vec3 sky(vec3 dir) {
+// With the sun, unless something that mirrors it has its light already.
+vec3 sky(vec3 dir, bool withSun) {
     vec3 radiance = skyAt(dir, 0.0);
-    if (scene.sunIntensity > 0.0) {
+    if (withSun && scene.sunIntensity > 0.0) {
         const float towardsSun = dot(dir, -scene.sunDirection);
         if (scene.skyKind == kRealisticSky) {
             const float edge = 0.5 * scene.sunSize * scene.sunSize, away = 1.0 - towardsSun;   // of small angles

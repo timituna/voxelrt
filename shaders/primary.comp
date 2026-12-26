@@ -52,7 +52,7 @@ void main() {
         isFromCamera = false;
         seesParticles = false;
         if (!isHit) {
-            radiance += throughput * (isMirrored ? skyAt(path.ray.dir, 0.0) : sky(path.ray.dir));   // the sun lights the mirror already
+            radiance += throughput * sky(path.ray.dir, !isMirrored);   // the sun lights the mirror already
             if (i == 0u && scene.dimSky != 0u) seen.x |= kShownDimmed;
             break;
         }
